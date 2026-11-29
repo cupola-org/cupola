@@ -57,7 +57,11 @@ class OracleArtifactBuild(CaseOracleArtifactBuildBase):
 			),
 			self.command_check(
 				name="sash_help",
-				cmd=(_PYTHON, "-c", "import sys; from sash.main import cli_main; sys.argv = ['sash', '--help']; cli_main()"),
+				cmd=(
+					_PYTHON,
+					"-c",
+					"import sys; from sash.main import cli_main; sys.argv = ['sash', '--help']; cli_main()",
+				),
 				env=_ENV,
 				timeout_seconds=120.0,
 			),

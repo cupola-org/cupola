@@ -112,7 +112,9 @@ def completed(row: dict[str, str] | None) -> bool | None:
 
 
 def detected_buggy(rows: Rows) -> int:
-	return sum(1 for r in rows.values() if r.get("kind") == "buggy" and is_true(r.get("detected_all")))
+	return sum(
+		1 for r in rows.values() if r.get("kind") == "buggy" and is_true(r.get("detected_all"))
+	)
 
 
 def need(reference: int) -> int:
@@ -138,7 +140,9 @@ class MinFileCountCheck(BaseCheck):
 			return CheckResult.failure(
 				f"{self.root}/{self.pattern}: found {found}, expected >= {self.min_count}"
 			)
-		return CheckResult.success(f"{self.root}/{self.pattern}: {found} files (>= {self.min_count})")
+		return CheckResult.success(
+			f"{self.root}/{self.pattern}: {found} files (>= {self.min_count})"
+		)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

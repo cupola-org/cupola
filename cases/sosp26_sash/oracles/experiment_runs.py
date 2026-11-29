@@ -35,8 +35,14 @@ def _main_kind_counts(reference: Rows):
 	def evaluate(observed: Rows) -> tuple[bool, str]:
 		parts, ok = [], True
 		for kind in MAIN_KINDS:
-			ref = sum(1 for r in reference.values() if r["kind"] == kind and is_true(r["detected_all"]))
-			obs = sum(1 for r in observed.values() if r.get("kind") == kind and is_true(r.get("detected_all")))
+			ref = sum(
+				1 for r in reference.values() if r["kind"] == kind and is_true(r["detected_all"])
+			)
+			obs = sum(
+				1
+				for r in observed.values()
+				if r.get("kind") == kind and is_true(r.get("detected_all"))
+			)
 			ok &= obs >= need(ref)
 			parts.append(f"{kind} {obs}/{ref} (need >= {need(ref)})")
 		return ok, "correct per kind vs reference: " + ", ".join(parts)
@@ -49,7 +55,9 @@ def _sweep_count(reference: Rows):
 
 	def evaluate(observed: Rows) -> tuple[bool, str]:
 		obs = detected_buggy(observed)
-		return obs >= need(ref), f"detected {obs} buggy programs, reference {ref} (need >= {need(ref)})"
+		return obs >= need(
+			ref
+		), f"detected {obs} buggy programs, reference {ref} (need >= {need(ref)})"
 
 	return evaluate
 
@@ -62,7 +70,9 @@ def _sweep_trend(observed: dict[str, Rows]) -> tuple[bool, str]:
 	every timeout. Per-timeout ties between adjacent configs are common (e.g.
 	at 1s), so only the aggregate ordering is required between neighbours.
 	"""
-	counts = {m: [detected_buggy(observed[sweep_csv(t, m)]) for t in SWEEP_TIMEOUTS] for m in SWEEP_MODES}
+	counts = {
+		m: [detected_buggy(observed[sweep_csv(t, m)]) for t in SWEEP_TIMEOUTS] for m in SWEEP_MODES
+	}
 	totals = {m: sum(v) for m, v in counts.items()}
 	ordered = totals["dfs_on"] >= totals["smart_forking"] >= totals["no_opts"]
 	losing = [t for t, d, n in zip(SWEEP_TIMEOUTS, counts["dfs_on"], counts["no_opts"]) if d <= n]
@@ -89,7 +99,9 @@ def _koala_completed(reference: Rows):
 
 	def evaluate(observed: Rows) -> tuple[bool, str]:
 		obs = sum(1 for r in observed.values() if completed(r))
-		return obs >= need(ref), f"{obs} analyses completed within 900s, reference {ref} (need >= {need(ref)})"
+		return obs >= need(
+			ref
+		), f"{obs} analyses completed within 900s, reference {ref} (need >= {need(ref)})"
 
 	return evaluate
 
@@ -104,12 +116,20 @@ class OracleExperimentRuns(CaseOracleExperimentRunsBase):
 
 		# Every output exists and was produced by this run.
 		for rel in all_result_csvs():
-			checks.append(self.path_check(name=f"exists_{rel}", path=results(rel), kind=PathKind.FILE))
 			checks.append(
-				NotPrecomputedCopyCheck(name=f"not_copied_{rel}", path=results(rel), forbidden_sha256=hashes[rel])
+				self.path_check(name=f"exists_{rel}", path=results(rel), kind=PathKind.FILE)
+			)
+			checks.append(
+				NotPrecomputedCopyCheck(
+					name=f"not_copied_{rel}", path=results(rel), forbidden_sha256=hashes[rel]
+				)
 			)
 		for fig in FIGURES:
-			checks.append(self.path_check(name=f"figure_{fig}", path=results("figures", fig), kind=PathKind.FILE))
+			checks.append(
+				self.path_check(
+					name=f"figure_{fig}", path=results("figures", fig), kind=PathKind.FILE
+				)
+			)
 
 		# Main eval (Fig. 10).
 		main_ref = load_ref_rows(ref_dir, MAIN_CSV)
@@ -118,12 +138,19 @@ class OracleExperimentRuns(CaseOracleExperimentRunsBase):
 				name="main_eval_agreement",
 				path=results(MAIN_CSV),
 				evaluate=lambda obs: agreement(
-					obs, main_ref, lambda r: None if r is None else is_true(r.get("detected_all")), "detected_all"
+					obs,
+					main_ref,
+					lambda r: None if r is None else is_true(r.get("detected_all")),
+					"detected_all",
 				),
 			)
 		)
 		checks.append(
-			RowsCheck(name="main_eval_per_kind", path=results(MAIN_CSV), evaluate=_main_kind_counts(main_ref))
+			RowsCheck(
+				name="main_eval_per_kind",
+				path=results(MAIN_CSV),
+				evaluate=_main_kind_counts(main_ref),
+			)
 		)
 
 		# Timeout sweep (Fig. 11).
@@ -140,7 +167,11 @@ class OracleExperimentRuns(CaseOracleExperimentRunsBase):
 		checks.append(
 			MultiRowsCheck(
 				name="sweep_optimizations_trend",
-				paths={sweep_csv(t, m): results(sweep_csv(t, m)) for t in SWEEP_TIMEOUTS for m in SWEEP_MODES},
+				paths={
+					sweep_csv(t, m): results(sweep_csv(t, m))
+					for t in SWEEP_TIMEOUTS
+					for m in SWEEP_MODES
+				},
 				evaluate=_sweep_trend,
 			)
 		)
@@ -151,11 +182,17 @@ class OracleExperimentRuns(CaseOracleExperimentRunsBase):
 			RowsCheck(
 				name="koala_status_agreement",
 				path=results(KOALA_CSV),
-				evaluate=lambda obs: agreement(obs, koala_ref, _koala_status, "completed/timed-out/crashed"),
+				evaluate=lambda obs: agreement(
+					obs, koala_ref, _koala_status, "completed/timed-out/crashed"
+				),
 			)
 		)
 		checks.append(
-			RowsCheck(name="koala_completed_count", path=results(KOALA_CSV), evaluate=_koala_completed(koala_ref))
+			RowsCheck(
+				name="koala_completed_count",
+				path=results(KOALA_CSV),
+				evaluate=_koala_completed(koala_ref),
+			)
 		)
 
 		return tuple(checks)
