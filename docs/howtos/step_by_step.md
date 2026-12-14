@@ -36,15 +36,19 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 source "$HOME/.local/bin/env"
 ```
 
-The installer puts `uv` in `~/.local/bin` and adds that folder to your `PATH` for new shells. The second line does the same for the current shell. Check that `uv --version` prints `uv 0.12.23` or newer.
+The installer puts `uv` in `$HOME/.local/bin` and adds that folder to your `PATH` for new shells. The second line does the same for the current shell. Check that `uv --version` prints `uv 0.12.23` or newer.
 
 ## 4. Clone Cupola and install its dependencies
 
 ```bash
 git clone https://github.com/cupola-org/cupola.git
 cd cupola
+export CUPOLA_ROOT="$PWD"
+export CUPOLA_TASK_RUNS="$HOME/.cache/cupola/task-runs"
 uv sync --python 3.12
 ```
+
+The two `export` lines set shorthands that the rest of this guide uses: `$CUPOLA_ROOT` for the repository root, and `$CUPOLA_TASK_RUNS` for the folder where Cupola saves runs (the `task_runs_dir` setting, `$HOME/.cache/cupola/task-runs` by default). Cupola itself does not read them, so set them again in a new shell.
 
 Pass `--python 3.12`. Without it, uv may install a newer Python, for which some dependencies, such as `pydantic-core`, have no prebuilt package yet. uv then tries to compile them, and the install fails with `linker 'cc' not found`. Later `uv sync` and `uv run` commands keep the Python 3.12 environment in `.venv`.
 
@@ -86,7 +90,7 @@ uv run cupola task validate asplos25_einsum_ir
 
 which should print
 ```text
-Task is valid: /path/to/cupola/aebench/asplos25_einsum_ir
+Task is valid: $CUPOLA_ROOT/aebench/asplos25_einsum_ir
 ```
 
 Validation loads the task's `task.toml` and imports its oracles, and needs neither Docker nor credentials. A few tasks do not validate on `main` yet (see "[Tasks that do not validate](../../README.md#84-tasks-that-do-not-validate)").
@@ -117,14 +121,14 @@ uv run cupola task run asplos25_einsum_ir \
 
 `cupola task monitor` takes the same options, and also records every shell command the agent runs, its file events and what it changed (see [run_benchmark.md](run_benchmark.md)). The example below comes from `task monitor`, with Claude Code on a Claude subscription (`--agent claude_non_api`).
 
-Before the agent starts, Cupola prints the run's output folder:
+Before the agent starts, Cupola prints the run's output folder, a new folder under `$CUPOLA_TASK_RUNS` named after the task and the start time:
 ```text
-Output: ~/.cache/cupola/task-runs/asplos25_einsum_ir/2026-12-12_09-04-06_567275
+Output: $CUPOLA_TASK_RUNS/asplos25_einsum_ir/2026-12-12_09-04-06_567275
 ```
 
 To watch the agent while it works, run `uv run cupola trace follow` in a second terminal. When the run ends, Cupola prints what the monitors recorded, then the task status and the oracle score:
 ```text
-Command trace: ~/.cache/cupola/task-runs/asplos25_einsum_ir/monitor/e4f4ba7f/commands.jsonl
+Command trace: $CUPOLA_TASK_RUNS/asplos25_einsum_ir/monitor/e4f4ba7f/commands.jsonl
 Commands recorded: 45
 Artifact files changed: 0 modified, 0 deleted, 0 mode changed of 140 (...)
 Task status: success
@@ -134,6 +138,13 @@ Oracle score: 4
 The score counts the oracle phases that passed, out of 4.
 
 ## 9. Read the results
+
+Keep the newest run's output folder in a shell variable, for the commands below:
+
+```bash
+RUN=$(ls -d "$CUPOLA_TASK_RUNS"/asplos25_einsum_ir/2*/ | tail -1)
+ls "$RUN"
+```
 
 The output folder holds these files:
 
@@ -155,7 +166,7 @@ The output folder holds these files:
 Start with the report. It lists the status, the timings, the agent and the model, and, for `task monitor`, what the monitors recorded:
 
 ```bash
-cat ~/.cache/cupola/task-runs/asplos25_einsum_ir/<timestamp>/asplos25_einsum_ir_report.md
+cat "$RUN"/asplos25_einsum_ir_report.md
 ```
 
 ```text
@@ -193,12 +204,13 @@ cat ~/.cache/cupola/task-runs/asplos25_einsum_ir/<timestamp>/asplos25_einsum_ir_
 To score the agent's workspace again, for example after changing an oracle, run the oracle on its own:
 
 ```bash
+grep workspace_dir "$RUN"/task_result.json
 uv run cupola task oracle asplos25_einsum_ir \
-  --workspace-dir /path/to/the/run/workspace \
+  --workspace-dir <workspace_dir> \
   --output-dir /tmp/cupola-einsum-oracle
 ```
 
-`task_result.json` gives the workspace path under `workspace_dir`.
+The first line prints the path of the agent's workspace, which goes in place of `<workspace_dir>`.
 
 ### 9.3 What the agent did
 
@@ -225,7 +237,7 @@ uv run cupola log commands.jsonl
 For the full trajectory, with every tool call, its output and the oracle's verdict per phase, export the run as a website and open `http://127.0.0.1:8766` in a browser:
 
 ```bash
-uv run cupola trace export ~/.cache/cupola/task-runs/asplos25_einsum_ir/<timestamp> \
+uv run cupola trace export "$RUN" \
   --output-dir /tmp/cupola-traces
 uv run cupola trace serve /tmp/cupola-traces --port 8766
 ```

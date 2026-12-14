@@ -72,7 +72,7 @@ Users need credentials for at least one supported agent. Each agent harness is a
 | `claude` | Claude Code | `ANTHROPIC_API_KEY` |
 | `claude_non_api` | Claude Code with a Claude subscription | `CLAUDE_CODE_OAUTH_TOKEN`, or a file named by `CUPOLA_CLAUDE_OAUTH_TOKEN_FILE` |
 | `codex` | Codex CLI | `OPENAI_API_KEY` or `CODEX_API_KEY` |
-| `codex_non_api` | Codex CLI with a ChatGPT subscription | `~/.codex/auth.json`, or a file named by `CUPOLA_CODEX_AUTH_FILE` |
+| `codex_non_api` | Codex CLI with a ChatGPT subscription | `$HOME/.codex/auth.json`, or a file named by `CUPOLA_CODEX_AUTH_FILE` |
 | `deepseek` | DeepSeek Flash through the DSH CLI | `DEEPSEEK_API_KEY`, or a file named by `CUPOLA_DEEPSEEK_API_KEY_FILE` |
 | `zcode` | GLM-5.3-Flash through ZCode | `ZAI_CODING_PLAN_KEY`, or a file named by `CUPOLA_ZAI_CODING_PLAN_KEY_FILE` |
 
@@ -92,7 +92,10 @@ Before starting, users should make sure that the dependencies listed in "[Requir
 ```bash
 git clone https://github.com/cupola-org/cupola.git
 cd cupola
+export CUPOLA_ROOT="$PWD"
+export CUPOLA_TASK_RUNS="$HOME/.cache/cupola/task-runs"
 ```
+The last two lines set shorthands that the rest of this README uses: `$CUPOLA_ROOT` for the repository root, and `$CUPOLA_TASK_RUNS` for the directory where Cupola saves runs (the `task_runs_dir` setting, `$HOME/.cache/cupola/task-runs` by default). Cupola itself does not read either variable.
 
 The repository structure should look similar to the one below:
 ```plaintext
@@ -148,7 +151,7 @@ uv run cupola task validate asplos24_gaia
 ```
 which should yield
 ```text
-Task is valid: /path/to/cupola/aebench/asplos24_gaia
+Task is valid: $CUPOLA_ROOT/aebench/asplos24_gaia
 ```
 
 3. Provide the agent's credentials:
@@ -166,7 +169,7 @@ Note that `--agent` and `--model` are required for every run. Cupola passes `--m
 
 Before the agent starts, Cupola prints the directory where it saves the run's data:
 ```text
-Output: /home/<user>/.cache/cupola/task-runs/asplos24_gaia/<timestamp>
+Output: $CUPOLA_TASK_RUNS/asplos24_gaia/<timestamp>
 ```
 
 5. Wait for the run to finish. The agent installs GAIA's dependencies, runs its four figure scripts, and leaves the resulting CSV files under `results/simulation/pai_1k/`. The oracle then compares these files against the paper's reference values. At the end, Cupola prints the task status and the oracle score, similar to
@@ -178,7 +181,7 @@ To watch the agent while it works, run `uv run cupola trace follow` in a second 
 
 6. Inspect what the agent did. The output directory contains the agent's log (`runner_output.log`), the prompt the agent received, and the result (`task_result.json`). For a more readable view, users can export the run as a website and open it in a browser:
 ```bash
-uv run cupola trace export ~/.cache/cupola/task-runs/asplos24_gaia/<timestamp> \
+uv run cupola trace export "$CUPOLA_TASK_RUNS"/asplos24_gaia/<timestamp> \
   --output-dir /tmp/cupola-traces
 uv run cupola trace serve /tmp/cupola-traces --port 8766
 ```
@@ -300,7 +303,7 @@ Cupola currently runs one task per command. The commands `cupola run`, `cupola t
 
 ### 8.2 Disk usage
 
-By default, every run leaves behind its output directory (under `~/.cache/cupola/task-runs/`), the artifact workspace the agent worked in (under `/tmp/workspaces/`), and a Docker image of the agent's container after the agent finished. Over several runs, these can fill the disk. To remove the workspace and the image after a run, users can pass `--cleanup-workspace` and `--delete-image`, respectively. Otherwise, we recommend checking `docker images` and the workspace directory between runs. Runs with `--workdir-snapshots` keep their workspace and snapshots under `$CUPOLA_BTRFS_WORKSPACE_ROOT` even with `--cleanup-workspace`; users can remove them with `sudo btrfs subvolume delete`.
+By default, every run leaves behind its output directory (under `$CUPOLA_TASK_RUNS`), the artifact workspace the agent worked in (under `/tmp/workspaces/`), and a Docker image of the agent's container after the agent finished. Over several runs, these can fill the disk. To remove the workspace and the image after a run, users can pass `--cleanup-workspace` and `--delete-image`, respectively. Otherwise, we recommend checking `docker images` and the workspace directory between runs. Runs with `--workdir-snapshots` keep their workspace and snapshots under `$CUPOLA_BTRFS_WORKSPACE_ROOT` even with `--cleanup-workspace`; users can remove them with `sudo btrfs subvolume delete`.
 
 ### 8.3 Unregistered tasks
 
