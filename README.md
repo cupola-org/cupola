@@ -23,7 +23,7 @@ Each benchmark task is a *task*. A task represents a paper's artifact at a parti
 
 A score of 4/4 indicates all derived checks passed successfully and results are likely reproduced, while 0/4 means that no phase passed.
 
-Users who want to run a task should start with "[Requirements](README.md#2-requirements)" and "[Getting Started](README.md#3-getting-started)", then follow the "[Running example](README.md#4-running-example-reproducing-gaia)". Users who want to add a task or an agent should see "[Adding a new task](README.md#6-adding-a-new-task)" and "[Agents](README.md#24-agents)". Users who want to change Cupola itself should see "[Development](README.md#7-development)".
+Users who want to run a task should start with "[Requirements](README.md#2-requirements)" and "[Getting Started](README.md#3-getting-started)", then follow the "[Running example](README.md#4-running-example-reproducing-gaia)". Users who want to add a task or an agent should see "[Adding a new task](README.md#6-adding-a-new-task)" and "[Agents](README.md#24-agents)". Users who want to change Cupola itself should see "[Development](README.md#7-development)". Users setting up a new machine can also follow [docs/howtos/step_by_step.md](docs/howtos/step_by_step.md), which goes from installing the dependencies to reading the results of a run.
 
 ## 2. Requirements
 
@@ -40,8 +40,19 @@ The Docker image also builds for arm64, but we have not tested Cupola on arm64 m
 * Docker Engine 29.8.2, with the current user in the `docker` group (`sudo usermod -aG docker "$USER"`, then log out and back in), since Cupola calls `docker` without `sudo`
 * `git` 2.43.0
 * [`uv`](https://docs.astral.sh/uv/) 0.12.23, which also installs Python if needed
-* Python 3.12.3
+* Python 3.12.3, which `uv` installs in step 2 of "[Getting Started](README.md#3-getting-started)"
 * Rust 1.83 (`cargo`), only for running the shell-wrapper tests (see "[Tests](README.md#74-tests)")
+
+On a new Ubuntu 24.04 machine, users can install `git`, `curl`, and `uv` as follows, and Docker Engine by following [Docker's guide for Ubuntu](https://docs.docker.com/engine/install/ubuntu/):
+```bash
+sudo apt-get update
+sudo apt-get install -y git curl ca-certificates
+curl -LsSf https://astral.sh/uv/install.sh | sh
+source "$HOME/.local/bin/env"
+```
+The last line adds `uv` to the current shell. New shells find it on their own.
+
+Only building the Docker image and running a task need Docker. Installing Cupola, validating tasks, and running the checks in "[Development](README.md#7-development)" work without it. [docs/howtos/step_by_step.md](docs/howtos/step_by_step.md) walks through every step, with a check after each one.
 
 ### 2.3 Hardware
 
@@ -65,10 +76,11 @@ Users need credentials for at least one supported agent. Each agent harness is a
 | `deepseek` | DeepSeek Flash through the DSH CLI | `DEEPSEEK_API_KEY`, or a file named by `CUPOLA_DEEPSEEK_API_KEY_FILE` |
 | `zcode` | GLM-5.3-Flash through ZCode | `ZAI_CODING_PLAN_KEY`, or a file named by `CUPOLA_ZAI_CODING_PLAN_KEY_FILE` |
 
-Users can list the harnesses Cupola finds, and check their configuration, by running
+Users can list the harnesses Cupola finds, and the credential each one needs, by running
 ```bash
 uv run cupola agent list
 ```
+This checks that each harness's `agent.toml` is well formed. It does not check that the credentials are set.
 
 To set up subscription logins and copy them to a remote machine, or to add a new harness (which requires no change to Cupola's code), see [docs/howtos/add_agent.md](docs/howtos/add_agent.md).
 
@@ -97,10 +109,11 @@ cupola/
 ```
 The `aebench` directory contains the benchmark itself, while the `agents` directory holds the scripts that start each supported agent.
 
-2. Install the Python dependencies with [`uv`](https://docs.astral.sh/uv/):
+2. Install Python 3.12 and the Python dependencies with [`uv`](https://docs.astral.sh/uv/):
 ```bash
-uv sync
+uv sync --python 3.12
 ```
+Without `--python 3.12`, `uv` may install a newer Python, for which some dependencies, such as `pydantic-core`, have no prebuilt packages yet. `uv` then tries to compile them, and the installation fails with `linker 'cc' not found`. Later `uv` commands keep using Python 3.12.
 
 3. Build the Docker image that agents run in:
 ```bash
@@ -114,13 +127,14 @@ uv run cupola --help
 
 If successful, users should see a message similar to
 ```text
-usage: cupola [-h] {init,run,task,runtime,agent,trace,audit-trace} ...
+usage: cupola [-h]
+              {init,run,task,runtime,agent,trace,console,log,audit-trace} ...
 
 Cupola benchmark, task, and runtime CLI.
 ```
 
 > [!NOTE]
-> Users should run every `cupola` command from the repository root, since Cupola finds its task catalog by walking up from the current directory to `cupola.toml` or `tasks.json`. Also, users should rebuild the Docker image (step 3) after every `git pull`, since a run uses the image as it was last built, not the code in the checkout.
+> Users should run every `cupola` command from the repository root, since Cupola finds its task catalog by walking up from the current directory to `cupola.toml` or `tasks.json`. Every command in this README runs through `uv run`. To type `cupola` alone, users can activate the environment first with `source .venv/bin/activate`. Also, users should rebuild the Docker image (step 3) after every `git pull`, since a run uses the image as it was last built, not the code in the checkout.
 
 ## 4. Running example: reproducing GAIA
 
@@ -266,7 +280,9 @@ The code uses tabs for indentation and a line length of 100, which `uv run ruff 
 The test suite is split into tiers:
 * `tests/unit/` tests isolated logic without filesystem or subprocess calls;
 * `tests/functional/` tests a whole component against the real filesystem, without agents or Docker;
-* `tests/integration/` tests several components together, including the shell wrapper, which requires a Rust toolchain (`cargo`) and is skipped without one.
+* `tests/integration/` tests several components together, including the shell wrapper, which requires a Rust toolchain (`cargo`).
+
+Tests that need `cargo`, Docker, or a btrfs workspace root (see [Workdir snapshots](docs/howtos/run_benchmark.md#workdir-snapshots)) are skipped when these are missing, and one unit test is skipped without `node`.
 
 For example, to run the integration tests, or a single test:
 ```bash
@@ -288,4 +304,8 @@ By default, every run leaves behind its output directory (under `~/.cache/cupola
 
 ### 8.3 Unregistered tasks
 
-A few directories under `aebench/` (`atc25_sieve`, `eurosys25_visualinux`, and `osdi25_verified_storage`) are not listed in `tasks.json` yet. Users can still validate or run them by path, e.g., `uv run cupola task validate aebench/atc25_sieve`.
+A few directories under `aebench/` (`atc25_sieve`, `eurosys25_visualinux`, and `osdi25_verified_storage`) are not listed in `tasks.json` yet. Users can still validate or run them by path, e.g., `uv run cupola task validate aebench/eurosys25_visualinux`.
+
+### 8.4 Tasks that do not validate
+
+A few tasks do not load yet, and `uv run cupola task validate` reports them as invalid: `osdi24_anvil` and `sosp23_acto`, whose oracles import modules that no longer exist, `osdi25_bpftime`, which has no oracles yet, and `atc25_sieve`, which has no reference data yet.
