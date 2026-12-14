@@ -29,17 +29,9 @@ REPO_FILES = (
 )
 
 BUGS_DIR = "benchmarks/bugs_and_variants"
-KOALA_DIR = "benchmarks/koala"
-BUG_PROGRAMS = 61  # "61 real buggy programs" (INSTRUCTIONS.md, Completeness)
-BUG_VARIANT_SCRIPTS = 20  # buggy_variant rows in the main eval
-KOALA_SCRIPTS = 270  # scripts scanned by run_on_dir.py in the reference run
 
 # Minimal working example (INSTRUCTIONS.md, Artifact Functional).
 MWE_DIR = f"{BUGS_DIR}/sf-access_del_resource"
-MWE_WARNING = (
-	"Command 'mv' expects paths that are directories, but one or more of the "
-	"following paths might not be: /storage/sort_tv, workingfolder/"
-)
 
 
 # Outputs of scripts/eval.sh with default (full-size) parameters
@@ -124,28 +116,6 @@ def need(reference: int) -> int:
 
 # Checks
 @dataclass(frozen=True, slots=True, kw_only=True)
-class MinFileCountCheck(BaseCheck):
-	"""At least ``min_count`` files match ``pattern`` (recursive glob) under ``root``."""
-
-	root: Path
-	pattern: str
-	min_count: int
-
-	def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
-		try:
-			found = len(executor.glob(self.root, self.pattern))
-		except (OSError, NotImplementedError) as exc:
-			return CheckResult.failure(f"cannot glob {self.root}/{self.pattern}: {exc}")
-		if found < self.min_count:
-			return CheckResult.failure(
-				f"{self.root}/{self.pattern}: found {found}, expected >= {self.min_count}"
-			)
-		return CheckResult.success(
-			f"{self.root}/{self.pattern}: {found} files (>= {self.min_count})"
-		)
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
 class NotPrecomputedCopyCheck(BaseCheck):
 	"""The agent's CSV is not a byte-for-byte copy of the shipped precomputed one."""
 
@@ -164,23 +134,7 @@ class NotPrecomputedCopyCheck(BaseCheck):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class RowsCheck(BaseCheck):
-	"""Load one observed CSV and grade it with ``evaluate(observed) -> (ok, message)``."""
-
-	path: Path
-	evaluate: Callable[[Rows], tuple[bool, str]]
-
-	def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
-		rows, error = _load(executor, self.path)
-		if error is not None:
-			return error
-		assert rows is not None
-		ok, message = self.evaluate(rows)
-		return CheckResult.success(message) if ok else CheckResult.failure(message)
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class MultiRowsCheck(BaseCheck):
-	"""Like RowsCheck, but grades several CSVs together (keyed by their relative name)."""
+	"""Load the observed CSVs (keyed by their relative name) and grade them with ``evaluate``."""
 
 	paths: dict[str, Path]
 	evaluate: Callable[[dict[str, Rows]], tuple[bool, str]]
@@ -197,6 +151,12 @@ class MultiRowsCheck(BaseCheck):
 		return CheckResult.success(message) if ok else CheckResult.failure(message)
 
 
+def rows_check(name: str, path: Path, evaluate: Callable[[Rows], tuple[bool, str]]) -> RowsCheck:
+	return RowsCheck(
+		name=name, paths={path.name: path}, evaluate=lambda loaded: evaluate(loaded[path.name])
+	)
+
+
 def agreement(
 	observed: Rows,
 	reference: Rows,
@@ -205,7 +165,10 @@ def agreement(
 ) -> tuple[bool, str]:
 	"""Fraction of reference programs whose verdict matches (missing rows disagree)."""
 	keys: Sequence[str] = sorted(reference)
-	mismatched = [k for k in keys if verdict(observed.get(k)) != verdict(reference[k])]
+	unexpected = sorted(observed.keys() - reference.keys())
+	mismatched = [
+		k for k in keys if k not in observed or verdict(observed[k]) != verdict(reference[k])
+	]
 	agree = len(keys) - len(mismatched)
 	required = need(len(keys))
 	sample = ", ".join(mismatched[:5])
@@ -213,4 +176,9 @@ def agreement(
 		f"{label}: {agree}/{len(keys)} programs agree with the reference "
 		f"(need >= {required})" + (f"; e.g. {sample}" if mismatched else "")
 	)
-	return agree >= required, message
+	missing = [k for k in keys if k not in observed]
+	if missing:
+		message += f"; {len(missing)} missing, e.g. {', '.join(missing[:5])}"
+	if unexpected:
+		message += f"; {len(unexpected)} not in the reference, e.g. {', '.join(unexpected[:5])}"
+	return agree >= required and not unexpected, message

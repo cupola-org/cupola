@@ -14,7 +14,6 @@ from .common import (
 	RESULTS_DIR,
 	SWEEP_MODES,
 	SWEEP_TIMEOUTS,
-	MultiRowsCheck,
 	NotPrecomputedCopyCheck,
 	Rows,
 	RowsCheck,
@@ -25,10 +24,15 @@ from .common import (
 	is_true,
 	load_ref_rows,
 	need,
+	rows_check,
 	sweep_csv,
 )
 
 MAIN_KINDS = ("buggy", "buggy_variant", "fixed")
+
+
+def _detected(row: dict[str, str] | None) -> bool | None:
+	return None if row is None else is_true(row.get("detected_all"))
 
 
 def _main_kind_counts(reference: Rows):
@@ -117,9 +121,6 @@ class OracleExperimentRuns(CaseOracleExperimentRunsBase):
 		# Every output exists and was produced by this run.
 		for rel in all_result_csvs():
 			checks.append(
-				self.path_check(name=f"exists_{rel}", path=results(rel), kind=PathKind.FILE)
-			)
-			checks.append(
 				NotPrecomputedCopyCheck(
 					name=f"not_copied_{rel}", path=results(rel), forbidden_sha256=hashes[rel]
 				)
@@ -134,19 +135,14 @@ class OracleExperimentRuns(CaseOracleExperimentRunsBase):
 		# Main eval (Fig. 10).
 		main_ref = load_ref_rows(ref_dir, MAIN_CSV)
 		checks.append(
-			RowsCheck(
+			rows_check(
 				name="main_eval_agreement",
 				path=results(MAIN_CSV),
-				evaluate=lambda obs: agreement(
-					obs,
-					main_ref,
-					lambda r: None if r is None else is_true(r.get("detected_all")),
-					"detected_all",
-				),
+				evaluate=lambda obs: agreement(obs, main_ref, _detected, "detected_all"),
 			)
 		)
 		checks.append(
-			RowsCheck(
+			rows_check(
 				name="main_eval_per_kind",
 				path=results(MAIN_CSV),
 				evaluate=_main_kind_counts(main_ref),
@@ -157,15 +153,25 @@ class OracleExperimentRuns(CaseOracleExperimentRunsBase):
 		for t in SWEEP_TIMEOUTS:
 			for mode in SWEEP_MODES:
 				rel = sweep_csv(t, mode)
+				sweep_ref = load_ref_rows(ref_dir, rel)
 				checks.append(
-					RowsCheck(
+					rows_check(
+						name=f"sweep_t{t}_{mode}_agreement",
+						path=results(rel),
+						evaluate=lambda obs, ref=sweep_ref, label=f"t={t} {mode}": agreement(
+							obs, ref, _detected, label
+						),
+					)
+				)
+				checks.append(
+					rows_check(
 						name=f"sweep_t{t}_{mode}_detected",
 						path=results(rel),
-						evaluate=_sweep_count(load_ref_rows(ref_dir, rel)),
+						evaluate=_sweep_count(sweep_ref),
 					)
 				)
 		checks.append(
-			MultiRowsCheck(
+			RowsCheck(
 				name="sweep_optimizations_trend",
 				paths={
 					sweep_csv(t, m): results(sweep_csv(t, m))
@@ -179,7 +185,7 @@ class OracleExperimentRuns(CaseOracleExperimentRunsBase):
 		# Koala full-exploration study (§7.3 CDF).
 		koala_ref = load_ref_rows(ref_dir, KOALA_CSV)
 		checks.append(
-			RowsCheck(
+			rows_check(
 				name="koala_status_agreement",
 				path=results(KOALA_CSV),
 				evaluate=lambda obs: agreement(
@@ -188,7 +194,7 @@ class OracleExperimentRuns(CaseOracleExperimentRunsBase):
 			)
 		)
 		checks.append(
-			RowsCheck(
+			rows_check(
 				name="koala_completed_count",
 				path=results(KOALA_CSV),
 				evaluate=_koala_completed(koala_ref),
