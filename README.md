@@ -40,7 +40,7 @@ The Docker image also builds for arm64, but we have not tested Cupola on arm64 m
 * Docker Engine 29.8.2, with the current user in the `docker` group (`sudo usermod -aG docker "$USER"`, then log out and back in), since Cupola calls `docker` without `sudo`
 * `git` 2.43.0
 * [`uv`](https://docs.astral.sh/uv/) 0.12.23, which also installs Python if needed
-* Python 3.12.3, which `uv` installs in step 2 of "[Getting Started](README.md#3-getting-started)"
+* Python 3.12, which `uv` installs in step 2 of "[Getting Started](README.md#3-getting-started)"
 * Rust 1.83 (`cargo`), only for running the shell-wrapper tests (see "[Tests](README.md#74-tests)")
 
 On a new Ubuntu 24.04 machine, users can install `git`, `curl`, and `uv` as follows, and Docker Engine by following [Docker's guide for Ubuntu](https://docs.docker.com/engine/install/ubuntu/):
@@ -95,7 +95,7 @@ cd cupola
 export CUPOLA_ROOT="$PWD"
 export CUPOLA_TASK_RUNS="$HOME/.cache/cupola/task-runs"
 ```
-The last two lines set shorthands that the rest of this README uses: `$CUPOLA_ROOT` for the repository root, and `$CUPOLA_TASK_RUNS` for the directory where Cupola saves runs (the `task_runs_dir` setting, `$HOME/.cache/cupola/task-runs` by default). Cupola itself does not read either variable.
+The last two lines set shorthands that the rest of this README uses: `$CUPOLA_ROOT` for the repository root, and `$CUPOLA_TASK_RUNS` for the directory where Cupola saves runs (the `task_runs_dir` setting, `$HOME/.cache/cupola/task-runs` by default). Cupola itself does not read either variable, so users should set them again in a new shell.
 
 The repository structure should look similar to the one below:
 ```plaintext
@@ -181,18 +181,24 @@ To watch the agent while it works, run `uv run cupola trace follow` in a second 
 
 6. Inspect what the agent did. The output directory contains the agent's log (`runner_output.log`), the prompt the agent received, and the result (`task_result.json`). For a more readable view, users can export the run as a website and open it in a browser:
 ```bash
-uv run cupola trace export "$CUPOLA_TASK_RUNS"/asplos24_gaia/<timestamp> \
+RUN=$(ls -d "$CUPOLA_TASK_RUNS"/asplos24_gaia/2*/ | tail -1)
+uv run cupola trace export "$RUN" \
   --output-dir /tmp/cupola-traces
 uv run cupola trace serve /tmp/cupola-traces --port 8766
 ```
-and open `http://127.0.0.1:8766`. The website shows the prompt, every tool call the agent made along with its output, and the oracle's verdict for each phase. To view a run from a remote machine, see [docs/howtos/view_agent_trace.md](docs/howtos/view_agent_trace.md).
+The first line keeps the newest GAIA run's output directory, the one printed after `Output:`, in `$RUN`, which step 7 also uses. Then, users can open `http://127.0.0.1:8766`. The website shows the prompt, every tool call the agent made along with its output, and the oracle's verdict for each phase. To view a run from a remote machine, see [docs/howtos/view_agent_trace.md](docs/howtos/view_agent_trace.md).
 
-7. Optionally, run the oracle again on the agent's workspace, or on a workspace users prepared by hand:
+7. Optionally, run the oracle again on the agent's workspace:
 ```bash
+WS=$(grep -o '"workspace_dir": "[^"]*"' "$RUN"/task_result.json | cut -d'"' -f4)
 uv run cupola task oracle asplos24_gaia \
-  --workspace-dir /path/to/artifact/workspace \
+  --workspace-dir "$WS" \
   --output-dir /tmp/cupola-gaia-oracle
 ```
+The first line reads the path of the agent's workspace from the run's `task_result.json`. A workspace that users prepared by hand also works, by passing its path to `--workspace-dir`.
+
+> [!NOTE]
+> `cupola task oracle` runs the oracle's checks on the host machine, while a run runs them inside the agent's container. A rerun can therefore score lower than the run when a check needs something that the agent installed only in the container. For example, a run of `asplos25_einsum_ir` scored 4/4, and `cupola task oracle` on its workspace scores 3/4, because the binary that the agent built needs libraries that exist only in the container.
 
 ## 5. Choosing and running other tasks
 

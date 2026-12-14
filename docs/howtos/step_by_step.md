@@ -178,7 +178,9 @@ cat "$RUN"/asplos25_einsum_ir_report.md
 ...
 - Agent harness: `claude_non_api`
 - Agent model: `claude-opus-5-5`
+- Agent reasoning effort: `high`
 - Agent exit code: `0`
+...
 ```
 
 ### 9.2 The oracle's verdict
@@ -204,13 +206,22 @@ cat "$RUN"/asplos25_einsum_ir_report.md
 To score the agent's workspace again, for example after changing an oracle, run the oracle on its own:
 
 ```bash
-grep workspace_dir "$RUN"/task_result.json
+WS=$(grep -o '"workspace_dir": "[^"]*"' "$RUN"/task_result.json | cut -d'"' -f4)
 uv run cupola task oracle asplos25_einsum_ir \
-  --workspace-dir <workspace_dir> \
+  --workspace-dir "$WS" \
   --output-dir /tmp/cupola-einsum-oracle
 ```
 
-The first line prints the path of the agent's workspace, which goes in place of `<workspace_dir>`.
+The first line reads the path of the agent's workspace from `task_result.json`.
+
+`cupola task oracle` runs the oracle's checks on this machine, while a run runs them inside the agent's container. A check that needs something the agent installed only in the container fails on this machine, so the rerun can score lower than the run. This run scored 4/4, and `task oracle` on its workspace scores 3/4. The binary the agent built needs libraries that exist only in the container, so `artifact_build` fails:
+
+```text
+ERROR:oracle.artifact_build:[artifact_build] tpp_benchmark_smoke: FAILED: /mnt/ws/workspaces/c28e1ca3/einsum_ir/build/bench_expression: exit 127
+Error: oracle failed phases: artifact_build
+Oracle status: error
+Score: 3/4
+```
 
 ### 9.3 What the agent did
 
@@ -222,10 +233,14 @@ uv run cupola log --format agent runner_output.log
 
 ```text
 09:05:04  Bash   ls -la && git log --oneline | head -3 && ls evaluation samples 2>/dev/null; ...
+...
 09:05:13  Bash   nproc; lscpu | head -30; free -g; df -h /repo /tmp; which gcc g++ scons python3 ...
+...
 09:05:53  Bash   git clone -q https://github.com/libxsmm/libxsmm.git && cd libxsmm && ...
+...
 09:07:33  Bash   scons libtorch=/usr/local/lib/python3.12/site-packages/torch libxsmm=$(pwd)/libxsmm ...
 09:08:16  text   Build succeeded. Now I'll run the README example and the unit tests as a sanity check.
+...
 ```
 
 With `task monitor`, the monitor folder printed at the end of the run holds every shell command the agent ran, in `commands.jsonl`, and what changed in the workspace and the container:
