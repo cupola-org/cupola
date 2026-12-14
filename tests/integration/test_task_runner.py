@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 from identity_names import identifying_names_in
 
-from cli import _build_parser, _run_options
+from cli import _build_parser, _run_options, cli_main
 from config import AppState, resolve_settings
 from models import (
 	AgentResult,
@@ -51,6 +51,27 @@ def test_unknown_agent_fails_before_preparing_the_task(tmp_path: Path) -> None:
 			options=RunOptions(agent_type="nope", model_name="m", allow_unsafe_local=True),
 			save_path=tmp_path / "output",
 		)
+	assert not (tmp_path / "output").exists()
+
+
+@pytest.mark.parametrize("command", ["run", "monitor"])
+def test_cli_reports_an_unknown_agent_in_one_line(
+	tmp_path: Path,
+	monkeypatch: pytest.MonkeyPatch,
+	capsys: pytest.CaptureFixture[str],
+	command: str,
+) -> None:
+	project = tmp_path / "project"
+	shutil.copytree(_FIXTURE, project)
+	monkeypatch.chdir(project)
+
+	args = ["task", command, "bundles/mock_apt_task", "--agent", "nope", "--model", "m"]
+	assert cli_main([*args, "--save-path", str(tmp_path / "output")]) == 2
+
+	err = capsys.readouterr().err
+	assert err.startswith("error: unknown agent 'nope'; available: ")
+	assert "mock_agent" in err
+	assert err.count("\n") == 1
 	assert not (tmp_path / "output").exists()
 
 

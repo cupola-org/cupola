@@ -12,6 +12,7 @@ from evaluator.registry import TaskResolutionError, new_task_dir, resolve_task_r
 from log import configure_logging
 from models import FILE_EVENTS_MODES, OracleFailureMode, RunOptions
 from project_config import load_project_config
+from runtime.agents import AgentConfigError
 from runtime.oracle_runner import DirectOracleRunner
 
 
@@ -130,10 +131,10 @@ def _add_unavailable(
 def _add_run_options(parser: argparse.ArgumentParser) -> None:
 	parser.add_argument(
 		"--agent",
-		default=None,
+		required=True,
 		help="Agent harness to run (an agents/<name> directory; see `cupola agent list`).",
 	)
-	parser.add_argument("--model", default=None, help="Model name passed to the agent CLI.")
+	parser.add_argument("--model", required=True, help="Model name passed to the agent CLI.")
 	parser.add_argument("--interactive", action="store_true")
 	parser.add_argument(
 		"--allow-unsafe-local",
@@ -234,7 +235,7 @@ def cli_main(argv: list[str] | None = None) -> int:
 	except KeyboardInterrupt:
 		print("Interrupted", file=sys.stderr)
 		return 130
-	except TaskResolutionError as exc:
+	except (TaskResolutionError, AgentConfigError) as exc:
 		print(f"error: {exc}", file=sys.stderr)
 		return 2
 
