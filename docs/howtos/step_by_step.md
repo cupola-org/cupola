@@ -36,7 +36,7 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 source "$HOME/.local/bin/env"
 ```
 
-The installer puts `uv` in `$HOME/.local/bin` and adds that folder to your `PATH` for new shells. The second line does the same for the current shell. Check that `uv --version` prints `uv 0.12.23` or newer.
+The installer puts `uv` in `$HOME/.local/bin` and adds that directory to your `PATH` for new shells. The second line does the same for the current shell. Check that `uv --version` prints `uv 0.12.23` or newer.
 
 ## 4. Clone Cupola and install its dependencies
 
@@ -48,7 +48,7 @@ export CUPOLA_TASK_RUNS="$HOME/.cache/cupola/task-runs"
 uv sync --python 3.12
 ```
 
-The two `export` lines set shorthands that the rest of this guide uses: `$CUPOLA_ROOT` for the repository root, and `$CUPOLA_TASK_RUNS` for the folder where Cupola saves runs (the `task_runs_dir` setting, `$HOME/.cache/cupola/task-runs` by default). Cupola itself does not read them, so set them again in a new shell.
+The two `export` lines set shorthands that the rest of this guide uses: `$CUPOLA_ROOT` for the repository root, and `$CUPOLA_TASK_RUNS` for the directory where Cupola saves runs (the `task_runs_dir` setting, `$HOME/.cache/cupola/task-runs` by default). Cupola itself does not read them, so set them again in a new shell.
 
 Pass `--python 3.12`. Without it, uv may install a newer Python, for which some dependencies, such as `pydantic-core`, have no prebuilt package yet. uv then tries to compile them, and the install fails with `linker 'cc' not found`. Later `uv sync` and `uv run` commands keep the Python 3.12 environment in `.venv`.
 
@@ -76,7 +76,7 @@ Every command in this guide runs through `uv run`. To type `cupola` alone, activ
 
 ## 6. Find and validate a task
 
-Each task is a folder under `aebench/`, and `tasks.json` lists the official ones. Cupola has no command to list them yet, so list the folders:
+Each task is a directory under `aebench/`, and `tasks.json` lists the official ones. Cupola has no command to list them yet, so list the directories:
 
 ```bash
 ls aebench/
@@ -121,7 +121,7 @@ uv run cupola task run asplos25_einsum_ir \
 
 `cupola task monitor` takes the same options, and also records every shell command the agent runs, its file events and what it changed (see [run_benchmark.md](run_benchmark.md)). The example below comes from `task monitor`, with Claude Code on a Claude subscription (`--agent claude_non_api`).
 
-Before the agent starts, Cupola prints the run's output folder, a new folder under `$CUPOLA_TASK_RUNS` named after the task and the start time:
+Before the agent starts, Cupola prints the run's output directory, a new directory under `$CUPOLA_TASK_RUNS` named after the task and the start time:
 ```text
 Output: $CUPOLA_TASK_RUNS/asplos25_einsum_ir/2026-12-12_09-04-06_567275
 ```
@@ -139,14 +139,14 @@ The score counts the oracle phases that passed, out of 4.
 
 ## 9. Read the results
 
-Keep the newest run's output folder in a shell variable, for the commands below:
+Keep the newest run's output directory in a shell variable, for the commands below:
 
 ```bash
 RUN=$(ls -d "$CUPOLA_TASK_RUNS"/asplos25_einsum_ir/2*/ | tail -1)
 ls "$RUN"
 ```
 
-The output folder holds these files:
+The output directory holds these files:
 
 | File | What it holds |
 | --- | --- |
@@ -243,7 +243,7 @@ uv run cupola log --format agent runner_output.log
 ...
 ```
 
-With `task monitor`, the monitor folder printed at the end of the run holds every shell command the agent ran, in `commands.jsonl`, and what changed in the workspace and the container:
+With `task monitor`, the monitor directory printed at the end of the run holds every shell command the agent ran, in `commands.jsonl`, and what changed in the workspace and the container:
 
 ```bash
 uv run cupola log commands.jsonl
@@ -261,7 +261,7 @@ uv run cupola trace serve /tmp/cupola-traces --port 8766
 
 ## 10. Add your own task
 
-A task is a folder under `aebench/` with three parts:
+A task is a directory under `aebench/` with three parts:
 
 - **`task.toml`**: where to fetch the artifact, the runtime, and the goal the agent sees. The goal states the paper's claim, the expected outputs and their expected variation, and never mentions the oracle or its thresholds
 - **`refs/`**: the ground truth, the reference results the oracle compares against, such as `refs/workloads.ref.json` for `asplos25_einsum_ir`. You produce it by running the artifact yourself, or take it from the paper
