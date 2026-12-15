@@ -66,9 +66,25 @@ def _build_parser() -> argparse.ArgumentParser:
 	_add_unavailable(task_sub, "summarize", "Summarize existing task outputs.", "task summarize")
 
 	task_oracle = task_sub.add_parser("oracle", help="Run oracle evaluation for a task.")
-	task_oracle.add_argument("task_ref", metavar="task")
+	task_oracle.add_argument(
+		"task_ref",
+		metavar="task",
+		nargs="?",
+		default=None,
+		help="The task. With --run it is optional, and it must be the run's task.",
+	)
 	task_oracle.add_argument("--output-dir", default=None)
-	task_oracle.add_argument("--workspace-dir", default=None)
+	workspace_source = task_oracle.add_mutually_exclusive_group()
+	workspace_source.add_argument(
+		"--run",
+		metavar="RUN_DIR",
+		default=None,
+		help=(
+			"Rescore this run directory in the run's saved image, and save the result in it as "
+			"oracle_rescore_<UTC time>.json."
+		),
+	)
+	workspace_source.add_argument("--workspace-dir", default=None)
 	_add_oracle_options(task_oracle)
 
 	runtime_p = sub.add_parser("runtime", help="Low-level runtime workflows.")
@@ -457,6 +473,11 @@ def _task_validate(args: argparse.Namespace) -> int:
 def _task_oracle(args: argparse.Namespace) -> int:
 	from models import RunResult
 
+	if args.run is not None:
+		return _task_oracle_rescore(args)
+	if args.task_ref is None:
+		print("error: name a task, or a run directory with --run", file=sys.stderr)
+		return 2
 	context = _build_context()
 	task_dir = resolve_task_ref(args.task_ref, project_state=context.project_state)
 	task = load_task_spec(task_dir)
@@ -486,6 +507,67 @@ def _task_oracle(args: argparse.Namespace) -> int:
 	print(f"Score: {result.score}/{task.oracle.expected_score}")
 	if result.error:
 		print(f"Error: {result.error}", file=sys.stderr)
+	return 0 if result.status.value != "error" else 1
+
+
+def _task_oracle_rescore(args: argparse.Namespace) -> int:
+	"""Rescores the run in args.run in its saved image, for cupola task oracle --run.
+
+	The task comes from the run unless args.task_ref names it. A run without a saved image in
+	Docker is an error, and the checks never run on the host.
+	"""
+	from runtime.oracle_rescore import (
+		RescoreError,
+		load_run_result,
+		require_saved_image,
+		rescore_run,
+	)
+
+	if args.output_dir is not None:
+		print(
+			"error: --output-dir cannot be used with --run, the rescore is saved in the run directory",
+			file=sys.stderr,
+		)
+		return 2
+	run_dir = Path(args.run).expanduser().resolve()
+	context = _build_context()
+	try:
+		run_result = load_run_result(run_dir)
+		task_dir = resolve_task_ref(
+			args.task_ref or run_result.id, project_state=context.project_state
+		)
+		task = load_task_spec(task_dir)
+		if task.id != run_result.id:
+			raise RescoreError(f"task {task.id} is not the task {run_result.id} of run {run_dir}")
+		image = require_saved_image(run_result, run_dir)
+	except RescoreError as exc:
+		print(f"error: {exc}", file=sys.stderr)
+		return 2
+
+	workspace = Path(run_result.workspace_path)
+	print(f"Run: {run_dir}")
+	print(f"Image: {image}")
+	if workspace.exists():
+		print(f"Workspace: {workspace}, mounted from the host")
+	else:
+		print(f"Workspace: the copy in the image, since {workspace} no longer exists")
+	rescore = rescore_run(
+		run_dir,
+		run_result,
+		task_dir=task_dir,
+		task=task,
+		saved_image=image,
+		framework_root=context.project_state.root,
+		failure_mode=(
+			OracleFailureMode.FAIL_FAST if args.oracle_fail_fast else OracleFailureMode.CONTINUE
+		),
+	)
+	result = rescore.result
+	print(f"Oracle status: {result.status.value}")
+	if result.error:
+		print(f"Error: {result.error}", file=sys.stderr)
+	print(f"Saved: {rescore.path}")
+	print(f"Score: {result.score}/{task.oracle.expected_score}")
 	return 0 if result.status.value != "error" else 1
 
 
