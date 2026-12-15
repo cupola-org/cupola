@@ -25,6 +25,21 @@ class WorkspaceInitResult:
 	created: tuple[Path, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class TaskListing:
+	"""A task that cupola task list shows.
+
+	Attributes:
+		task_id: The id in tasks.json, or the directory name for an unregistered task.
+		path: The task directory, resolved.
+		status: registered, unregistered, or missing for a registered path with no task.toml.
+	"""
+
+	task_id: str
+	path: Path
+	status: str
+
+
 def initialize_workspace(workspace: Path) -> WorkspaceInitResult:
 	root = workspace.expanduser().resolve()
 	root.mkdir(parents=True, exist_ok=True)
@@ -113,6 +128,28 @@ def resolve_task_ref(task_ref: str, *, project_state: ProjectState) -> Path:
 	raise TaskResolutionError(f"cannot resolve task reference: {task_ref}")
 
 
+def list_tasks(project_state: ProjectState) -> list[TaskListing]:
+	"""Returns the registered tasks and the unregistered ones in the bundles directory, sorted by id.
+
+	A directory in the bundles directory counts as a task when it holds a task.toml. It is
+	unregistered when no tasks.json entry points to it.
+	"""
+	root = project_state.root
+	listings = []
+	for task_id, entry in project_state.registry.tasks.items():
+		path = entry.resolve(root)
+		registered = (path / TASK_MANIFEST_FILENAME).is_file()
+		listings.append(TaskListing(task_id, path, "registered" if registered else "missing"))
+	registered_paths = {listing.path for listing in listings}
+	bundles_dir = project_state.config.resolve_bundles_dir(root)
+	if bundles_dir.is_dir():
+		for child in bundles_dir.iterdir():
+			path = child.resolve()
+			if (path / TASK_MANIFEST_FILENAME).is_file() and path not in registered_paths:
+				listings.append(TaskListing(path.name, path, "unregistered"))
+	return sorted(listings, key=lambda listing: (listing.task_id, str(listing.path)))
+
+
 def new_task_dir(
 	task_id: str, *, project_state: ProjectState, target_dir: Path | None = None
 ) -> Path:
@@ -180,11 +217,13 @@ def _write_registry(path: Path, registry: BundleRegistry) -> None:
 
 
 __all__ = [
+	"TaskListing",
 	"TaskResolutionError",
 	"WorkspaceInitResult",
 	"infer_upstream_config",
 	"initialize_user_config",
 	"initialize_workspace",
+	"list_tasks",
 	"new_task_dir",
 	"register_task",
 	"resolve_task_ref",

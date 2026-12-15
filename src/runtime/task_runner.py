@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import secrets
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import traceback
@@ -42,7 +44,7 @@ from task_loader import compose_task_text, read_instruction_text
 from trace_viewer.exporter import environment_secrets
 from trajectory_audit.judge import OpenAIResponsesJudge
 from trajectory_audit.service import AuditService
-from utils import safe_name
+from utils import process_start, safe_name
 
 from .agent_runner import (
 	RUNTIME_SUPPORT_DIR,
@@ -186,6 +188,16 @@ class _TaskRunner:
 			self.task.id,
 			root=self.task_runs_root,
 			explicit=self.save_path,
+		)
+		# The run metadata names this process from the start, so a reader can tell a run that is
+		# going from one whose process died without a result. _write_run_metadata adds the rest.
+		self.process = {
+			"pid": os.getpid(),
+			"pid_started": process_start(os.getpid()),
+			"host": socket.gethostname(),
+		}
+		(self.output_dir / RUN_METADATA_BASENAME).write_text(
+			json.dumps(self.process, indent=1) + "\n", encoding="utf-8"
 		)
 		if self.on_output_dir is not None:
 			self.on_output_dir(self.output_dir)
@@ -598,8 +610,9 @@ class _TaskRunner:
 				"image": None if local else image,
 				"timeout_ms": self.run_config.runtime.timeout_ms,
 			},
-			"framework": _framework_commit(self.context.project_state.root),
+			"framework": framework_commit(self.context.project_state.root),
 			"started_at": self.started.isoformat(),
+			**self.process,
 		}
 		text = json.dumps(metadata, indent=1) + "\n"
 		(self.output_dir / RUN_METADATA_BASENAME).write_text(text, encoding="utf-8")
@@ -756,7 +769,7 @@ class _TaskRunner:
 				self._agent_support_cleanup_done = True
 
 
-def _framework_commit(root: Path) -> dict[str, object] | None:
+def framework_commit(root: Path) -> dict[str, object] | None:
 	"""The framework checkout's commit and whether it has uncommitted changes, if known."""
 	try:
 		git = ["git", "-C", str(root)]

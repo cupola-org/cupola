@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import os
 import re
+import signal
 import subprocess
+import threading
+import time
 from collections.abc import Mapping
 from pathlib import Path
 from types import SimpleNamespace
@@ -29,7 +32,7 @@ from runtime.agent_runner import (
 	run_agent,
 )
 from runtime.agents import BUILTIN_AGENTS_DIR, AgentConfigError, AgentDefinition, load_agent_dir
-from runtime.backend import DockerRuntime, LocalRuntime
+from runtime.backend import DockerRuntime, LocalRuntime, _run_to_file
 from runtime.monitors.cush.recorder import RUNTIME_SOCKET_DIR
 
 _PIPELINE = (
@@ -682,3 +685,33 @@ def test_docker_stop_preserves_container_until_cleanup(
 	assert runtime.container_removed is True
 	assert commands[2] == ["docker", "rm", "-f", "container-id"]
 	assert commands[3] == ["docker", "rmi", "-f", saved_image]
+
+
+def test_an_interrupt_stops_the_agent_that_timeout_runs_in_its_own_process_group(
+	tmp_path: Path,
+) -> None:
+	"""GNU timeout moves the agent out of this process group, where an interrupt does not reach."""
+	pid_file = tmp_path / "agent.pid"
+	# A pipeline, as the agent runs in, so the sleep is a grandchild of timeout.
+	command = ["timeout", "60s", "bash", "-c", f"bash -c 'echo $$ > {pid_file}; sleep 60' | cat"]
+
+	def interrupt() -> None:
+		for _ in range(100):
+			if pid_file.is_file() and pid_file.read_text().strip():
+				break
+			time.sleep(0.05)
+		os.kill(os.getpid(), signal.SIGINT)
+
+	threading.Thread(target=interrupt).start()
+	with pytest.raises(KeyboardInterrupt):
+		_run_to_file(command, output_path=tmp_path / "out.log", timeout=30)
+	agent = int(pid_file.read_text())
+	for _ in range(100):
+		try:
+			os.kill(agent, 0)
+		except ProcessLookupError:
+			break
+		time.sleep(0.05)
+	else:
+		os.kill(agent, signal.SIGKILL)
+		raise AssertionError("the agent outlived the interrupt")

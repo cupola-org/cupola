@@ -307,7 +307,9 @@ def build_path_mounts(
 			runtime_root_str = workspace_runtime_root
 		host_root = _resolved_path(values[field_name])
 
-		if host_root.exists() or field_name in {"artifact_dir", "output_dir"}:
+		# A run's saved image holds a copy of the workspace. When the host workspace is gone, its
+		# paths still map to that copy, and the executor mounts only host directories that exist.
+		if host_root.exists() or field_name in {"workspace_dir", "artifact_dir", "output_dir"}:
 			raw_mounts.append(
 				(
 					host_root,
