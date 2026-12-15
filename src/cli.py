@@ -8,7 +8,7 @@ from pathlib import Path
 
 from config import AppState, old_variable_warnings, resolve_settings
 from evaluator.loader import load_task_spec
-from evaluator.registry import TaskResolutionError, new_task_dir, resolve_task_ref
+from evaluator.registry import TaskResolutionError, list_tasks, new_task_dir, resolve_task_ref
 from log import configure_logging
 from models import FILE_EVENTS_MODES, OracleFailureMode, RunOptions
 from project_config import load_project_config
@@ -58,6 +58,15 @@ def _build_parser() -> argparse.ArgumentParser:
 	task_template = task_sub.add_parser("template", help="Write starter oracle templates.")
 	task_template.add_argument("task_ref", metavar="task")
 	task_template.add_argument("--expected-output", default="results/output.txt")
+
+	task_list = task_sub.add_parser(
+		"list", help="List the tasks in tasks.json and the task directories under aebench/."
+	)
+	task_list.add_argument(
+		"--validate",
+		action="store_true",
+		help="Also validate each task, as cupola task validate does, and print valid or invalid.",
+	)
 
 	task_validate = task_sub.add_parser("validate", help="Validate a task.")
 	task_validate.add_argument("task_ref", metavar="task")
@@ -265,13 +274,14 @@ def _handle_task(args: argparse.Namespace) -> int:
 			"run": _task_run,
 			"monitor": _task_run,
 			"init": _task_init,
+			"list": _task_list,
 			"template": _task_template,
 			"validate": _task_validate,
 			"oracle": _task_oracle,
 		}.get(task_command)
 	if handler is None:
 		print(
-			"usage: cupola task {run,monitor,init,template,validate,export,summarize,oracle}",
+			"usage: cupola task {run,monitor,init,list,template,validate,export,summarize,oracle}",
 			file=sys.stderr,
 		)
 		return 1
@@ -443,6 +453,34 @@ def _task_init(args: argparse.Namespace) -> int:
 	create_task_bundle(bundle_dir, TaskInitOptions(task_id=task_id), overwrite=False)
 	print(f"Initialized task: {bundle_dir}")
 	return 0
+
+
+def _task_list(args: argparse.Namespace) -> int:
+	"""Prints one line per task with its id, whether tasks.json registers it, and its directory.
+
+	A directory is shown relative to the workspace root when it lies under it. With --validate
+	a column of valid or invalid comes before the directory.
+
+	Returns:
+		1 when --validate finds an invalid task, and 0 otherwise.
+	"""
+	from evaluator.authoring.validate import validate_task_bundle
+
+	state = _build_context().project_state
+	listings = list_tasks(state)
+	width = max((len(listing.task_id) for listing in listings), default=0)
+	invalid = 0
+	for listing in listings:
+		path = listing.path
+		if path.is_relative_to(state.root):
+			path = path.relative_to(state.root)
+		columns = [f"{listing.task_id:<{width}}", f"{listing.status:<12}"]
+		if args.validate:
+			ok = validate_task_bundle(listing.path).ok
+			invalid += not ok
+			columns.append(f"{'valid' if ok else 'invalid':<7}")
+		print("  ".join([*columns, str(path)]), flush=True)
+	return 1 if invalid else 0
 
 
 def _task_template(args: argparse.Namespace) -> int:
