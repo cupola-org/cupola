@@ -191,7 +191,7 @@ Output: $CUPOLA_TASK_RUNS/asplos24_gaia/<timestamp>
 Task status: success
 Oracle score: 4
 ```
-To watch the agent while it works, run `uv run cupola trace follow` in a second terminal, which prints a line per agent event of the newest run. Alternatively, `uv run cupola console` opens a full-screen view with a command line on top (type `task run ...` there instead of in a terminal) and, below it, a status line and one timeline of the agent's events and Cupola's output (see [docs/howtos/view_agent_trace.md](docs/howtos/view_agent_trace.md#watch-a-run-live)).
+To watch the agent while it works, run `uv run cupola trace follow` in a second terminal, which prints a line per agent event of the newest run. Alternatively, `uv run cupola console` opens a full-screen view with a command line on top (type `task run ...` there instead of in a terminal) and, below it, a status line and one timeline of the agent's events and Cupola's output. A run started there keeps going when users quit the console, and the console follows it again when it opens. In the console, users can list earlier runs with `runs`, show one with `use <n>`, stop the run in view with `stop`, clear the view with `clear`, and complete commands, task ids and agent names with Tab (see [docs/howtos/view_agent_trace.md](docs/howtos/view_agent_trace.md#watch-a-run-live)).
 
 6. Inspect what the agent did. The output directory contains the agent's log (`runner_output.log`), the prompt the agent received, and the result (`task_result.json`). For a more readable view, users can export the run as a website and open it in a browser:
 ```bash
