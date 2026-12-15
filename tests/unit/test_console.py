@@ -171,6 +171,68 @@ def test_shell_shows_the_newest_runs_agent_events(tmp_path: Path) -> None:
 	_drive(tmp_path, script)
 
 
+def _finished_run(runs: Path, name: str, event: str, agent: str = "codex") -> Path:
+	run = runs / name
+	run.mkdir(parents=True)
+	(run / "runner_output.log").write_text(
+		f'[2026-10-23T02:38:46Z] {{"type":"item.started","item":{{"type":"command_execution",'
+		f'"command":"{event}","status":"in_progress"}}}}\n'
+	)
+	(run / "run_metadata.json").write_text(json.dumps({"agent": agent}))
+	finished = (console._started(run) or datetime.now(timezone.utc)) + timedelta(seconds=90)
+	(run / "task_result.json").write_text(
+		json.dumps({"status": "failure", "finished_at": finished.isoformat()})
+	)
+	(run / "infra.log").write_text("")
+	return run
+
+
+def test_runs_lists_the_newest_runs_and_use_shows_one_of_them(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	_fake_cli(monkeypatch, "import sys; print('args', sys.argv[1:])")
+	runs = tmp_path / "runs"
+	old = _finished_run(runs, "task_a/2026-12-01_09-00-00_000000", "make old")
+	_finished_run(runs, "task_b/2026-12-02_09-00-00_000000", "make other")
+	new = runs / "task_a" / "2026-12-03_09-00-00_000000"
+	new.mkdir(parents=True)
+	(new / "runner_output.log").write_text("")
+
+	async def script(app: console.CupolaConsole, pilot: Pilot[int]) -> None:
+		await _until(pilot, lambda: app.run_dir == new)
+		await _enter(app, pilot, "runs")
+		await pilot.pause()
+		# The time and the label take the first 18 columns.
+		listed = [line[18:] for line in _timeline(app).splitlines() if " cupola " in line]
+		assert listed[0].startswith("*  1  task_a  2026-12-03 09:00                 running ")
+		assert listed[1:3] == [
+			"   2  task_b  2026-12-02 09:00  codex          failure after 01:30",
+			"   3  task_a  2026-12-01 09:00  codex          failure after 01:30",
+		]
+		await _enter(app, pilot, "runs task_a")
+		await _enter(app, pilot, "use 2")
+		await _until(pilot, lambda: "make old" in _timeline(app))
+		assert app.run_dir == old and app.chosen == old
+		assert app.status() == ("task_a 2026-12-01 09:00 (chosen) · codex · failure after 01:30")
+		# log looks up a bare name in the chosen run, and log alone shows the run's files.
+		await _enter(app, pilot, "log --lines 5 infra.log")
+		await _enter(app, pilot, "log")
+		await _until(pilot, lambda: _timeline(app).count("[exit 0]") == 2)
+		assert f"args ['log', '--lines', '5', '{old}/infra.log']" in _timeline(app)
+		assert f"args ['log', '{old}']" in _timeline(app)
+		# A run that starts afterwards ends the choice.
+		newer = runs / "task_c" / "2026-12-04_09-00-00_000000"
+		newer.mkdir(parents=True)
+		(newer / "runner_output.log").write_text("")
+		await _until(pilot, lambda: app.run_dir == newer)
+		assert app.chosen is None and "(chosen)" not in app.status()
+		await _enter(app, pilot, "use 9")
+		await pilot.pause()
+		assert "No run 9" in _timeline(app)
+
+	_drive(tmp_path, script, size=(300, 40))
+
+
 def test_status_line_counts_the_runs_commands_and_snapshots(tmp_path: Path) -> None:
 	app = console.CupolaConsole(tmp_path, tmp_path / "runs")
 	assert app.status().startswith("Waiting for a run under")
@@ -313,6 +375,7 @@ def test_tab_completes_paths_and_bare_log_names_from_the_newest_run(tmp_path: Pa
 	assert console.complete("log res", runs) == ("log result.jsonl", ["result.jsonl"])
 	assert console.complete("log inf", runs) == ("log inf", ["info.md", "infra.log"])
 	assert console.complete("task run zzz", runs) == ("task run zzz", [])
+	assert console.complete("runs ta", runs) == ("runs task_a ", ["task_a"])
 
 	async def script(app: console.CupolaConsole, pilot: Pilot[int]) -> None:
 		command = app.query_one(console.CommandLine)

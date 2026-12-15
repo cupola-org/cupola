@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import glob
 import json
 import sys
 import time
@@ -27,13 +28,12 @@ def show_log(path: Path, *, fmt: str = "raw", follow: bool = False, lines: int =
 	return 0
 
 
-def find_log(name: str, runs_dir: Path) -> Path:
-	"""Returns the path as given if it exists, else a bare name in the newest run or its monitor
-	directory.
+def find_log(name: str, runs_dir: Path, run: Path | None = None) -> Path:
+	"""Returns the path as given if it exists, else a bare name in the run or its monitor directory.
 
-	With no name, returns the newest run's directory.
+	The run is the newest one when run is None. With no name, returns the run's directory.
 	"""
-	path, run = Path(name).expanduser(), newest_run(runs_dir)
+	path, run = Path(name).expanduser(), run or newest_run(runs_dir)
 	if run is None or (name and (path.exists() or "/" in name)):
 		return path
 	for folder in (run, monitor_dir(run)) if name else ():
@@ -45,6 +45,15 @@ def find_log(name: str, runs_dir: Path) -> Path:
 def newest_run(runs_dir: Path) -> Path | None:
 	# Run directories are named by their start time, so the newest sorts last.
 	return max(runs_dir.glob("*/20*"), key=lambda run: run.name, default=None)
+
+
+def recent_runs(runs_dir: Path, task: str | None = None, limit: int = 20) -> list[Path]:
+	"""Returns the newest run directories under runs_dir, newest first.
+
+	With task set, only that task's runs are returned.
+	"""
+	runs = runs_dir.glob(f"{glob.escape(task) if task else '*'}/20*")
+	return sorted((run for run in runs if run.is_dir()), key=lambda run: run.name)[::-1][:limit]
 
 
 def monitor_dir(run: Path) -> Path | None:

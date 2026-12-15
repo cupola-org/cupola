@@ -223,7 +223,9 @@ class _Stopped(Exception):
 
 
 def _follow_latest_in_thread(
-	runs_dir: Path, monkeypatch: pytest.MonkeyPatch
+	runs_dir: Path,
+	monkeypatch: pytest.MonkeyPatch,
+	chosen: Callable[[], Path | None] = lambda: None,
 ) -> tuple[threading.Thread, Callable[[], None]]:
 	"""Starts follow_latest, which never returns, and a function that stops it."""
 	stop = threading.Event()
@@ -237,7 +239,7 @@ def _follow_latest_in_thread(
 
 	def run() -> None:
 		try:
-			follow_latest(runs_dir, poll_seconds=0.01)
+			follow_latest(runs_dir, poll_seconds=0.01, chosen=chosen)
 		except _Stopped:
 			pass
 
@@ -321,6 +323,37 @@ def test_follow_latest_moves_to_a_newer_run_when_one_starts(
 	assert capsys.readouterr().out.splitlines() == [
 		"=== task_a/2026-11-24_09-00-00_000000",
 		"10:00:00  out    stuck run",
+		"=== task_b/2026-11-24_10-00-00_000000",
+		"10:00:00  out    new run",
+	]
+
+
+def test_follow_latest_shows_a_chosen_run_then_the_newest_again(
+	tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+	monkeypatch.setenv("COLUMNS", "120")
+	old = _start_run(tmp_path, "task_a", "2026-11-24_09-00-00_000000", "old run")
+	(old / "task_result.json").write_text("{}", encoding="utf-8")
+	_start_run(tmp_path, "task_b", "2026-11-24_10-00-00_000000", "new run")
+	choice: list[Path] = []
+	thread, stop = _follow_latest_in_thread(
+		tmp_path, monkeypatch, chosen=lambda: choice[0] if choice else None
+	)
+
+	time.sleep(0.1)
+	# A chosen run is shown from its start, although it has finished.
+	choice.append(old)
+	time.sleep(0.2)
+	choice.clear()
+	time.sleep(0.2)
+	stop()
+
+	assert not thread.is_alive()
+	assert capsys.readouterr().out.splitlines() == [
+		"=== task_b/2026-11-24_10-00-00_000000",
+		"10:00:00  out    new run",
+		"=== task_a/2026-11-24_09-00-00_000000",
+		"10:00:00  out    old run",
 		"=== task_b/2026-11-24_10-00-00_000000",
 		"10:00:00  out    new run",
 	]

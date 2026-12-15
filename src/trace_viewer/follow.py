@@ -40,6 +40,7 @@ def follow_latest(
 	poll_seconds: float = 0.5,
 	show: Show | None = None,
 	stop: Callable[[], bool] = lambda: False,
+	chosen: Callable[[], Path | None] = lambda: None,
 ) -> None:
 	"""Follows the newest run under runs_dir, and each run started after it.
 
@@ -47,25 +48,34 @@ def follow_latest(
 	still going, so a run that died without a result does not hold the view. Without show, events
 	are printed. With it, each run's name comes as a run event. Following ends when stop returns
 	True.
+
+	Args:
+		chosen: Returns a run to follow in place of the newest one, or None. A chosen run is shown
+			from its start, also when it has finished.
 	"""
 	if show is None:
 		print(f"Waiting for a run under {runs_dir}", file=sys.stderr, flush=True)
 	followed: Path | None = None
+
+	def wanted() -> Path | None:
+		return chosen() or _newest_run(runs_dir)
+
 	while not stop():
-		newest = _newest_run(runs_dir)
-		if newest is None or newest == followed or (newest / TASK_RESULT).is_file():
+		picked = chosen()
+		run = picked or _newest_run(runs_dir)
+		if run is None or run == followed or (picked is None and (run / TASK_RESULT).is_file()):
 			time.sleep(poll_seconds)
 			continue
-		followed = newest
-		name = f"{newest.parent.name}/{newest.name}"
+		followed = run
+		name = f"{run.parent.name}/{run.name}"
 		if show is None:
 			print(f"=== {name}", flush=True)
 		else:
 			show(None, "run", name)
 		follow_trace(
-			newest,
+			run,
 			poll_seconds=poll_seconds,
-			stop=lambda: stop() or _newest_run(runs_dir) != newest,
+			stop=lambda: stop() or wanted() != run,
 			show=show,
 		)
 
@@ -94,9 +104,11 @@ def follow_trace(
 	"""
 	run_dir = run_dir.expanduser()
 	log_path = run_dir / RUNNER_LOG
-	if not log_path.is_file():
+	if not log_path.is_file() and show is None:
 		print(f"Waiting for {log_path}", file=sys.stderr, flush=True)
 	while not log_path.is_file():
+		if stop is not None and stop():
+			return
 		time.sleep(poll_seconds)
 	secrets = environment_secrets()
 	show = show or _printer(shutil.get_terminal_size((120, 24)).columns)

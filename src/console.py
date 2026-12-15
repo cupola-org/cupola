@@ -1,7 +1,8 @@
 """Cupola full screen, with a command line on top and one timeline below it.
 
 The timeline merges the agent's events from the newest run, as cupola trace follow shows them, with
-the output of the commands typed above, shown as cupola lines.
+the output of the commands typed above, shown as cupola lines. The runs command lists earlier runs,
+and use shows one of them in place of the newest.
 """
 
 from __future__ import annotations
@@ -33,7 +34,8 @@ from textual.message import Message
 from textual.theme import Theme
 from textual.widgets import Footer, RichLog, Static, TextArea
 
-from log_view import monitor_dir, newest_run
+from constants import RUN_METADATA_BASENAME
+from log_view import find_log, monitor_dir, newest_run, recent_runs
 from project_config import load_project_config
 from runtime.agents import AGENT_SCRIPT, agent_search_dirs
 from trace_viewer import follow_latest
@@ -74,7 +76,7 @@ _LABEL_STYLES = {
 # Python logging and structlog lines at info level or below.
 _QUIET_LINE = re.compile(r"(INFO|DEBUG):|\S+ \[(info|debug) *\]")
 # Commands the console runs itself.
-_OWN_COMMANDS = ("clear", "exit", "quit")
+_OWN_COMMANDS = ("clear", "exit", "quit", "runs", "use")
 
 
 def launch_shell(session_dir: Path, runs_dir: Path) -> int:
@@ -82,16 +84,16 @@ def launch_shell(session_dir: Path, runs_dir: Path) -> int:
 	return CupolaConsole(session_dir, runs_dir).run() or 0
 
 
-def complete(line: str, runs_dir: Path) -> tuple[str, list[str]]:
+def complete(line: str, runs_dir: Path, run: Path | None = None) -> tuple[str, list[str]]:
 	"""Completes the line's last word. Returns the new line and the names that fit.
 
 	The word is a cupola command, option or option value where the CLI expects one, with task ids
 	for a task and agent names after --agent, and else a path. After log, a name without / is also
-	looked up in the newest run and its monitor directory. A word that fits one name alone is
-	followed by a space.
+	looked up in the run and its monitor directory, the newest run when run is None. A word that
+	fits one name alone is followed by a space.
 	"""
 	head, space, word = line.rpartition(" ")
-	words, paths = _command_words(head.split())
+	words, paths = _command_words(head.split(), runs_dir)
 	names = sorted({name for name in words if name.startswith(word)})
 	if not paths or word.startswith("-"):
 		if not names:
@@ -100,7 +102,7 @@ def complete(line: str, runs_dir: Path) -> tuple[str, list[str]]:
 		return head + space + os.path.commonprefix(names) + end, names
 	folder, slash, prefix = word.rpartition("/")
 	bases: list[Path | None] = [Path(folder or "/").expanduser() if slash else Path.cwd()]
-	run = newest_run(runs_dir)
+	run = run or newest_run(runs_dir)
 	if not slash and run is not None and line.split()[:1] in (["log"], ["cupola"]):
 		bases += [run, monitor_dir(run)]
 	words_fit = names[:]
@@ -122,16 +124,20 @@ def complete(line: str, runs_dir: Path) -> tuple[str, list[str]]:
 	return head + space + folder + slash + os.path.commonprefix(names) + end, names
 
 
-def _command_words(typed: list[str]) -> tuple[list[str], bool]:
+def _command_words(typed: list[str], runs_dir: Path) -> tuple[list[str], bool]:
 	"""Returns the words the CLI takes after the typed ones, and whether a path fits there too.
 
 	It walks the CLI's own parser. Commands and options hidden from the help, and commands this
-	checkout does not ship, are left out.
+	checkout does not ship, are left out. After runs, the words are the tasks that have runs.
 	"""
 	parser = _parser()
 	typed = typed[1:] if typed[:1] == ["cupola"] else typed
 	if not typed:
 		return [*_shown_subcommands(parser), *_OWN_COMMANDS], False
+	if typed == ["runs"]:
+		return sorted({run.parent.name for run in recent_runs(runs_dir, limit=1000)}), False
+	if typed[0] in _OWN_COMMANDS:
+		return [], typed == ["use"]
 	value_of: argparse.Action | None = None
 	for word in typed:
 		if value_of is not None:
@@ -341,6 +347,11 @@ class CupolaConsole(App[int]):
 		# Set by a quit or Ctrl-C that only warned. The next one quits.
 		self.quit_armed = False
 		self.run_dir: Path | None = None
+		# The run chosen with use, and the newest run when it was chosen. A newer run ends the choice.
+		self.chosen: Path | None = None
+		self.newest_at_choice: Path | None = None
+		# The runs the last runs command listed, so use can take a number from it.
+		self.listed: list[Path] = []
 		self.task_command: list[str] = []
 		self.commands = _LineCounter(b'"event": "end"')
 		self.snapshots = _LineCounter(b"\n")
@@ -370,7 +381,13 @@ class CupolaConsole(App[int]):
 				text = text[:_EVENT_CHARS] + " ..."
 			self.post_message(_Shown(timestamp, label, text))
 
-		follow_latest(self.runs_dir, show=show, stop=self.closing.is_set)
+		follow_latest(self.runs_dir, show=show, stop=self.closing.is_set, chosen=self.chosen_run)
+
+	def chosen_run(self) -> Path | None:
+		"""Returns the run chosen with use, until a newer run starts."""
+		if self.chosen is not None and newest_run(self.runs_dir) != self.newest_at_choice:
+			self.chosen = None
+		return self.chosen
 
 	@on(_Shown)
 	def _show_message(self, message: _Shown) -> None:
@@ -388,15 +405,85 @@ class CupolaConsole(App[int]):
 			self.action_leave()
 		elif args == ["clear"]:
 			self.query_one(Timeline).clear_view()
+		elif args[:1] == ["runs"]:
+			self.list_runs(args[1:])
+		elif args[:1] == ["use"]:
+			self.use_run(args[1:])
 		elif args:
-			self.start(args)
+			self.start(self._in_chosen_run(args))
 
 	def complete_command(self, text: str) -> str:
 		"""Completes the last word on Tab, and lists the names that fit when it cannot go further."""
-		completed, names = complete(text, self.runs_dir)
+		completed, names = complete(text, self.runs_dir, self.chosen_run())
 		if completed == text and len(names) > 1:
 			self.show(None, "cupola", "  ".join(names))
 		return completed
+
+	def list_runs(self, words: list[str]) -> None:
+		"""Shows the newest runs, numbered for use, of every task or of the one task named."""
+		if len(words) > 1:
+			self.show(_now(), "error", "runs takes at most one task name")
+			return
+		self.listed = recent_runs(self.runs_dir, words[0] if words else None)
+		if not self.listed:
+			self.show(_now(), "cupola", f"No runs under {_short(self.runs_dir)}")
+			return
+		width = max(len(run.parent.name) for run in self.listed)
+		for number, run in enumerate(self.listed, 1):
+			mark = "*" if run == self.run_dir else " "
+			started = _started(run)
+			when = f"{started:%Y-%m-%d %H:%M}" if started else run.name
+			state = _run_state(run, started) if started else ""
+			agent = _run_agent(run) or ""
+			line = f"{mark}{number:>3}  {run.parent.name:<{width}}  {when}  {agent:<14} {state}"
+			self.show(_now() if number == 1 else None, "cupola", line)
+		self.show(None, "cupola", "use <n> shows run n, * marks the run shown now.")
+
+	def use_run(self, words: list[str]) -> None:
+		"""Shows the run given by its number in the last runs list, or by its directory.
+
+		The timeline, the status line and log use the run until another is chosen or a newer run
+		starts.
+		"""
+		if len(words) != 1:
+			self.show(_now(), "error", "use takes a number from runs, or a run directory")
+			return
+		listed = self.listed or recent_runs(self.runs_dir)
+		if words[0].isdigit() and 1 <= int(words[0]) <= len(listed):
+			run = listed[int(words[0]) - 1]
+		else:
+			run = Path(words[0]).expanduser()
+			if not run.is_dir():
+				run = self.runs_dir / words[0]
+		if not (run.is_dir() and _started(run)):
+			self.show(_now(), "error", f"No run {words[0]}. runs lists the runs.")
+			return
+		self.chosen, self.newest_at_choice = run, newest_run(self.runs_dir)
+		self.show(
+			_now(),
+			"cupola",
+			f"Showing {run.parent.name}/{run.name} until you choose another run or a new run starts.",
+		)
+
+	def _in_chosen_run(self, args: list[str]) -> list[str]:
+		"""Points a bare file name after log at the chosen run, or adds the run when none is given."""
+		run = self.chosen_run()
+		if run is None or args[:1] != ["log"]:
+			return args
+		actions, skip, index = _subcommands(_parser())["log"]._option_string_actions, False, 0
+		for position, word in enumerate(args[1:], 1):
+			if skip:
+				skip = False
+			elif word in actions:
+				skip = actions[word].nargs != 0
+			elif not word.startswith("-"):
+				index = position
+				break
+		name = args[index] if index else ""
+		path = find_log(name, self.runs_dir, run)
+		if name and str(path) == name and "/" not in name and not path.exists():
+			path = run / name
+		return [*args[:index], str(path), *args[index + 1 :]] if index else [*args, str(path)]
 
 	def start(self, args: list[str]) -> None:
 		if args[:2] in (["task", "run"], ["task", "monitor"]):
@@ -455,26 +542,19 @@ class CupolaConsole(App[int]):
 
 	def status(self) -> str:
 		if self.run_dir is None:
-			home = str(Path.home())
-			runs_dir = str(self.runs_dir)
-			if runs_dir.startswith(home + os.sep):
-				runs_dir = "~" + runs_dir[len(home) :]
-			return f"Waiting for a run under {runs_dir}"
+			return f"Waiting for a run under {_short(self.runs_dir)}"
 		task, parts = self.run_dir.parent.name, []
-		agent = _option(self.task_command, "--agent")
-		if agent and len(self.task_command) > 2 and Path(self.task_command[2]).name == task:
+		agent = _run_agent(self.run_dir)
+		if agent is None and len(self.task_command) > 2 and Path(self.task_command[2]).name == task:
+			agent = _option(self.task_command, "--agent")
+		if agent:
 			parts.append(agent)
-		try:
-			started = datetime.strptime(self.run_dir.name[:19], "%Y-%m-%d_%H-%M-%S")
-		except ValueError:
+		started = _started(self.run_dir)
+		if started is None:
 			return task
-		started = started.replace(tzinfo=timezone.utc)
-		try:
-			result = json.loads((self.run_dir / "task_result.json").read_text())
-			ended = datetime.fromisoformat(result["finished_at"].replace("Z", "+00:00"))
-			parts.append(f"{result['status']} after {_clock(ended - started)}")
-		except (OSError, ValueError, KeyError, TypeError):
-			parts.append(f"running {_clock(datetime.now(timezone.utc) - started)}")
+		if self.chosen is not None and self.chosen == self.run_dir:
+			task = f"{task} {started:%Y-%m-%d %H:%M} (chosen)"
+		parts.append(_run_state(self.run_dir, started))
 		monitor = _monitor_dir(self.run_dir, started)
 		if monitor is not None:
 			parts.append(f"{self.commands(monitor / 'commands.jsonl')} commands")
@@ -483,7 +563,11 @@ class CupolaConsole(App[int]):
 
 	def show(self, timestamp: str | None, label: str, summary: Any) -> None:
 		if label == "run":
-			self.run_dir = self.runs_dir / str(summary)
+			chosen = self.chosen
+			if chosen is not None and f"{chosen.parent.name}/{chosen.name}" == summary:
+				self.run_dir = chosen
+			else:
+				self.run_dir = self.runs_dir / str(summary)
 		row = Table.grid(padding=(0, 1), expand=True)
 		row.add_column(width=8, style="dim")
 		row.add_column(width=8, no_wrap=True, overflow="crop", style=_LABEL_STYLES.get(label, ""))
@@ -532,6 +616,40 @@ def _monitor_dir(run_dir: Path, started: datetime) -> Path | None:
 	]
 	newest = max(metas, key=lambda meta: meta.stat().st_mtime, default=None)
 	return newest.parent if newest else None
+
+
+def _started(run_dir: Path) -> datetime | None:
+	"""Returns the run's start time, from its directory name."""
+	try:
+		started = datetime.strptime(run_dir.name[:19], "%Y-%m-%d_%H-%M-%S")
+	except ValueError:
+		return None
+	return started.replace(tzinfo=timezone.utc)
+
+
+def _run_state(run_dir: Path, started: datetime) -> str:
+	"""Returns the run's status and how long it took, or how long it has been running."""
+	try:
+		result = json.loads((run_dir / "task_result.json").read_text())
+		ended = datetime.fromisoformat(result["finished_at"].replace("Z", "+00:00"))
+		return f"{result['status']} after {_clock(ended - started)}"
+	except (OSError, ValueError, KeyError, TypeError):
+		return f"running {_clock(datetime.now(timezone.utc) - started)}"
+
+
+def _run_agent(run_dir: Path) -> str | None:
+	"""Returns the agent named in the run metadata, or None for a run that has none yet."""
+	try:
+		agent = json.loads((run_dir / RUN_METADATA_BASENAME).read_text(encoding="utf-8"))["agent"]
+	except (OSError, ValueError, KeyError, TypeError):
+		return None
+	return agent if isinstance(agent, str) else None
+
+
+def _short(path: Path) -> str:
+	"""Returns the path with the home directory written as ~."""
+	home, text = str(Path.home()), str(path)
+	return "~" + text[len(home) :] if text.startswith(home + os.sep) else text
 
 
 def _option(args: list[str], name: str) -> str | None:
