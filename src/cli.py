@@ -17,12 +17,22 @@ from runtime.oracle_runner import DirectOracleRunner
 from trajectory_audit.service import DEFAULT_ESCALATION_MODEL, DEFAULT_PRIMARY_MODEL
 
 _TASK_REF_HELP = "A task id, as cupola task list prints it, or the path of a task directory."
+# Commands this checkout does not ship, with the name each message gives. The parser leaves them
+# out, so --help does not list them. cli_main prints the message whatever arguments follow, and a
+# longer command is matched before a shorter one.
+_UNAVAILABLE = {
+	("run",): "benchmark runner",
+	("task", "export"): "task export",
+	("task", "summarize"): "task summarize",
+	("runtime", "run"): "runtime run",
+	("runtime",): "runtime",
+}
 
 
 def _build_parser() -> argparse.ArgumentParser:
 	"""Builds the parser for the cupola command and its subcommands.
 
-	Commands this checkout does not ship are added with _add_unavailable.
+	Commands this checkout does not ship are left out, see _UNAVAILABLE.
 	"""
 	parser = argparse.ArgumentParser(
 		prog="cupola", description="Cupola benchmark, task, and runtime CLI."
@@ -39,8 +49,6 @@ def _build_parser() -> argparse.ArgumentParser:
 	init_p.add_argument(
 		"--workspace", default=None, help="Workspace directory. Default: the current directory."
 	)
-
-	_add_unavailable(sub, "run", "Run benchmark tasks.", "benchmark runner")
 
 	task_p = _add_command(sub, "task", "Task workflows.")
 	task_sub = task_p.add_subparsers(dest="task_command")
@@ -120,9 +128,6 @@ def _build_parser() -> argparse.ArgumentParser:
 	)
 	task_validate.add_argument("task_ref", metavar="task", help=_TASK_REF_HELP)
 
-	_add_unavailable(task_sub, "export", "Export tasks to JSONL.", "task export")
-	_add_unavailable(task_sub, "summarize", "Summarize existing task outputs.", "task summarize")
-
 	task_oracle = _add_command(
 		task_sub,
 		"oracle",
@@ -160,10 +165,6 @@ def _build_parser() -> argparse.ArgumentParser:
 		help="Artifact workspace the oracle checks on this machine. Default: the task directory.",
 	)
 	_add_oracle_options(task_oracle)
-
-	runtime_p = _add_command(sub, "runtime", "Low-level runtime workflows.")
-	runtime_sub = runtime_p.add_subparsers(dest="runtime_command")
-	_add_unavailable(runtime_sub, "run", "Run an explicit JSONL task file.", "runtime run")
 
 	agent_p = _add_command(sub, "agent", "Agent harness workflows.")
 	agent_sub = agent_p.add_subparsers(dest="agent_command")
@@ -280,14 +281,6 @@ def _add_command(
 	return sub.add_parser(name, help=help, description=description or help)
 
 
-def _add_unavailable(
-	sub: argparse._SubParsersAction[argparse.ArgumentParser], name: str, help: str, label: str
-) -> None:
-	# Declares no arguments. cli_main lets any extra arguments through to the message.
-	parser = _add_command(sub, name, f"{help} (unavailable)")
-	parser.set_defaults(unavailable=f"{label} is unavailable in this checkout")
-
-
 def _add_save_path(parser: argparse.ArgumentParser) -> None:
 	parser.add_argument(
 		"--save-path",
@@ -398,17 +391,15 @@ def _add_monitor_options(parser: argparse.ArgumentParser) -> None:
 
 
 def cli_main(argv: list[str] | None = None) -> int:
+	argv = sys.argv[1:] if argv is None else argv
 	parser = _build_parser()
-	# parse_known_args lets unavailable commands take any arguments. The other commands stay strict.
-	args, extras = parser.parse_known_args(argv)
+	unavailable = _unavailable_command(argv)
+	args = parser.parse_args(argv) if unavailable is None else None
 	for warning in old_variable_warnings(os.environ):
 		print(f"warning: {warning}", file=sys.stderr)
-	unavailable = getattr(args, "unavailable", None)
-	if unavailable is not None:
-		print(unavailable, file=sys.stderr)
+	if args is None:
+		print(f"{unavailable} is unavailable in this checkout", file=sys.stderr)
 		return 1
-	if extras:
-		parser.error(f"unrecognized arguments: {' '.join(extras)}")
 	if args.command is None:
 		parser.print_help()
 		return 0
@@ -416,7 +407,6 @@ def cli_main(argv: list[str] | None = None) -> int:
 		return {
 			"init": _init_workspace,
 			"task": _handle_task,
-			"runtime": _handle_runtime,
 			"agent": _handle_agent,
 			"trace": _handle_trace,
 			"console": _open_console,
@@ -429,6 +419,14 @@ def cli_main(argv: list[str] | None = None) -> int:
 	except (TaskResolutionError, AgentConfigError) as exc:
 		print(f"error: {exc}", file=sys.stderr)
 		return 2
+
+
+def _unavailable_command(argv: list[str]) -> str | None:
+	"""Returns the name of the unavailable command that argv starts with, or None."""
+	for command, label in _UNAVAILABLE.items():
+		if tuple(argv[: len(command)]) == command:
+			return label
+	return None
 
 
 def _handle_task(args: argparse.Namespace) -> int:
@@ -447,16 +445,11 @@ def _handle_task(args: argparse.Namespace) -> int:
 		}.get(task_command)
 	if handler is None:
 		print(
-			"usage: cupola task {run,monitor,init,list,template,validate,export,summarize,oracle}",
+			"usage: cupola task {run,monitor,init,list,template,validate,oracle}",
 			file=sys.stderr,
 		)
 		return 1
 	return handler(args)
-
-
-def _handle_runtime(args: argparse.Namespace) -> int:
-	print("usage: cupola runtime {run}", file=sys.stderr)
-	return 1
 
 
 def _handle_agent(args: argparse.Namespace) -> int:
