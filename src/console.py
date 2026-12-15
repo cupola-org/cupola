@@ -3,6 +3,10 @@
 The timeline merges the agent's events from the newest run, as cupola trace follow shows them, with
 the output of the commands typed above, shown as cupola lines. The runs command lists earlier runs,
 and use shows one of them in place of the newest.
+
+A task run or task monitor typed here writes its output to a file, so it keeps going after the
+console quits. The command keeps that file in its run directory as console_output.log, and a console
+opened later shows it again while the run goes on.
 """
 
 from __future__ import annotations
@@ -16,11 +20,13 @@ import shlex
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
+import time
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import IO, TYPE_CHECKING, Any
 
 from rich.console import RenderableType
 from rich.table import Table
@@ -35,10 +41,17 @@ from textual.theme import Theme
 from textual.widgets import Footer, RichLog, Static, TextArea
 
 from constants import RUN_METADATA_BASENAME
-from log_view import find_log, monitor_dir, newest_run, recent_runs
+from log_view import (
+	CONSOLE_OUTPUT,
+	CONSOLE_OUTPUT_ENV,
+	find_log,
+	monitor_dir,
+	newest_run,
+	recent_runs,
+)
 from project_config import load_project_config
 from runtime.agents import AGENT_SCRIPT, agent_search_dirs
-from trace_viewer import follow_latest
+from trace_viewer import follow_latest, run_alive
 
 if TYPE_CHECKING:
 	from typing_extensions import Self
@@ -76,12 +89,27 @@ _LABEL_STYLES = {
 # Python logging and structlog lines at info level or below.
 _QUIET_LINE = re.compile(r"(INFO|DEBUG):|\S+ \[(info|debug) *\]")
 # Commands the console runs itself.
-_OWN_COMMANDS = ("clear", "exit", "quit", "runs", "use")
+_OWN_COMMANDS = ("clear", "exit", "quit", "runs", "stop", "use")
+# Commands that start a run, which keeps going after the console quits.
+_RUN_COMMANDS = (["task", "run"], ["task", "monitor"])
 
 
 def launch_shell(session_dir: Path, runs_dir: Path) -> int:
-	"""Runs the shell in this terminal until it is quit, following runs under runs_dir."""
-	return CupolaConsole(session_dir, runs_dir).run() or 0
+	"""Runs the shell in this terminal until it is quit, following runs under runs_dir.
+
+	After the console quits, it prints each run it started that is still going.
+	"""
+	app = CupolaConsole(session_dir, runs_dir)
+	code = app.run() or 0
+	for process in app.running:
+		if process.pid in app.run_args and process.poll() is None:
+			command = shlex.join(app.run_args[process.pid])
+			print(
+				f"cupola {command} keeps going as process {process.pid}. Its output is saved in "
+				f"its run directory as {CONSOLE_OUTPUT}. cupola console follows it again, and stop "
+				"there stops it."
+			)
+	return code
 
 
 def complete(line: str, runs_dir: Path, run: Path | None = None) -> tuple[str, list[str]]:
@@ -344,6 +372,12 @@ class CupolaConsole(App[int]):
 		self.session_dir, self.runs_dir = session_dir, runs_dir
 		self.closing = threading.Event()
 		self.running: list[subprocess.Popen[bytes]] = []
+		# The commands of the runs started here, by process, which quitting leaves going.
+		self.run_args: dict[int, list[str]] = {}
+		# The processes whose output this console shows, so a run's output is shown once.
+		self.read_pids: set[int] = set()
+		# The runs sent an interrupt. A second one could cut their cleanup short.
+		self.stopping: set[int] = set()
 		# Set by a quit or Ctrl-C that only warned. The next one quits.
 		self.quit_armed = False
 		self.run_dir: Path | None = None
@@ -409,6 +443,8 @@ class CupolaConsole(App[int]):
 			self.list_runs(args[1:])
 		elif args[:1] == ["use"]:
 			self.use_run(args[1:])
+		elif args == ["stop"]:
+			self.stop_run()
 		elif args:
 			self.start(self._in_chosen_run(args))
 
@@ -486,28 +522,89 @@ class CupolaConsole(App[int]):
 		return [*args[:index], str(path), *args[index + 1 :]] if index else [*args, str(path)]
 
 	def start(self, args: list[str]) -> None:
-		if args[:2] in (["task", "run"], ["task", "monitor"]):
+		"""Runs a cupola command in the background and shows its output.
+
+		A run writes its output to a file under the session directory, so it keeps going after the
+		console quits. Other commands write to a pipe, and quitting interrupts them.
+		"""
+		is_run = args[:2] in _RUN_COMMANDS
+		if is_run:
 			self.task_command = args
 		self.show(_now(), "cupola", f"$ cupola {shlex.join(args)}")
-		# Runs in its own session, so a Ctrl-C reaches it only when forwarded.
+		env = {**os.environ, "PYTHONUNBUFFERED": "1"}
+		output: IO[bytes] | int = subprocess.PIPE
+		if is_run:
+			(self.session_dir / "output").mkdir(parents=True, exist_ok=True)
+			stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d_%H-%M-%S_")
+			fd, name = tempfile.mkstemp(".log", stamp, self.session_dir / "output")
+			output, env[CONSOLE_OUTPUT_ENV] = os.fdopen(fd, "wb"), name
+			# The thread that reads the output closes it.
+			reader = open(name, "rb")
+		# Runs in its own session, so a Ctrl-C reaches it only when forwarded, and the console's exit
+		# does not reach it.
 		process = subprocess.Popen(
 			[*_CUPOLA, *args],
 			stdin=subprocess.DEVNULL,
-			stdout=subprocess.PIPE,
+			stdout=output,
 			stderr=subprocess.STDOUT,
 			start_new_session=True,
-			env={**os.environ, "PYTHONUNBUFFERED": "1"},
+			env=env,
 		)
 		self.running.append(process)
-		threading.Thread(target=self._read_output, args=(process,), daemon=True).start()
+		self.read_pids.add(process.pid)
+		if is_run:
+			assert not isinstance(output, int)
+			output.close()
+			self.run_args[process.pid] = args
+			threading.Thread(
+				target=self._read_file,
+				args=(reader, lambda: process.poll() is not None, process),
+				daemon=True,
+			).start()
+		else:
+			threading.Thread(target=self._read_output, args=(process,), daemon=True).start()
 
 	def _read_output(self, process: subprocess.Popen[bytes]) -> None:
 		assert process.stdout is not None
 		for raw in process.stdout:
-			line = raw.decode(errors="replace").rstrip("\n").split("\r")[-1]
-			self.post_message(_Shown(_now(), "cupola", line))
+			self.post_message(_Shown(_now(), "cupola", _line(raw)))
 		process.wait()
 		self.post_message(_Exited(process))
+
+	def _read_file(
+		self,
+		handle: IO[bytes],
+		done: Callable[[], bool],
+		process: subprocess.Popen[bytes] | None = None,
+	) -> None:
+		"""Shows the lines written to a file until done returns True and the rest is shown."""
+		pending = b""
+		with handle:
+			while not self.closing.is_set():
+				# Checked before reading, so the last lines are never missed.
+				finished = done()
+				chunk = handle.read()
+				*lines, pending = (pending + chunk).split(b"\n")
+				for raw in lines + ([pending] if finished and pending else []):
+					self.post_message(_Shown(_now(), "cupola", _line(raw)))
+				if finished:
+					break
+				if not chunk:
+					time.sleep(0.2)
+		if process is not None and process.poll() is not None:
+			self.post_message(_Exited(process))
+
+	def _read_saved_output(self, run: Path) -> None:
+		"""Shows the output a run started from a console saved, if no other reader shows it here."""
+		pid, saved = _run_pid(run), run / CONSOLE_OUTPUT
+		if pid is None or pid in self.read_pids or not saved.is_file():
+			return
+		self.read_pids.add(pid)
+		threading.Thread(
+			target=self._read_file,
+			args=(saved.open("rb"), lambda: run_alive(run) is not True),
+			daemon=True,
+		).start()
 
 	@on(_Exited)
 	def _finished(self, message: _Exited) -> None:
@@ -515,8 +612,40 @@ class CupolaConsole(App[int]):
 		code = message.process.returncode
 		self.show(_now(), "cupola" if code == 0 else "error", f"[exit {code}]")
 
+	def stop_run(self) -> None:
+		"""Interrupts the run the status line shows, also one this console did not start."""
+		run, pid = self.run_dir, _run_pid(self.run_dir) if self.run_dir else None
+		if run is None or pid is None or run_alive(run) is not True:
+			self.show(_now(), "error", "The run in view is not going. runs and use choose a run.")
+			return
+		self._interrupt_run(pid)
+
+	def _interrupt_run(self, pid: int) -> None:
+		"""Sends the run one interrupt, as Ctrl-C does in the terminal that started it.
+
+		The run then removes its containers and ends without a result. A second interrupt could
+		stop that cleanup, so it is not sent.
+		"""
+		if pid in self.stopping:
+			self.show(_now(), "cupola", "The run is stopping. It removes its containers first.")
+			return
+		self.stopping.add(pid)
+		try:
+			# The process group of a run started from a console holds the run's commands too.
+			if os.getpgid(pid) == pid:
+				os.killpg(pid, signal.SIGINT)
+			else:
+				os.kill(pid, signal.SIGINT)
+		except ProcessLookupError:
+			return
+		self.show(
+			_now(), "cupola", "Interrupt sent to the run. It removes its containers and stops."
+		)
+
 	def action_interrupt(self) -> None:
-		if self.running:
+		if self.running and self.running[-1].pid in self.run_args:
+			self._interrupt_run(self.running[-1].pid)
+		elif self.running:
 			os.killpg(self.running[-1].pid, signal.SIGINT)
 			self.show(_now(), "cupola", "Interrupt sent to the running command.")
 		elif self.quit_armed:
@@ -526,14 +655,21 @@ class CupolaConsole(App[int]):
 			self.show(_now(), "cupola", "Nothing is running; Ctrl-C again or Ctrl-Q quits.")
 
 	def action_leave(self) -> None:
-		if self.running and not self.quit_armed:
+		"""Quits, after a second Ctrl-Q when commands other than runs are still going.
+
+		Those commands are interrupted. Runs keep going.
+		"""
+		others = [process for process in self.running if process.pid not in self.run_args]
+		if others and not self.quit_armed:
 			self.quit_armed = True
-			count = len(self.running)
 			self.show(
-				_now(), "cupola", f"{count} command(s) running; Ctrl-Q again stops them and quits."
+				_now(),
+				"cupola",
+				f"{len(others)} command(s) running; Ctrl-Q again stops them and quits. Runs keep "
+				"going.",
 			)
 			return
-		for process in self.running:
+		for process in others:
 			os.killpg(process.pid, signal.SIGINT)
 		self.exit(0)
 
@@ -554,7 +690,10 @@ class CupolaConsole(App[int]):
 			return task
 		if self.chosen is not None and self.chosen == self.run_dir:
 			task = f"{task} {started:%Y-%m-%d %H:%M} (chosen)"
-		parts.append(_run_state(self.run_dir, started))
+		if _run_pid(self.run_dir) in self.stopping and run_alive(self.run_dir):
+			parts.append("stopping")
+		else:
+			parts.append(_run_state(self.run_dir, started))
 		monitor = _monitor_dir(self.run_dir, started)
 		if monitor is not None:
 			parts.append(f"{self.commands(monitor / 'commands.jsonl')} commands")
@@ -568,6 +707,7 @@ class CupolaConsole(App[int]):
 				self.run_dir = chosen
 			else:
 				self.run_dir = self.runs_dir / str(summary)
+			self._read_saved_output(self.run_dir)
 		row = Table.grid(padding=(0, 1), expand=True)
 		row.add_column(width=8, style="dim")
 		row.add_column(width=8, no_wrap=True, overflow="crop", style=_LABEL_STYLES.get(label, ""))
@@ -634,7 +774,10 @@ def _run_state(run_dir: Path, started: datetime) -> str:
 		ended = datetime.fromisoformat(result["finished_at"].replace("Z", "+00:00"))
 		return f"{result['status']} after {_clock(ended - started)}"
 	except (OSError, ValueError, KeyError, TypeError):
-		return f"running {_clock(datetime.now(timezone.utc) - started)}"
+		pass
+	if run_alive(run_dir) is False:
+		return "ended without a result"
+	return f"running {_clock(datetime.now(timezone.utc) - started)}"
 
 
 def _run_agent(run_dir: Path) -> str | None:
@@ -644,6 +787,20 @@ def _run_agent(run_dir: Path) -> str | None:
 	except (OSError, ValueError, KeyError, TypeError):
 		return None
 	return agent if isinstance(agent, str) else None
+
+
+def _run_pid(run_dir: Path) -> int | None:
+	"""Returns the process the run metadata names, or None for a run that names none."""
+	try:
+		pid = json.loads((run_dir / RUN_METADATA_BASENAME).read_text(encoding="utf-8"))["pid"]
+	except (OSError, ValueError, KeyError, TypeError):
+		return None
+	return pid if isinstance(pid, int) else None
+
+
+def _line(raw: bytes) -> str:
+	"""Returns an output line as text, keeping what follows the last carriage return."""
+	return raw.decode(errors="replace").rstrip("\n").split("\r")[-1]
 
 
 def _short(path: Path) -> str:

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import glob
 import json
+import os
 import sys
 import time
 from collections import deque
@@ -15,6 +17,10 @@ from trace_viewer.exporter import RUNNER_LOG
 from trace_viewer.follow import follow_trace
 
 Write = Callable[[str], None]
+# What a cupola command started from the console prints, kept in its run directory.
+CONSOLE_OUTPUT = "console_output.log"
+# The file the console reads a command's output from, set in that command's environment.
+CONSOLE_OUTPUT_ENV = "CUPOLA_CONSOLE_OUTPUT"
 
 
 def show_log(path: Path, *, fmt: str = "raw", follow: bool = False, lines: int = 1000) -> int:
@@ -54,6 +60,28 @@ def recent_runs(runs_dir: Path, task: str | None = None, limit: int = 20) -> lis
 	"""
 	runs = runs_dir.glob(f"{glob.escape(task) if task else '*'}/20*")
 	return sorted((run for run in runs if run.is_dir()), key=lambda run: run.name)[::-1][:limit]
+
+
+def keep_console_output(run_dir: Path) -> None:
+	"""Keeps the output of a command started from the console in its run directory.
+
+	The console writes the command's output to the file named in CUPOLA_CONSOLE_OUTPUT. The file is
+	hard linked into the run directory as console_output.log, and the console's own name for it is
+	removed. Across file systems, console_output.log is a symbolic link to the file. Outside the
+	console, nothing is done.
+	"""
+	source = os.environ.pop(CONSOLE_OUTPUT_ENV, None)
+	if not source:
+		return
+	target = run_dir / CONSOLE_OUTPUT
+	with contextlib.suppress(OSError):
+		target.unlink(missing_ok=True)
+		try:
+			os.link(source, target)
+		except OSError:
+			target.symlink_to(source)
+			return
+		os.unlink(source)
 
 
 def monitor_dir(run: Path) -> Path | None:

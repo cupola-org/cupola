@@ -5,6 +5,7 @@ import asyncio
 import json
 import os
 import sys
+import time
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -108,7 +109,7 @@ def test_ctrl_c_interrupts_the_newest_command_and_quits_when_none_runs(
 	_drive(tmp_path, script)
 
 
-def test_ctrl_q_asks_again_while_a_command_runs_then_stops_it(
+def test_ctrl_q_asks_again_while_a_command_runs_then_stops_it_and_leaves_runs_going(
 	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
 	_fake_cli(monkeypatch, "import time; time.sleep(30)")
@@ -117,15 +118,179 @@ def test_ctrl_q_asks_again_while_a_command_runs_then_stops_it(
 
 	async def script(app: console.CupolaConsole, pilot: Pilot[int]) -> None:
 		await _enter(app, pilot, "task run x")
-		process = app.running[0]
-		await pilot.press("ctrl+q")
-		assert app.is_running and "Ctrl-Q again" in _timeline(app)
-		await pilot.press("ctrl+q")
-		assert not app.is_running
-		assert sent == [process.pid]
-		process.kill()
+		await _enter(app, pilot, "log --follow x")
+		run, command = app.running
+		try:
+			await pilot.press("ctrl+q")
+			assert app.is_running and "Ctrl-Q again" in _timeline(app)
+			assert "1 command(s) running" in _timeline(app)
+			await pilot.press("ctrl+q")
+			assert not app.is_running
+			assert sent == [command.pid]
+			assert run.poll() is None
+		finally:
+			for process in (run, command):
+				process.kill()
+				process.wait()
 
 	_drive(tmp_path, script)
+
+
+def test_ctrl_q_quits_at_once_while_only_runs_go(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	_fake_cli(monkeypatch, "import time; time.sleep(30)")
+
+	async def script(app: console.CupolaConsole, pilot: Pilot[int]) -> None:
+		await _enter(app, pilot, "task monitor x")
+		process = app.running[0]
+		try:
+			await pilot.press("ctrl+q")
+			assert not app.is_running
+			assert process.poll() is None
+		finally:
+			process.kill()
+			process.wait()
+
+	_drive(tmp_path, script)
+
+
+def test_the_terminal_names_the_runs_left_going_after_the_console_quits(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+	process = console.subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+
+	def run(app: console.CupolaConsole) -> int:
+		app.running.append(process)
+		app.run_args[process.pid] = ["task", "run", "my task"]
+		return 0
+
+	monkeypatch.setattr(console.CupolaConsole, "run", run)
+	try:
+		assert console.launch_shell(tmp_path / "session", tmp_path / "runs") == 0
+	finally:
+		process.kill()
+		process.wait()
+	output = capsys.readouterr().out
+	assert f"cupola task run 'my task' keeps going as process {process.pid}." in output
+	assert "console_output.log" in output
+
+
+# A stand-in for cupola task run. It records itself as cupola does, prints a line every tenth of a
+# second, writes a result once the finish file appears, and ends without one when interrupted.
+_FAKE_RUN = """
+import json, os, socket, sys, time
+from pathlib import Path
+from log_view import keep_console_output
+from utils import process_start
+
+run = Path(os.environ["FAKE_RUN"])
+run.mkdir(parents=True)
+me = os.getpid()
+host = socket.gethostname()
+process = {"pid": me, "pid_started": process_start(me), "host": host, "agent": "fake"}
+(run / "run_metadata.json").write_text(json.dumps(process))
+print("Output:", run, flush=True)
+keep_console_output(run)
+(run / "runner_output.log").write_text("")
+try:
+	tick = 0
+	while not (run / "finish").exists():
+		print("tick", tick, flush=True)
+		tick += 1
+		time.sleep(0.1)
+except KeyboardInterrupt:
+	print("Interrupted", flush=True)
+	sys.exit(130)
+finished = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())
+(run / "task_result.json").write_text(json.dumps({"status": "success", "finished_at": finished}))
+"""
+
+
+def _ticks(path: Path) -> int:
+	return path.read_text().count("tick")
+
+
+def test_a_run_keeps_going_after_the_console_quits_and_stop_stops_it(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	_fake_cli(monkeypatch, _FAKE_RUN)
+	monkeypatch.setenv("PYTHONPATH", str(Path(console.__file__).parent))
+	stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d_%H-%M-%S_000000")
+	run = tmp_path / "runs" / "task_x" / stamp
+	monkeypatch.setenv("FAKE_RUN", str(run))
+	started: list[console.subprocess.Popen[bytes]] = []
+
+	async def first(app: console.CupolaConsole, pilot: Pilot[int]) -> None:
+		await _enter(app, pilot, "task run x")
+		started.extend(app.running)
+		await _until(pilot, lambda: "tick 3" in _timeline(app))
+		await pilot.press("ctrl+q")
+		assert not app.is_running
+
+	async def second(app: console.CupolaConsole, pilot: Pilot[int]) -> None:
+		# The run's saved output is shown again, as it goes on.
+		await _until(pilot, lambda: app.run_dir == run and "Output:" in _timeline(app))
+		count = _timeline(app).count("tick")
+		await _until(pilot, lambda: _timeline(app).count("tick") > count + 3)
+		assert " · fake · running 00:0" in app.status()
+		await _enter(app, pilot, "stop")
+		await _until(pilot, lambda: console.run_alive(run) is False)
+		await _until(pilot, lambda: "Interrupted" in _timeline(app))
+		assert "Interrupt sent to the run" in _timeline(app)
+		assert app.status().endswith("fake · ended without a result")
+		await _enter(app, pilot, "stop")
+		await pilot.pause()
+		assert "The run in view is not going" in _timeline(app)
+
+	try:
+		_drive(tmp_path, first)
+		(process,) = started
+		assert process.poll() is None and console.run_alive(run) is True
+		# The output went on into the run directory after the console quit.
+		saved = run / "console_output.log"
+		count = _ticks(saved)
+		for _ in range(100):
+			if _ticks(saved) > count:
+				break
+			time.sleep(0.05)
+		assert _ticks(saved) > count
+		assert not list((tmp_path / "session" / "output").iterdir())
+		_drive(tmp_path, second)
+		assert process.wait(timeout=10) == 130
+		assert not (run / "task_result.json").exists()
+		assert saved.read_text().splitlines()[-1] == "Interrupted"
+	finally:
+		for process in started:
+			process.kill()
+			process.wait()
+
+
+def test_a_run_started_from_the_console_finishes_while_the_console_is_closed(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	_fake_cli(monkeypatch, _FAKE_RUN)
+	monkeypatch.setenv("PYTHONPATH", str(Path(console.__file__).parent))
+	run = tmp_path / "runs" / "task_x" / "2026-12-15_00-00-00_000000"
+	monkeypatch.setenv("FAKE_RUN", str(run))
+	started: list[console.subprocess.Popen[bytes]] = []
+
+	async def first(app: console.CupolaConsole, pilot: Pilot[int]) -> None:
+		await _enter(app, pilot, "task run x")
+		started.extend(app.running)
+		await _until(pilot, lambda: "tick 1" in _timeline(app))
+
+	try:
+		_drive(tmp_path, first)
+		(run / "finish").touch()
+		assert started[0].wait(timeout=10) == 0
+		assert json.loads((run / "task_result.json").read_text())["status"] == "success"
+		assert console.run_alive(run) is False
+		assert (run / "console_output.log").read_text().startswith(f"Output: {run}\n")
+	finally:
+		for process in started:
+			process.kill()
+			process.wait()
 
 
 def test_up_and_down_walk_the_saved_history(

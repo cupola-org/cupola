@@ -24,6 +24,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _ENV_VAR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+# How long an interrupted agent process has to exit after SIGTERM, before it is killed.
+_TERMINATE_SECONDS = 10
 
 
 def validate_env_var_name(name: str) -> str:
@@ -566,15 +568,31 @@ def _run_to_file(
 	timeout: float | None = None,
 ) -> subprocess.CompletedProcess[str]:
 	output_path.parent.mkdir(parents=True, exist_ok=True)
-	with output_path.open("w", encoding="utf-8") as output:
-		return subprocess.run(
+	with (
+		output_path.open("w", encoding="utf-8") as output,
+		subprocess.Popen(
 			cmd,
-			input=stdin_text,
+			stdin=None if stdin_text is None else subprocess.PIPE,
 			stdout=output,
 			stderr=subprocess.STDOUT,
 			text=True,
 			cwd=cwd,
 			env=env,
-			timeout=timeout,
-			check=False,
-		)
+		) as process,
+	):
+		try:
+			process.communicate(stdin_text, timeout=timeout)
+		except subprocess.TimeoutExpired:
+			process.kill()
+			process.wait()
+			raise
+		except BaseException:
+			# GNU timeout runs the agent in a process group of its own, which an interrupt of this
+			# process does not reach. On SIGTERM, timeout passes the signal on to that group.
+			process.terminate()
+			try:
+				process.wait(timeout=_TERMINATE_SECONDS)
+			except subprocess.TimeoutExpired:
+				process.kill()
+			raise
+		return subprocess.CompletedProcess(cmd, process.wait())

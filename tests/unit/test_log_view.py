@@ -1,11 +1,12 @@
 """Tests that cupola log prints files, lists directories and formats agent logs."""
 
 import json
+import os
 from pathlib import Path
 
 import pytest
 
-from log_view import find_log, recent_runs, show_log
+from log_view import CONSOLE_OUTPUT_ENV, find_log, keep_console_output, recent_runs, show_log
 
 _AGENT_LOG = (
 	'[2026-11-21T09:11:50Z] {"type":"assistant","session_id":"s1","message":{"content":['
@@ -122,3 +123,23 @@ def test_a_bare_name_is_found_in_a_given_run(tmp_path: Path) -> None:
 
 	assert find_log("infra.log", runs, old) == old / "infra.log"
 	assert find_log("", runs, old) == old
+
+
+def test_the_consoles_output_file_is_moved_into_the_run_directory(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	run = tmp_path / "run"
+	run.mkdir()
+	keep_console_output(run)
+	assert not list(run.iterdir())
+
+	source = tmp_path / "session.log"
+	source.write_text("Output: run\n")
+	monkeypatch.setenv(CONSOLE_OUTPUT_ENV, str(source))
+	with source.open("a") as still_writing:
+		keep_console_output(run)
+		still_writing.write("later\n")
+	assert (run / "console_output.log").read_text() == "Output: run\nlater\n"
+	assert not source.exists()
+	# Commands the run starts do not move the file again.
+	assert CONSOLE_OUTPUT_ENV not in os.environ
