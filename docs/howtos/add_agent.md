@@ -143,11 +143,12 @@ The agent CLI can read its credential and can run commands without approval.
 Use a credential that you can revoke and a disposable Chameleon instance.
 
 Some `task.toml` files set `[run.artifact_requirements] docker = true` because the
-artifact must build or run its own Docker image. Add `--allow-host-docker` only
-for those tasks:
+artifact must build or run its own Docker image; those runs get a Docker daemon
+of their own. A few also set `host_docker = true` because they need the host's
+daemon. Add `--allow-host-docker` only for those tasks:
 
 ```bash
-uv run cupola task run asplos24_crocus \
+uv run cupola task run sosp23_acto \
   --agent codex_non_api \
   --model gpt-5.5 \
   --allow-host-docker

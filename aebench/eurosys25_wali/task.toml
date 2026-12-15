@@ -33,6 +33,7 @@ interactive = false
 [run.artifact_requirements]
 docker = true
 compose = false
+host_docker = true
 
 [run.artifact_requirements.hardware]
 memory_gb = 16

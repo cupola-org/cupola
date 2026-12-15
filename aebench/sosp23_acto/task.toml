@@ -30,6 +30,7 @@ interactive = false
 [run.artifact_requirements]
 docker = true
 compose = false
+host_docker = true
 
 [oracle]
 expected_score = 2

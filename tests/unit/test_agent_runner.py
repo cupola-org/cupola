@@ -498,7 +498,12 @@ def test_docker_artifact_workspace_mount_preserves_host_path(tmp_path: Path) -> 
 	)
 	support_dir = tmp_path / "agent-support"
 	support_dir.mkdir()
-	runtime = DockerRuntime(container_name="test-container", resolved_image="agent-env:latest")
+	# The run's own Docker daemon, which start() runs before this command.
+	runtime = DockerRuntime(
+		container_name="test-container",
+		resolved_image="agent-env:latest",
+		docker_socket_dir="/tmp/docker-x",
+	)
 	session = SimpleNamespace(
 		run_spec=task,
 		host_workspace=tmp_path,
@@ -519,7 +524,8 @@ def test_docker_artifact_workspace_mount_preserves_host_path(tmp_path: Path) -> 
 	assert f"{support_dir}:/run/agent" in command
 	assert f"{support_dir}:/home/agent" not in command
 	assert command[command.index("-w") + 1] == str(tmp_path)
-	assert "/var/run/docker.sock:/var/run/docker.sock" in command
+	assert "/tmp/docker-x/docker.sock:/var/run/docker.sock" in command
+	assert "/var/run/docker.sock:/var/run/docker.sock" not in command
 
 
 def test_docker_run_mounts_the_command_socket_read_only(tmp_path: Path) -> None:

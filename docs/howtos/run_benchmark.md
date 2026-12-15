@@ -194,10 +194,11 @@ available to the selected account.
 The command prints the run output directory before it starts the agent. It
 prints the task status and oracle score after the run finishes.
 
-If a task manifest sets `[run.artifact_requirements] docker = true`, add
+If a task manifest sets `[run.artifact_requirements] host_docker = true`, add
 `--allow-host-docker` to its `cupola task run` command. This mounts the host
 Docker socket and gives the agent control of the Chameleon instance's Docker
-daemon.
+daemon. Tasks with only `docker = true` need no option: they get a Docker daemon
+of their own.
 
 If a task sets `[run.runtime] mode = "local"`, add `--allow-unsafe-local`.
 This runs agent commands directly on the Chameleon instance. Use either option

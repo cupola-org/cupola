@@ -9,6 +9,8 @@ import re
 import shlex
 import shutil
 import subprocess
+import tempfile
+import time
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -106,6 +108,11 @@ def _env_flags(env: Mapping[str, str] | None) -> list[str]:
 	return flags
 
 
+# The run's own Docker daemon, for tasks that need Docker but not the host's.
+DOCKER_SIDECAR_IMAGE = "docker:27-dind"
+_DOCKER_SIDECAR_READY_SECONDS = 120
+
+
 @dataclass(slots=True)
 class DockerRuntime:
 	image: str | None = None
@@ -121,6 +128,9 @@ class DockerRuntime:
 	snapshot_failed: bool = False
 	workspace_in_snapshot: bool = False
 	path_separator: str = ":"
+	# The run's own Docker daemon and the host folder holding its socket.
+	docker_sidecar: str | None = None
+	docker_socket_dir: str | None = None
 
 	def _docker_run_command(self, session: RunSession) -> list[str]:
 		"""Returns the docker run command that starts the task container.
@@ -165,8 +175,13 @@ class DockerRuntime:
 			# Read-only, so the agent cannot edit or remove its own tool hook, even with sudo. The
 			# container lacks CAP_SYS_ADMIN, so it cannot remount it.
 			cmd.extend(["-v", f"{session.host_tool_hooks_dir}:{session.runtime_tool_hooks_dir}:ro"])
-		if session.run_spec.artifact_requirements.docker:
+		requirements = session.run_spec.artifact_requirements
+		if requirements.host_docker:
 			cmd.extend(["-v", "/var/run/docker.sock:/var/run/docker.sock"])
+		elif requirements.docker:
+			if self.docker_socket_dir is None:
+				raise RuntimeError("the run's Docker daemon was not started")
+			cmd.extend(["-v", f"{self.docker_socket_dir}/docker.sock:/var/run/docker.sock"])
 		if self.gpu or bool(getattr(session.run_spec.runtime, "gpu", False)):
 			cmd.extend(["--gpus", "all"])
 		cmd.extend([self.resolved_image, "sleep", "infinity"])
@@ -190,6 +205,9 @@ class DockerRuntime:
 		# the task.
 		self.container_name = f"run-{uuid.uuid4().hex[:12]}"
 
+		requirements = session.run_spec.artifact_requirements
+		if requirements.docker and not requirements.host_docker:
+			self._start_docker_sidecar(session)
 		cmd = self._docker_run_command(session)
 
 		result = subprocess.run(cmd, capture_output=True, text=True, check=False)
@@ -435,6 +453,87 @@ class DockerRuntime:
 					image,
 					(result.stderr or result.stdout).strip(),
 				)
+		self._remove_docker_sidecar()
+
+	def _start_docker_sidecar(self, session: RunSession) -> None:
+		"""Starts the run's own Docker daemon, which sees the workspace at its host path."""
+		assert self.container_name is not None
+		self.docker_socket_dir = tempfile.mkdtemp(prefix="docker-")
+		self.docker_sidecar = f"{self.container_name}-docker"
+		workspace = str(session.host_workspace)
+		cmd = ["docker", "run", "-d", "--privileged", "--name", self.docker_sidecar]
+		# dind mounts an empty tmpfs over /tmp unless /tmp is a mount already, which
+		# would hide a workspace under /tmp.
+		cmd += ["--tmpfs", "/tmp", "-e", "DOCKER_TLS_CERTDIR="]
+		cmd += ["-v", f"{self.docker_socket_dir}:/run/inner", "-v", f"{workspace}:{workspace}"]
+		# The host's docker group owns the socket, so this process can use it and the
+		# agent's user is added to it like to the host's (agent_runner).
+		group = os.stat("/var/run/docker.sock").st_gid
+		cmd += [DOCKER_SIDECAR_IMAGE, "--host=unix:///run/inner/docker.sock", f"--group={group}"]
+		result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+		if result.returncode != 0:
+			raise RuntimeError(
+				f"failed to start the run's Docker daemon: {(result.stderr or result.stdout).strip()}"
+			)
+		deadline = time.monotonic() + _DOCKER_SIDECAR_READY_SECONDS
+		while self._inner_docker(["version"]).returncode != 0:
+			if time.monotonic() > deadline:
+				raise RuntimeError("the run's Docker daemon did not start")
+			time.sleep(1)
+
+	def _inner_docker(self, args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[Any]:
+		"""Runs a docker command against the run's own daemon."""
+		host = f"unix://{self.docker_socket_dir}/docker.sock"
+		return subprocess.run(
+			["docker", "-H", host, *args], capture_output=True, check=False, **kwargs
+		)
+
+	def export_docker_images(self, images: list[str]) -> None:
+		"""Copies images the agent built in the run's own daemon to the host's, for the oracle."""
+		if self.docker_sidecar is None:
+			return
+		for image in images:
+			if self._inner_docker(["image", "inspect", image]).returncode != 0:
+				logger.warning("the run's Docker daemon has no image %s for the oracle", image)
+				continue
+			size = self._inner_docker(
+				["image", "inspect", "--format", "{{.Size}}", image], text=True
+			)
+			started = time.monotonic()
+			host = f"unix://{self.docker_socket_dir}/docker.sock"
+			save = subprocess.Popen(["docker", "-H", host, "save", image], stdout=subprocess.PIPE)
+			assert save.stdout is not None
+			load = subprocess.run(
+				["docker", "load", "-q"], stdin=save.stdout, capture_output=True, check=False
+			)
+			save.stdout.close()
+			if save.wait() != 0 or load.returncode != 0:
+				raise RuntimeError(f"failed to copy image {image} from the run's Docker daemon")
+			# Copying is the cheap option while images stay a few GB; this tracks it.
+			logger.info(
+				"copied image %s (%s bytes) from the run's Docker daemon in %.0f s",
+				image,
+				size.stdout.strip() or "unknown",
+				time.monotonic() - started,
+			)
+
+	def _remove_docker_sidecar(self) -> None:
+		if self.docker_sidecar is not None:
+			result = subprocess.run(
+				["docker", "rm", "-fv", self.docker_sidecar],
+				capture_output=True,
+				text=True,
+				check=False,
+			)
+			if result.returncode != 0:
+				raise RuntimeError(
+					f"failed to remove the run's Docker daemon {self.docker_sidecar}: "
+					f"{(result.stderr or result.stdout).strip()}"
+				)
+			self.docker_sidecar = None
+		if self.docker_socket_dir is not None:
+			shutil.rmtree(self.docker_socket_dir, ignore_errors=True)
+			self.docker_socket_dir = None
 
 	def runtime_result(self, session: RunSession) -> RuntimeInfo:
 		return RuntimeInfo(

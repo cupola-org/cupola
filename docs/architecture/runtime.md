@@ -42,9 +42,15 @@ pinned in the Cupola image.
 
 `DockerRuntime` mounts the artifact workspace and a temporary credential directory
 in `agent-env:latest`. The agent uses `/home/agent` as its home directory so
-dependencies installed during the run remain available to the task oracle. If the artifact uses Docker, Cupola
-also mounts the host Docker socket. It uses the absolute host workspace path so
-Docker can resolve bind mounts created by the artifact. This mode requires
+dependencies installed during the run remain available to the task oracle. If the artifact uses Docker
+(`docker = true`), Cupola starts a Docker daemon for the run in a `docker:dind`
+sidecar and mounts its socket at `/var/run/docker.sock`; the agent cannot reach
+the host's daemon or files through it. The workspace keeps its absolute host path
+in both containers, so the artifact's own bind mounts (`-v $PWD:...`) resolve.
+After the agent stops, the images that `docker_image` oracle targets name are
+copied to the host's daemon for the oracle, and the sidecar is removed during
+cleanup. Tasks that set `host_docker = true` (kind needs privileged containers,
+and wali measures Docker itself) get the host Docker socket instead, which needs
 `--allow-host-docker` and a disposable Chameleon instance.
 
 Nothing the agent can see names the benchmark or the task: the mounts

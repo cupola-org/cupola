@@ -25,6 +25,7 @@ from evaluator.oracles.discovery import discover_oracle_classes
 from models import (
 	AgentResult,
 	CommandMonitorInfo,
+	DockerImageOracleTargetConfig,
 	OracleFailureMode,
 	OracleResult,
 	OracleStatus,
@@ -55,7 +56,7 @@ from .agent_runner import (
 	run_agent,
 )
 from .agents import AgentConfigError, AgentDefinition, load_agent, resolve_secrets
-from .backend import BenchRuntime, get_runtime
+from .backend import BenchRuntime, DockerRuntime, get_runtime
 from .monitors.base import AgentSetup, Monitor
 from .monitors.cush.monitor import ShellMonitor
 from .monitors.cush.recorder import WorkdirSnapshotTarget
@@ -156,7 +157,7 @@ class _TaskRunner:
 				"local agent execution has no process isolation; run it on a disposable machine "
 				"and pass --allow-unsafe-local"
 			)
-		if self.run_config.artifact_requirements.docker and not self.options.allow_host_docker:
+		if self.run_config.artifact_requirements.host_docker and not self.options.allow_host_docker:
 			raise ValueError(
 				"this task requires access to the host Docker daemon; run it on a disposable "
 				"machine and pass --allow-host-docker"
@@ -390,6 +391,15 @@ class _TaskRunner:
 			# Capture before the oracle mounts the workspace read-write. Once the runtime is
 			# stopped, the agent can no longer change what is captured.
 			self._capture_monitors()
+			# The oracle runs images the agent built, which live in the run's own daemon.
+			if isinstance(runtime, DockerRuntime):
+				runtime.export_docker_images(
+					[
+						target.image
+						for target in self.task.oracle.targets.values()
+						if isinstance(target, DockerImageOracleTargetConfig)
+					]
+				)
 
 			if (
 				self.run_config.runtime.mode == RuntimeMode.DOCKER
