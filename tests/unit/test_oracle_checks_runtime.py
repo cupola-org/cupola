@@ -333,6 +333,25 @@ def test_build_path_mounts_orders_nested_paths_first(
 	assert depths == sorted(depths, reverse=True)
 
 
+def test_a_missing_host_workspace_maps_to_the_copy_in_the_image(
+	tmp_path: Path,
+) -> None:
+	context = _oracle_context(tmp_path)
+	context.workspace_dir.rmdir()
+
+	mounts = build_path_mounts(context, workspace_runtime_root="/repo")
+	executor = DockerRuntimeCheckExecutor(
+		image="run-snapshots:test",
+		path_mounts=mounts,
+		default_cwd=context.workspace_dir,
+		runtime_cwd=PurePosixPath("/repo"),
+	)
+
+	assert executor.resolve_path(context.workspace_dir / "built.txt") == PurePosixPath(
+		"/repo/built.txt"
+	)
+
+
 def test_local_executor_merges_environment_overrides(
 	tmp_path: Path,
 	monkeypatch: pytest.MonkeyPatch,

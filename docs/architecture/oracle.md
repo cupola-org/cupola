@@ -150,6 +150,8 @@ cupola task oracle aebench/eurosys25_egwalker
 
 This is useful for iterating on oracle logic while keeping the agent's workspace output intact.
 
+To rescore a finished run, pass its run directory with `--run`. The checks then run in the image Cupola saved when the agent stopped, and the result goes into the run directory as `oracle_rescore_<UTC time>.json` (see [run_benchmark.md](../howtos/run_benchmark.md#rescore-a-run)).
+
 ## 9. The `common.py` pattern
 
 Oracle modules for a task often share helper code. The convention is to put shared utilities in `oracles/common.py` and import from each phase module:

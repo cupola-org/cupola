@@ -598,7 +598,7 @@ class _TaskRunner:
 				"image": None if local else image,
 				"timeout_ms": self.run_config.runtime.timeout_ms,
 			},
-			"framework": _framework_commit(self.context.project_state.root),
+			"framework": framework_commit(self.context.project_state.root),
 			"started_at": self.started.isoformat(),
 		}
 		text = json.dumps(metadata, indent=1) + "\n"
@@ -756,7 +756,7 @@ class _TaskRunner:
 				self._agent_support_cleanup_done = True
 
 
-def _framework_commit(root: Path) -> dict[str, object] | None:
+def framework_commit(root: Path) -> dict[str, object] | None:
 	"""The framework checkout's commit and whether it has uncommitted changes, if known."""
 	try:
 		git = ["git", "-C", str(root)]
