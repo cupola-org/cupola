@@ -255,10 +255,11 @@ class FileEventsRecorder:
 				self._reader.join(timeout=5)
 			if self._raw is not None:
 				self._raw.close()
-				with self.raw_path.open("a", encoding="utf-8") as raw:
-					raw.write(lost_line(self.log_path))
 			self._process = None
 			self.name = None
+		if process is not None and self._raw is not None:
+			with self.raw_path.open("a", encoding="utf-8") as raw:
+				raw.write(lost_line(self.log_path))
 
 	def summary(self) -> FileEventsInfo:
 		"""What the stopped recorder wrote, counted from its raw file and log."""

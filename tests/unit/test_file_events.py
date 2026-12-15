@@ -145,10 +145,8 @@ def test_recorder_stop_reports_incomplete_recordings(
 			recorder.stop(timeout=1)
 		assert raw.closed
 	assert calls == [["docker", "rm", "-f", "recorder"]]
-	# The trace is kept, followed by the lost-event line stop always appends.
-	assert recorder.raw_path.read_text(encoding="utf-8") == (
-		"partial trace" + file_events.lost_line(recorder.log_path)
-	)
+	footer = "lost\t0\n" if error is None else ""
+	assert recorder.raw_path.read_text(encoding="utf-8") == "partial trace" + footer
 
 
 _MONITOR = ["task", "monitor", "c", "--agent", "a", "--model", "m"]

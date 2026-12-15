@@ -405,7 +405,7 @@ One event per line, with tab-separated columns and the line's kind first.
 | `fork` | a process started a new process |
 | `repeat` | `filtered` only, at the end: how often a process opened the same file again |
 | `capped` | `filtered` only, at the end: the count of repeated opens ran out of room |
-| `lost` | last line: the number of events the kernel dropped |
+| `lost` | last line, written only after a clean shutdown: the number of events the kernel dropped; if it's missing, the recording was cut short |
 
 The columns of an `open_` line:
 
@@ -598,7 +598,7 @@ them with `commands.jsonl` itself (see "Joining with commands.jsonl").
 | `fork` | ns, parent host pid, parent container pid, parent start ns, child host pid, child container pid, child start ns | A new process (not a thread) started. |
 | `repeat` | first ns, container pid, process start ns, repeats, last ns | `filtered` only, at the end: a process opened the same file for reading again. First ns, pid and start identify the printed open. |
 | `capped` | map cap | `filtered` only, at the end: the map of seen opens filled, so later repeats were printed again instead of counted. |
-| `lost` | count | Last line: events the kernel buffer dropped before bpftrace read them. |
+| `lost` | count | Last line after a clean shutdown: events the kernel buffer dropped before bpftrace read them. If absent, the trace may be incomplete. |
 
 Times are monotonic nanoseconds (`ns`). A path comes last and is kept whole, even
 if it holds a tab. Opens are recorded, not closes or individual reads and
