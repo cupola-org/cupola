@@ -286,7 +286,7 @@ directory, and the run prints how many were recorded and lost.
 
 ## 7. Unavailable Runner Commands
 
-The CLI accepts these commands but reports that they are unavailable:
+These commands do not appear in `--help`. The CLI still accepts them, with any arguments, and reports that they are unavailable:
 
 ```bash
 PYTHONPATH=src uv run cupola run
@@ -295,7 +295,7 @@ PYTHONPATH=src uv run cupola task summarize /tmp/task-output --output-dir /tmp/s
 PYTHONPATH=src uv run cupola runtime run --input-file /tmp/tasks.jsonl
 ```
 
-They exit with messages such as:
+They exit with status 1 and these messages:
 
 ```text
 benchmark runner is unavailable in this checkout
