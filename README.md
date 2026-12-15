@@ -188,17 +188,11 @@ uv run cupola trace serve /tmp/cupola-traces --port 8766
 ```
 The first line stores the newest GAIA run's output directory, the one printed after `Output:`, in `$RUN`. Step 7 uses `$RUN` too. Users can then open `http://127.0.0.1:8766`. The website shows the prompt, every tool call the agent made along with its output, and the oracle's verdict for each phase. To view a run from a remote machine, see [docs/howtos/view_agent_trace.md](docs/howtos/view_agent_trace.md).
 
-7. Optionally, run the oracle again on the agent's workspace:
+7. Optionally, score the run again, for example after changing the oracle:
 ```bash
-WS=$(grep -o '"workspace_dir": "[^"]*"' "$RUN"/task_result.json | cut -d'"' -f4)
-uv run cupola task oracle asplos24_gaia \
-  --workspace-dir "$WS" \
-  --output-dir /tmp/cupola-gaia-oracle
+uv run cupola task oracle --run "$RUN"
 ```
-The first line reads the path of the agent's workspace from the run's `task_result.json`. To score a workspace that they prepared by hand, users can pass its path to `--workspace-dir`.
-
-> [!NOTE]
-> `cupola task oracle` runs the oracle's checks on the host machine. During a run, the checks run inside the agent's container. A check that needs something the agent installed only in the container fails on the host, so a rerun can score lower than the run. For example, a run of `asplos25_einsum_ir` scored 4/4, and `cupola task oracle` on its workspace scores 3/4. The binary that the agent built there needs libraries that exist only in the container.
+The checks run in the Docker image that Cupola saved when the agent stopped, the same environment as the run's own oracle. The result goes into the run directory as a new file, `oracle_rescore_<UTC time>.json`, and the run's own results stay as they are. A run whose saved image was removed, for example with `--delete-image`, cannot be rescored. [Rescore a run](docs/howtos/run_benchmark.md#rescore-a-run) in `run_benchmark.md` shows the error users then see.
 
 ## 5. Choosing and running other tasks
 
@@ -309,7 +303,7 @@ Cupola currently runs one task per command. The commands `cupola run`, `cupola t
 
 ### 8.2 Disk usage
 
-By default, every run leaves behind its output directory (under `$CUPOLA_TASK_RUNS`), the artifact workspace the agent worked in (under `/tmp/workspaces/`), and a Docker image of the agent's container after the agent finished. Over several runs, these can fill the disk. To remove the workspace and the image after a run, users can pass `--cleanup-workspace` and `--delete-image`, respectively. Otherwise, we recommend checking `docker images` and the workspace directory between runs. Runs with `--workdir-snapshots` keep their workspace and snapshots under `$CUPOLA_BTRFS_WORKSPACE_ROOT` even with `--cleanup-workspace`. Users can remove them with `sudo btrfs subvolume delete`.
+By default, every run leaves behind its output directory (under `$CUPOLA_TASK_RUNS`), the artifact workspace the agent worked in (under `/tmp/workspaces/`), and a Docker image of the agent's container after the agent finished. Over several runs, these can fill the disk. To remove the workspace and the image after a run, users can pass `--cleanup-workspace` and `--delete-image`, respectively. A run without its image cannot be rescored later, as step 7 of the "[Running example](README.md#4-running-example-reproducing-gaia)" explains. Otherwise, we recommend checking `docker images` and the workspace directory between runs. Runs with `--workdir-snapshots` keep their workspace and snapshots under `$CUPOLA_BTRFS_WORKSPACE_ROOT` even with `--cleanup-workspace`. Users can remove them with `sudo btrfs subvolume delete`.
 
 ### 8.3 Unregistered tasks
 

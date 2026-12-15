@@ -213,25 +213,23 @@ cat "$RUN"/asplos25_einsum_ir_report.md
 }
 ```
 
-To score the agent's workspace again, for example after changing an oracle, run the oracle on its own:
+To score the run again, for example after changing an oracle, pass its run directory to `--run`:
 
 ```bash
-WS=$(grep -o '"workspace_dir": "[^"]*"' "$RUN"/task_result.json | cut -d'"' -f4)
-uv run cupola task oracle asplos25_einsum_ir \
-  --workspace-dir "$WS" \
-  --output-dir /tmp/cupola-einsum-oracle
+uv run cupola task oracle --run "$RUN"
 ```
 
-The first line reads the path of the agent's workspace from `task_result.json`.
-
-`cupola task oracle` runs the oracle's checks on this machine. During a run, the same checks run inside the agent's container, so a check that needs something the agent installed only there fails here, and the rerun can score lower than the run. This run scored 4/4, and `task oracle` on its workspace scores 3/4, because the binary the agent built needs libraries that exist only in the container. On this machine, `artifact_build` fails:
+The checks run in the image Cupola saved when the agent stopped, the same environment as the run's own oracle. The result goes into the run directory as a new file, and the run's own `oracle_result.json` stays as it is:
 
 ```text
-ERROR:oracle.artifact_build:[artifact_build] tpp_benchmark_smoke: FAILED: /mnt/ws/workspaces/c28e1ca3/einsum_ir/build/bench_expression: exit 127
-Error: oracle failed phases: artifact_build
-Oracle status: error
-Score: 3/4
+...
+Image: run-snapshots:59dc3219724e
+Oracle status: success
+Saved: $CUPOLA_TASK_RUNS/asplos25_einsum_ir/2026-12-12_09-04-06_567275/oracle_rescore_20261215T000047Z.json
+Score: 4/4
 ```
+
+Rescoring needs that image. You cannot rescore a run made with `--delete-image`, or one whose image you removed with `docker rmi` (see [Rescore a run](run_benchmark.md#rescore-a-run)).
 
 ### 9.3 What the agent did
 
