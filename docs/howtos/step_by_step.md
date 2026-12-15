@@ -229,7 +229,7 @@ Saved: $CUPOLA_TASK_RUNS/asplos25_einsum_ir/2026-12-12_09-04-06_567275/oracle_re
 Score: 4/4
 ```
 
-Rescoring needs that image. You cannot rescore a run made with `--delete-image`, or one whose image you removed with `docker rmi` (see [Rescore a run](run_benchmark.md#rescore-a-run)).
+Rescoring needs that image. You cannot rescore a run made with `--delete-image`, or one whose image you removed with `docker rmi`. [Rescore a run](run_benchmark.md#rescore-a-run) shows the error you then see.
 
 ### 9.3 What the agent did
 
