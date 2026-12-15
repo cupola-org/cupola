@@ -6,6 +6,8 @@ the output of the commands typed above, shown as cupola lines.
 
 from __future__ import annotations
 
+import argparse
+import functools
 import json
 import os
 import re
@@ -17,20 +19,27 @@ import threading
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from rich.console import RenderableType
 from rich.table import Table
 from rich.text import Text
 from textual import events, on
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal
+from textual.geometry import Size
 from textual.message import Message
 from textual.theme import Theme
 from textual.widgets import Footer, RichLog, Static, TextArea
 
 from log_view import monitor_dir, newest_run
+from project_config import load_project_config
+from runtime.agents import AGENT_SCRIPT, agent_search_dirs
 from trace_viewer import follow_latest
+
+if TYPE_CHECKING:
+	from typing_extensions import Self
 
 _CUPOLA = [sys.executable, "-m", "cli"]
 HISTORY = "history"
@@ -64,6 +73,8 @@ _LABEL_STYLES = {
 }
 # Python logging and structlog lines at info level or below.
 _QUIET_LINE = re.compile(r"(INFO|DEBUG):|\S+ \[(info|debug) *\]")
+# Commands the console runs itself.
+_OWN_COMMANDS = ("clear", "exit", "quit")
 
 
 def launch_shell(session_dir: Path, runs_dir: Path) -> int:
@@ -72,35 +83,139 @@ def launch_shell(session_dir: Path, runs_dir: Path) -> int:
 
 
 def complete(line: str, runs_dir: Path) -> tuple[str, list[str]]:
-	"""Completes the line's last word as a path. Returns the new line and the names that fit.
+	"""Completes the line's last word. Returns the new line and the names that fit.
 
-	After log, a name without / is also looked up in the newest run and its monitor directory.
+	The word is a cupola command, option or option value where the CLI expects one, with task ids
+	for a task and agent names after --agent, and else a path. After log, a name without / is also
+	looked up in the newest run and its monitor directory. A word that fits one name alone is
+	followed by a space.
 	"""
 	head, space, word = line.rpartition(" ")
+	words, paths = _command_words(head.split())
+	names = sorted({name for name in words if name.startswith(word)})
+	if not paths or word.startswith("-"):
+		if not names:
+			return line, []
+		end = " " if len(names) == 1 else ""
+		return head + space + os.path.commonprefix(names) + end, names
 	folder, slash, prefix = word.rpartition("/")
 	bases: list[Path | None] = [Path(folder or "/").expanduser() if slash else Path.cwd()]
 	run = newest_run(runs_dir)
 	if not slash and run is not None and line.split()[:1] in (["log"], ["cupola"]):
 		bases += [run, monitor_dir(run)]
+	words_fit = names[:]
 	names = sorted(
 		{
-			entry.name + ("/" if entry.is_dir() else "")
-			for base in bases
-			if base is not None and base.is_dir()
-			for entry in base.iterdir()
-			if entry.name.startswith(prefix) and (prefix or not entry.name.startswith("."))
+			*names,
+			*(
+				entry.name + ("/" if entry.is_dir() else "")
+				for base in bases
+				if base is not None and base.is_dir()
+				for entry in base.iterdir()
+				if entry.name.startswith(prefix) and (prefix or not entry.name.startswith("."))
+			),
 		}
 	)
 	if not names:
 		return line, []
-	return head + space + folder + slash + os.path.commonprefix(names), names
+	end = " " if names == words_fit and len(names) == 1 else ""
+	return head + space + folder + slash + os.path.commonprefix(names) + end, names
+
+
+def _command_words(typed: list[str]) -> tuple[list[str], bool]:
+	"""Returns the words the CLI takes after the typed ones, and whether a path fits there too.
+
+	It walks the CLI's own parser. Commands and options hidden from the help, and commands this
+	checkout does not ship, are left out.
+	"""
+	parser = _parser()
+	typed = typed[1:] if typed[:1] == ["cupola"] else typed
+	if not typed:
+		return [*_shown_subcommands(parser), *_OWN_COMMANDS], False
+	value_of: argparse.Action | None = None
+	for word in typed:
+		if value_of is not None:
+			value_of = None
+		elif word in parser._option_string_actions:
+			action = parser._option_string_actions[word]
+			value_of = action if action.nargs != 0 else None
+		elif word in _subcommands(parser):
+			parser = _subcommands(parser)[word]
+	if value_of is not None:
+		if value_of.choices:
+			return [str(choice) for choice in value_of.choices], False
+		if value_of.dest == "agent":
+			return _agent_names(), False
+		return [], True
+	options = [
+		option
+		for action in parser._actions
+		if action.help is not argparse.SUPPRESS
+		for option in action.option_strings
+	]
+	if _subcommands(parser):
+		return [*_shown_subcommands(parser), *options], False
+	takes_task = any(action.dest == "task_ref" for action in parser._actions)
+	return [*options, *(_task_ids() if takes_task else [])], True
+
+
+def _subcommands(parser: argparse.ArgumentParser) -> dict[str, argparse.ArgumentParser]:
+	for action in parser._actions:
+		if isinstance(action, argparse._SubParsersAction):
+			return dict(action.choices)
+	return {}
+
+
+def _shown_subcommands(parser: argparse.ArgumentParser) -> list[str]:
+	"""Returns the subcommands the help lists, without the ones this checkout does not ship."""
+	hidden = {
+		choice.dest
+		for action in parser._actions
+		if isinstance(action, argparse._SubParsersAction)
+		for choice in action._choices_actions
+		if choice.help is argparse.SUPPRESS
+	}
+	return [
+		name
+		for name, subparser in _subcommands(parser).items()
+		if name not in hidden and subparser.get_default("unavailable") is None
+	]
+
+
+@functools.cache
+def _parser() -> argparse.ArgumentParser:
+	from cli import _build_parser
+
+	return _build_parser()
+
+
+def _task_ids() -> list[str]:
+	"""Returns the task ids registered in the project's tasks.json."""
+	# A broken project config leaves out the task ids, and Tab still completes the rest.
+	try:
+		return sorted(load_project_config(Path.cwd()).registry.tasks)
+	except Exception:
+		return []
+
+
+def _agent_names() -> list[str]:
+	"""Returns the names of the agents found in the project and in Cupola's own agents directory."""
+	try:
+		root: Path | None = load_project_config(Path.cwd()).root
+	except Exception:
+		root = None
+	return sorted(
+		path.parent.name
+		for base in agent_search_dirs(root)
+		for path in base.glob(f"*/{AGENT_SCRIPT}")
+	)
 
 
 class CommandLine(TextArea):
 	"""The command being typed. Enter runs it.
 
-	Up and Down walk through the commands typed before, kept in history_path, and Tab completes a
-	path.
+	Up and Down walk through the commands typed before, kept in history_path. Tab completes a
+	command, an option or a path.
 	"""
 
 	BINDINGS = [Binding("up", "history(-1)", show=False), Binding("down", "history(1)", show=False)]
@@ -145,6 +260,45 @@ class CommandLine(TextArea):
 		self.position = len(self.typed)
 		self.post_message(self.Submitted(text))
 		self.clear()
+
+
+class Timeline(RichLog):
+	"""The console's output. clear scrolls it up out of view, as clear does in a terminal."""
+
+	def __init__(self, **kwargs: Any) -> None:
+		super().__init__(**kwargs)
+		# The first line written after the last clear, while those lines fit in the view.
+		self.cleared_at: int | None = None
+
+	def clear_view(self) -> None:
+		"""Starts new lines at the top of the view, and keeps the old ones above it."""
+		self.cleared_at = len(self.lines)
+		self._keep_cleared()
+		self.scroll_end(animate=False)
+
+	def write(
+		self,
+		content: RenderableType | object,
+		width: int | None = None,
+		expand: bool = False,
+		shrink: bool = True,
+		scroll_end: bool | None = None,
+		animate: bool = False,
+	) -> Self:
+		super().write(content, width, expand, shrink, scroll_end, animate)
+		self._keep_cleared()
+		return self
+
+	def _keep_cleared(self) -> None:
+		# Rows past the last line show blank. One view's height of them below the cleared lines
+		# lets the view start at the first new line.
+		if self.cleared_at is None:
+			return
+		height = self.scrollable_content_region.height
+		if len(self.lines) - self.cleared_at >= height:
+			self.cleared_at = None
+			return
+		self.virtual_size = Size(self.virtual_size.width, self.cleared_at + height)
 
 
 class _Shown(Message):
@@ -196,7 +350,7 @@ class CupolaConsole(App[int]):
 			yield Static("[bold $accent]cupola[/][dim]>[/] ", id="prompt")
 			yield CommandLine(self.session_dir / HISTORY, self.complete_command, id="command")
 		yield Static(id="status")
-		yield RichLog(id="timeline", wrap=True)
+		yield Timeline(id="timeline", wrap=True)
 		yield Footer()
 
 	def on_mount(self) -> None:
@@ -232,6 +386,8 @@ class CupolaConsole(App[int]):
 		args = args[1:] if args[:1] == ["cupola"] else args
 		if args in (["exit"], ["quit"]):
 			self.action_leave()
+		elif args == ["clear"]:
+			self.query_one(Timeline).clear_view()
 		elif args:
 			self.start(args)
 
@@ -338,12 +494,12 @@ class CupolaConsole(App[int]):
 		elif label == "cupola" and _QUIET_LINE.match(text.plain):
 			text.stylize("dim")
 		row.add_row(timestamp[11:19] if timestamp else "", label, text)
-		timeline = self.query_one(RichLog)
+		timeline = self.query_one(Timeline)
 		# Follow new lines only when already at the bottom, so reading back is not interrupted.
 		timeline.write(row, expand=True, scroll_end=timeline.is_vertical_scroll_end)
 
 	def action_scroll(self, where: str) -> None:
-		getattr(self.query_one(RichLog), f"scroll_{where}")(animate=False)
+		getattr(self.query_one(Timeline), f"scroll_{where}")(animate=False)
 
 
 class _LineCounter:

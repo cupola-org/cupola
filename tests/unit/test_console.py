@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import argparse
 import asyncio
+import json
 import os
 import sys
 from collections.abc import Awaitable, Callable
@@ -231,6 +233,73 @@ def test_page_keys_scroll_the_timeline_and_new_lines_do_not_pull_it_down(tmp_pat
 		assert timeline.is_vertical_scroll_end
 
 	_drive(tmp_path, script)
+
+
+def test_clear_scrolls_the_timeline_up_and_keeps_its_lines(tmp_path: Path) -> None:
+	async def script(app: console.CupolaConsole, pilot: Pilot[int]) -> None:
+		timeline = app.query_one(console.Timeline)
+		for number in range(40):
+			app.show(None, "out", f"old {number}")
+		await _enter(app, pilot, "clear")
+		await pilot.pause()
+		# Nothing old is in view, but every old line can still be scrolled back to.
+		assert timeline.scroll_y == 40 and len(timeline.lines) == 40
+		assert not app.running
+		app.show(None, "out", "new")
+		await pilot.pause()
+		assert timeline.scroll_y == 40 and "new" in timeline.lines[40].text
+		timeline.scroll_home(animate=False)
+		await pilot.pause()
+		assert "old 0" in timeline.lines[int(timeline.scroll_y)].text
+
+	_drive(tmp_path, script)
+
+
+def test_tab_completes_commands_options_and_their_values(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	monkeypatch.chdir(tmp_path)
+	tasks = {"osdi24_kondo": {"path": "aebench/osdi24_kondo"}, "osdi24_anvil": {"path": "x"}}
+	(tmp_path / "tasks.json").write_text(json.dumps({"tasks": tasks}), encoding="utf-8")
+	runs = tmp_path / "runs"
+
+	def tab(line: str) -> str:
+		return console.complete(line, runs)[0]
+
+	assert console.complete("c", runs) == ("c", ["clear", "console"])
+	assert tab("cl") == "clear "
+	assert tab("cupola ta") == "cupola task "
+	assert tab("task mon") == "task monitor "
+	assert console.complete("task run osdi24_", runs) == (
+		"task run osdi24_",
+		["osdi24_anvil", "osdi24_kondo"],
+	)
+	assert tab("task run osdi24_k") == "task run osdi24_kondo "
+	assert tab("task monitor osdi24_kondo --file-e") == "task monitor osdi24_kondo --file-events "
+	assert tab("task monitor x --file-events a") == "task monitor x --file-events all "
+	assert tab("task run x --agent claude_n") == "task run x --agent claude_non_api "
+	assert tab("log x --format ag") == "log x --format agent "
+	assert tab("log --fol") == "log --follow "
+	# Commands this checkout does not ship are not offered.
+	assert "export" not in console.complete("task ", runs)[1]
+
+
+def test_tab_leaves_out_commands_and_options_hidden_from_the_help(
+	monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+	parser = argparse.ArgumentParser(prog="cupola")
+	sub = parser.add_subparsers(dest="command")
+	task = sub.add_parser("task", help="Task workflows.")
+	task.add_argument("--shown")
+	task.add_argument("--hidden", help=argparse.SUPPRESS)
+	sub.add_parser("tasks", help=argparse.SUPPRESS)
+	monkeypatch.setattr(console, "_parser", lambda: parser)
+	runs = tmp_path / "runs"
+
+	assert console.complete("ta", runs) == ("task ", ["task"])
+	assert console.complete("task --", runs) == ("task --", ["--help", "--shown"])
+	# A hidden command typed in full is still followed to its options.
+	assert console.complete("tasks --h", runs) == ("tasks --help ", ["--help"])
 
 
 def test_tab_completes_paths_and_bare_log_names_from_the_newest_run(tmp_path: Path) -> None:
