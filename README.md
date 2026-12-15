@@ -43,7 +43,7 @@ The Docker image also builds for arm64, but we have not tested Cupola on arm64 m
 * Python 3.12, which `uv` installs in step 2 of "[Getting Started](README.md#3-getting-started)"
 * Rust 1.83 (`cargo`), only for running the shell-wrapper tests (see "[Tests](README.md#74-tests)")
 
-On a new Ubuntu 24.04 machine, users can install `git`, `curl`, and `uv` as follows, and Docker Engine by following [Docker's guide for Ubuntu](https://docs.docker.com/engine/install/ubuntu/):
+On a new Ubuntu 24.04 machine, users can install Docker Engine by following [Docker's guide for Ubuntu](https://docs.docker.com/engine/install/ubuntu/), and `git`, `curl`, and `uv` with these commands:
 ```bash
 sudo apt-get update
 sudo apt-get install -y git curl ca-certificates
@@ -76,11 +76,11 @@ Users need credentials for at least one supported agent. Each agent harness is a
 | `deepseek` | DeepSeek Flash through the DSH CLI | `DEEPSEEK_API_KEY`, or a file named by `CUPOLA_DEEPSEEK_API_KEY_FILE` |
 | `zcode` | GLM-5.3-Flash through ZCode | `ZAI_CODING_PLAN_KEY`, or a file named by `CUPOLA_ZAI_CODING_PLAN_KEY_FILE` |
 
-Users can list the harnesses Cupola finds, and the credential each one needs, by running
+Users can list the harnesses that Cupola finds and the credential each one needs:
 ```bash
 uv run cupola agent list
 ```
-This checks that each harness's `agent.toml` is well formed. It does not check that the credentials are set.
+The command reads each harness's `agent.toml` and checks that it is well formed. It does not check that the credentials are set.
 
 To set up subscription logins and copy them to a remote machine, or to add a new harness (which requires no change to Cupola's code), see [docs/howtos/add_agent.md](docs/howtos/add_agent.md).
 
@@ -95,7 +95,7 @@ cd cupola
 export CUPOLA_ROOT="$PWD"
 export CUPOLA_TASK_RUNS="$HOME/.cache/cupola/task-runs"
 ```
-The last two lines set shorthands that the rest of this README uses: `$CUPOLA_ROOT` for the repository root, and `$CUPOLA_TASK_RUNS` for the directory where Cupola saves runs (the `task_runs_dir` setting, `$HOME/.cache/cupola/task-runs` by default). Cupola itself does not read either variable, so users should set them again in a new shell.
+The last two lines set variables that the rest of this README uses. `$CUPOLA_ROOT` is the repository root, and `$CUPOLA_TASK_RUNS` is the directory where Cupola saves runs. It is the `task_runs_dir` setting, `$HOME/.cache/cupola/task-runs` by default. Cupola does not read these variables, so users should set them again in each new shell.
 
 The repository structure should look similar to the one below:
 ```plaintext
@@ -116,7 +116,7 @@ The `aebench` directory contains the benchmark itself, while the `agents` direct
 ```bash
 uv sync --python 3.12
 ```
-Without `--python 3.12`, `uv` may install a newer Python, for which some dependencies, such as `pydantic-core`, have no prebuilt packages yet. `uv` then tries to compile them, and the installation fails with `linker 'cc' not found`. Later `uv` commands keep using Python 3.12.
+Without `--python 3.12`, `uv` may install a newer Python. Some dependencies, such as `pydantic-core`, have no prebuilt packages for it yet. `uv` then tries to compile them, and the installation fails with `linker 'cc' not found`. Later `uv` commands keep using Python 3.12.
 
 3. Build the Docker image that agents run in:
 ```bash
@@ -137,7 +137,7 @@ Cupola benchmark, task, and runtime CLI.
 ```
 
 > [!NOTE]
-> Users should run every `cupola` command from the repository root, since Cupola finds its task catalog by walking up from the current directory to `cupola.toml` or `tasks.json`. Every command in this README runs through `uv run`. To type `cupola` alone, users can activate the environment first with `source .venv/bin/activate`. Also, users should rebuild the Docker image (step 3) after every `git pull`, since a run uses the image as it was last built, not the code in the checkout.
+> Users should run every `cupola` command from the repository root, since Cupola finds its task catalog by walking up from the current directory to `cupola.toml` or `tasks.json`. Every command in this README runs through `uv run`. To type `cupola` alone, users can activate the environment first with `source .venv/bin/activate`. Users should also rebuild the Docker image (step 3) after every `git pull`. A run uses the image as it was last built, and a pull changes only the checkout.
 
 ## 4. Running example: reproducing GAIA
 
@@ -186,7 +186,7 @@ uv run cupola trace export "$RUN" \
   --output-dir /tmp/cupola-traces
 uv run cupola trace serve /tmp/cupola-traces --port 8766
 ```
-The first line keeps the newest GAIA run's output directory, the one printed after `Output:`, in `$RUN`, which step 7 also uses. Then, users can open `http://127.0.0.1:8766`. The website shows the prompt, every tool call the agent made along with its output, and the oracle's verdict for each phase. To view a run from a remote machine, see [docs/howtos/view_agent_trace.md](docs/howtos/view_agent_trace.md).
+The first line stores the newest GAIA run's output directory, the one printed after `Output:`, in `$RUN`. Step 7 uses `$RUN` too. Users can then open `http://127.0.0.1:8766`. The website shows the prompt, every tool call the agent made along with its output, and the oracle's verdict for each phase. To view a run from a remote machine, see [docs/howtos/view_agent_trace.md](docs/howtos/view_agent_trace.md).
 
 7. Optionally, run the oracle again on the agent's workspace:
 ```bash
@@ -195,10 +195,10 @@ uv run cupola task oracle asplos24_gaia \
   --workspace-dir "$WS" \
   --output-dir /tmp/cupola-gaia-oracle
 ```
-The first line reads the path of the agent's workspace from the run's `task_result.json`. A workspace that users prepared by hand also works, by passing its path to `--workspace-dir`.
+The first line reads the path of the agent's workspace from the run's `task_result.json`. To score a workspace that they prepared by hand, users can pass its path to `--workspace-dir`.
 
 > [!NOTE]
-> `cupola task oracle` runs the oracle's checks on the host machine, while a run runs them inside the agent's container. A rerun can therefore score lower than the run when a check needs something that the agent installed only in the container. For example, a run of `asplos25_einsum_ir` scored 4/4, and `cupola task oracle` on its workspace scores 3/4, because the binary that the agent built needs libraries that exist only in the container.
+> `cupola task oracle` runs the oracle's checks on the host machine. During a run, the checks run inside the agent's container. A check that needs something the agent installed only in the container fails on the host, so a rerun can score lower than the run. For example, a run of `asplos25_einsum_ir` scored 4/4, and `cupola task oracle` on its workspace scores 3/4. The binary that the agent built there needs libraries that exist only in the container.
 
 ## 5. Choosing and running other tasks
 
@@ -291,7 +291,7 @@ The test suite is split into tiers:
 * `tests/functional/` tests a whole component against the real filesystem, without agents or Docker;
 * `tests/integration/` tests several components together, including the shell wrapper, which requires a Rust toolchain (`cargo`).
 
-Tests that need `cargo`, Docker, or a btrfs workspace root (see [Workdir snapshots](docs/howtos/run_benchmark.md#workdir-snapshots)) are skipped when these are missing, and one unit test is skipped without `node`.
+Tests that need `cargo`, Docker, or a btrfs workspace root are skipped when these are missing, and one unit test is skipped without `node`. [Workdir snapshots](docs/howtos/run_benchmark.md#workdir-snapshots) explains how to set up a btrfs workspace root.
 
 For example, to run the integration tests, or a single test:
 ```bash
@@ -309,12 +309,12 @@ Cupola currently runs one task per command. The commands `cupola run`, `cupola t
 
 ### 8.2 Disk usage
 
-By default, every run leaves behind its output directory (under `$CUPOLA_TASK_RUNS`), the artifact workspace the agent worked in (under `/tmp/workspaces/`), and a Docker image of the agent's container after the agent finished. Over several runs, these can fill the disk. To remove the workspace and the image after a run, users can pass `--cleanup-workspace` and `--delete-image`, respectively. Otherwise, we recommend checking `docker images` and the workspace directory between runs. Runs with `--workdir-snapshots` keep their workspace and snapshots under `$CUPOLA_BTRFS_WORKSPACE_ROOT` even with `--cleanup-workspace`; users can remove them with `sudo btrfs subvolume delete`.
+By default, every run leaves behind its output directory (under `$CUPOLA_TASK_RUNS`), the artifact workspace the agent worked in (under `/tmp/workspaces/`), and a Docker image of the agent's container after the agent finished. Over several runs, these can fill the disk. To remove the workspace and the image after a run, users can pass `--cleanup-workspace` and `--delete-image`, respectively. Otherwise, we recommend checking `docker images` and the workspace directory between runs. Runs with `--workdir-snapshots` keep their workspace and snapshots under `$CUPOLA_BTRFS_WORKSPACE_ROOT` even with `--cleanup-workspace`. Users can remove them with `sudo btrfs subvolume delete`.
 
 ### 8.3 Unregistered tasks
 
-A few directories under `aebench/` (`atc25_sieve`, `eurosys25_visualinux`, and `osdi25_verified_storage`) are not listed in `tasks.json` yet. Users can still validate or run them by path, e.g., `uv run cupola task validate aebench/eurosys25_visualinux`.
+A few directories under `aebench/` (`atc25_sieve`, `eurosys25_visualinux`, and `osdi25_verified_storage`) are not listed in `tasks.json` yet. Users can still validate or run them by path, for example with `uv run cupola task validate aebench/eurosys25_visualinux`.
 
 ### 8.4 Tasks that do not validate
 
-A few tasks do not load yet, and `uv run cupola task validate` reports them as invalid: `osdi24_anvil` and `sosp23_acto`, whose oracles import modules that no longer exist, `osdi25_bpftime`, which has no oracles yet, and `atc25_sieve`, which has no reference data yet.
+A few tasks do not load yet, and `uv run cupola task validate` reports them as invalid. The oracles of `osdi24_anvil` and `sosp23_acto` import modules that no longer exist, `osdi25_bpftime` has no oracles yet, and `atc25_sieve` has no reference data yet.
