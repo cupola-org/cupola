@@ -69,11 +69,26 @@ uv run cupola agent list
 The first command prints the subcommands:
 
 ```text
-usage: cupola [-h]
-              {init,run,task,runtime,agent,trace,console,log,audit-trace} ...
+usage: cupola [-h] {init,task,agent,trace,console,log,audit-trace} ...
 
 Cupola benchmark, task, and runtime CLI.
+
+positional arguments:
+  {init,task,agent,trace,console,log,audit-trace}
+    init                Initialize a Cupola workspace.
+    task                Task workflows.
+    agent               Agent harness workflows.
+    trace               Export and view agent traces.
+    console             Open Cupola full screen: a prompt over the agent's
+                        live trace and output.
+    log                 Print a log file, or list a directory's files.
+    audit-trace         Audit a shell monitor's commands.jsonl trace.
+
+options:
+  -h, --help            show this help message and exit
 ```
+
+Every subcommand takes `--help`, which lists its options.
 
 `agent list` prints each agent harness under `agents/` with the credential it needs. It only reads each harness's `agent.toml`, so it does not tell you whether the credential is set.
 
@@ -81,11 +96,47 @@ Every command in this guide runs through `uv run`. To type `cupola` alone, activ
 
 ## 6. Find and validate a task
 
-Each **task** is a directory under `aebench/`, and `tasks.json` lists the official ones. Cupola has no command that lists tasks yet. To see them, list the directories:
+Each **task** is a directory under `aebench/`, and `tasks.json` lists the official ones. To list them:
 
 ```bash
-ls aebench/
+uv run cupola task list
 ```
+
+which prints one task per line, sorted by ID:
+```text
+asplos24_crocus                      registered    aebench/asplos24_crocus
+asplos24_gaia                        registered    aebench/asplos24_gaia
+asplos24_morphqpv                    registered    aebench/asplos24_morphqpv
+asplos24_rtl_repair                  registered    aebench/asplos24_rtl_repair
+asplos25_cinnamon                    registered    aebench/asplos25_cinnamon
+asplos25_einsum_ir                   registered    aebench/asplos25_einsum_ir
+asplos25_golf                        registered    aebench/asplos25_golf
+asplos25_herbie                      registered    aebench/asplos25_herbie
+asplos25_icemu                       registered    aebench/asplos25_icemu
+asplos25_unizk                       registered    aebench/asplos25_unizk
+atc24_calchas                        registered    aebench/atc24_calchas
+atc25_koala                          registered    aebench/atc25_koala
+atc25_ppipe                          registered    aebench/atc25_ppipe
+atc25_sieve                          unregistered  aebench/atc25_sieve
+eurosys24_decarbonization_potential  registered    aebench/eurosys24_decarbonization_potential
+eurosys24_unison                     registered    aebench/eurosys24_unison
+eurosys25_depsurf                    registered    aebench/eurosys25_depsurf
+eurosys25_egwalker                   registered    aebench/eurosys25_egwalker
+eurosys25_sebs_flow                  registered    aebench/eurosys25_sebs_flow
+eurosys25_visualinux                 unregistered  aebench/eurosys25_visualinux
+eurosys25_wali                       registered    aebench/eurosys25_wali
+osdi24_anvil                         registered    aebench/osdi24_anvil
+osdi24_eet                           registered    aebench/osdi24_eet
+osdi24_kondo                         registered    aebench/osdi24_kondo
+osdi24_pcs                           registered    aebench/osdi24_pcs
+osdi25_basilisk                      registered    aebench/osdi25_basilisk
+osdi25_bpftime                       registered    aebench/osdi25_bpftime
+osdi25_verified_storage              unregistered  aebench/osdi25_verified_storage
+sosp23_acto                          registered    aebench/sosp23_acto
+sosp24_wasabi                        registered    aebench/sosp24_wasabi
+```
+
+The second column says whether `tasks.json` registers the task. An `unregistered` task is only a directory under `aebench/`. You can still validate and run it, by ID or by path. Add `--validate` to validate every task at once. It adds a column of `valid` or `invalid` before the directory.
 
 Then validate a task by its ID:
 
@@ -99,7 +150,7 @@ The command prints:
 Task is valid: $CUPOLA_ROOT/aebench/asplos25_einsum_ir
 ```
 
-Validation loads the task's `task.toml` and imports its oracles, and needs neither Docker nor credentials. A few tasks do not validate on `main` yet. [Tasks that do not validate](../../README.md#84-tasks-that-do-not-validate) in the README lists them.
+Validation loads the task's `task.toml` and imports its oracles, and needs neither Docker nor credentials. A few tasks do not validate on `main` yet. [Tasks that do not validate](../../README.md#83-tasks-that-do-not-validate) in the README lists them.
 
 ## 7. Build the agent image
 

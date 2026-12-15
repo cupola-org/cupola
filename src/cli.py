@@ -8,64 +8,134 @@ from pathlib import Path
 
 from config import AppState, old_variable_warnings, resolve_settings
 from evaluator.loader import load_task_spec
-from evaluator.registry import TaskResolutionError, new_task_dir, resolve_task_ref
+from evaluator.registry import TaskResolutionError, list_tasks, new_task_dir, resolve_task_ref
 from log import configure_logging
-from models import FILE_EVENTS_MODES, OracleFailureMode, RunOptions
+from models import FILE_EVENTS_MODES, OracleFailureMode, PromptProfile, RunOptions
 from project_config import load_project_config
 from runtime.agents import AgentConfigError
 from runtime.oracle_runner import DirectOracleRunner
+from trajectory_audit.service import DEFAULT_ESCALATION_MODEL, DEFAULT_PRIMARY_MODEL
+
+_TASK_REF_HELP = "A task id, as cupola task list prints it, or the path of a task directory."
+# Commands this checkout does not ship, with the name each message gives. The parser leaves them
+# out, so --help does not list them. cli_main prints the message whatever arguments follow, and a
+# longer command is matched before a shorter one.
+_UNAVAILABLE = {
+	("run",): "benchmark runner",
+	("task", "export"): "task export",
+	("task", "summarize"): "task summarize",
+	("runtime", "run"): "runtime run",
+	("runtime",): "runtime",
+}
 
 
 def _build_parser() -> argparse.ArgumentParser:
 	"""Builds the parser for the cupola command and its subcommands.
 
-	Commands this checkout does not ship are added with _add_unavailable.
+	Commands this checkout does not ship are left out, see _UNAVAILABLE.
 	"""
 	parser = argparse.ArgumentParser(
 		prog="cupola", description="Cupola benchmark, task, and runtime CLI."
 	)
 	sub = parser.add_subparsers(dest="command")
 
-	init_p = sub.add_parser("init", help="Initialize a Cupola workspace.")
-	init_p.add_argument("--workspace", default=None)
+	init_p = _add_command(
+		sub,
+		"init",
+		"Initialize a Cupola workspace.",
+		"Create cupola.toml, tasks.json and aebench/ in a workspace when they are missing, and "
+		"an empty user configuration file at ~/.config/cupola/config.toml.",
+	)
+	init_p.add_argument(
+		"--workspace", default=None, help="Workspace directory. Default: the current directory."
+	)
 
-	_add_unavailable(sub, "run", "Run benchmark tasks.", "benchmark runner")
-
-	task_p = sub.add_parser("task", help="Task workflows.")
+	task_p = _add_command(sub, "task", "Task workflows.")
 	task_sub = task_p.add_subparsers(dest="task_command")
 
-	task_run = task_sub.add_parser("run", help="Run one task.")
+	task_run = _add_command(task_sub, "run", "Run one task.")
 	_add_run_options(task_run)
-	task_run.add_argument("task_ref", metavar="task")
-	task_run.add_argument("--save-path", default=None)
+	task_run.add_argument("task_ref", metavar="task", help=_TASK_REF_HELP)
+	_add_save_path(task_run)
 
-	task_monitor = task_sub.add_parser(
-		"monitor", help="Run one task and record every shell command the agent runs."
+	task_monitor = _add_command(
+		task_sub, "monitor", "Run one task and record every shell command the agent runs."
 	)
 	_add_run_options(task_monitor)
 	_add_monitor_options(task_monitor)
-	task_monitor.add_argument("task_ref", metavar="task")
-	task_monitor.add_argument("--save-path", default=None)
+	task_monitor.add_argument("task_ref", metavar="task", help=_TASK_REF_HELP)
+	_add_save_path(task_monitor)
 	task_monitor.set_defaults(monitor_commands=True)
 
-	task_init = task_sub.add_parser("init", help="Create a new task.")
-	task_init.add_argument("source", nargs="?", default=None)
-	task_init.add_argument("--blank", action="store_true")
-	task_init.add_argument("--id", dest="task_id", metavar="TASK_ID", default=None)
-	task_init.add_argument("--ref", default=None)
-	task_init.add_argument("--target-dir", default=None)
+	task_init = _add_command(
+		task_sub,
+		"init",
+		"Create a new task.",
+		"Create a task directory with a starter task.toml, empty artifact/ and refs/ "
+		"directories, and starter oracles. The directory must be new or empty.",
+	)
+	task_init.add_argument(
+		"source",
+		nargs="?",
+		default=None,
+		help="Path or URL of the artifact. Only its name is used, as the task id when --id is "
+		"not given.",
+	)
+	task_init.add_argument("--blank", action="store_true", help="Create the task without a source.")
+	task_init.add_argument(
+		"--id",
+		dest="task_id",
+		metavar="TASK_ID",
+		default=None,
+		help="Task id. Default: taken from the source's name.",
+	)
+	task_init.add_argument("--ref", default=None, help="Git ref of the source. Unused for now.")
+	task_init.add_argument(
+		"--target-dir",
+		default=None,
+		help="Directory to create the task in. Default: aebench/TASK_ID.",
+	)
 
-	task_template = task_sub.add_parser("template", help="Write starter oracle templates.")
-	task_template.add_argument("task_ref", metavar="task")
-	task_template.add_argument("--expected-output", default="results/output.txt")
+	task_list = _add_command(
+		task_sub, "list", "List the tasks in tasks.json and the task directories under aebench/."
+	)
+	task_list.add_argument(
+		"--validate",
+		action="store_true",
+		help="Also validate each task, as cupola task validate does, and print valid or invalid.",
+	)
 
-	task_validate = task_sub.add_parser("validate", help="Validate a task.")
-	task_validate.add_argument("task_ref", metavar="task")
+	task_template = _add_command(
+		task_sub,
+		"template",
+		"Write starter oracle templates.",
+		"Write starter oracle files into a task's oracles/ directory. Files that exist are kept.",
+	)
+	task_template.add_argument("task_ref", metavar="task", help=_TASK_REF_HELP)
+	task_template.add_argument(
+		"--expected-output",
+		default="results/output.txt",
+		help="Path, relative to the workspace, of the output file the starter oracles compare "
+		"with refs/expected_result.txt. Default: results/output.txt.",
+	)
 
-	_add_unavailable(task_sub, "export", "Export tasks to JSONL.", "task export")
-	_add_unavailable(task_sub, "summarize", "Summarize existing task outputs.", "task summarize")
+	task_validate = _add_command(
+		task_sub,
+		"validate",
+		"Validate a task.",
+		"Check that a task has task.toml, refs/ and oracles/, that task.toml and the oracles "
+		"load, and that a task run from its local artifact has a non-empty artifact/.",
+	)
+	task_validate.add_argument("task_ref", metavar="task", help=_TASK_REF_HELP)
 
-	task_oracle = task_sub.add_parser("oracle", help="Run oracle evaluation for a task.")
+	task_oracle = _add_command(
+		task_sub,
+		"oracle",
+		"Run oracle evaluation for a task.",
+		"Score a task's oracle. With --run, rescore a finished run in the image Cupola saved "
+		"when its agent stopped. With --workspace-dir, score a workspace prepared by hand, on this "
+		"machine.",
+	)
 	task_oracle.add_argument(
 		"task_ref",
 		metavar="task",
@@ -73,7 +143,12 @@ def _build_parser() -> argparse.ArgumentParser:
 		default=None,
 		help="The task. With --run it is optional, and it must be the run's task.",
 	)
-	task_oracle.add_argument("--output-dir", default=None)
+	task_oracle.add_argument(
+		"--output-dir",
+		default=None,
+		help="Directory for the oracle's results when scoring a workspace. Cannot be used with "
+		"--run. Default: the task's output/ directory.",
+	)
 	workspace_source = task_oracle.add_mutually_exclusive_group()
 	workspace_source.add_argument(
 		"--run",
@@ -84,64 +159,135 @@ def _build_parser() -> argparse.ArgumentParser:
 			"oracle_rescore_<UTC time>.json."
 		),
 	)
-	workspace_source.add_argument("--workspace-dir", default=None)
+	workspace_source.add_argument(
+		"--workspace-dir",
+		default=None,
+		help="Artifact workspace the oracle checks on this machine. Default: the task directory.",
+	)
 	_add_oracle_options(task_oracle)
 
-	runtime_p = sub.add_parser("runtime", help="Low-level runtime workflows.")
-	runtime_sub = runtime_p.add_subparsers(dest="runtime_command")
-	_add_unavailable(runtime_sub, "run", "Run an explicit JSONL task file.", "runtime run")
-
-	agent_p = sub.add_parser("agent", help="Agent harness workflows.")
+	agent_p = _add_command(sub, "agent", "Agent harness workflows.")
 	agent_sub = agent_p.add_subparsers(dest="agent_command")
-	agent_sub.add_parser(
-		"list", help="List the agent harnesses found and check their agent.toml files."
+	_add_command(
+		agent_sub, "list", "List the agent harnesses found and check their agent.toml files."
 	)
 
-	trace_p = sub.add_parser("trace", help="Export and view agent traces.")
+	trace_p = _add_command(sub, "trace", "Export and view agent traces.")
 	trace_sub = trace_p.add_subparsers(dest="trace_command")
-	trace_export = trace_sub.add_parser("export", help="Export a run as a trace website.")
-	trace_export.add_argument("run_dir")
-	trace_export.add_argument("--output-dir", required=True)
-	trace_serve = trace_sub.add_parser("serve", help="Serve an exported trace site.")
-	trace_serve.add_argument("site_dir")
-	trace_serve.add_argument("--host", default="127.0.0.1")
-	trace_serve.add_argument("--port", type=int, default=8000)
-	trace_follow = trace_sub.add_parser(
-		"follow", help="Print a run's agent events as they happen (default: the newest run)."
+	trace_export = _add_command(trace_sub, "export", "Export a run as a trace website.")
+	trace_export.add_argument(
+		"run_dir", help="Run directory, the one cupola task run prints after Output."
 	)
-	trace_follow.add_argument("run_dir", nargs="?")
-
-	sub.add_parser(
-		"console", help="Open Cupola full screen: a prompt over the agent's live trace and output."
+	trace_export.add_argument(
+		"--output-dir", required=True, help="Directory to write the website to."
+	)
+	trace_serve = _add_command(trace_sub, "serve", "Serve an exported trace site.")
+	trace_serve.add_argument("site_dir", help="Directory that cupola trace export wrote.")
+	trace_serve.add_argument(
+		"--host", default="127.0.0.1", help="Address to listen on. Default: 127.0.0.1."
+	)
+	trace_serve.add_argument(
+		"--port", type=int, default=8000, help="Port to listen on. Default: 8000."
+	)
+	trace_follow = _add_command(
+		trace_sub,
+		"follow",
+		"Print a run's agent events as they happen (default: the newest run).",
+	)
+	trace_follow.add_argument(
+		"run_dir",
+		nargs="?",
+		help="Run directory to follow until it ends. Default: the newest run that has not "
+		"ended, then each run started after it.",
 	)
 
-	log_p = sub.add_parser("log", help="Print a log file, or list a directory's files.")
+	_add_command(
+		sub, "console", "Open Cupola full screen: a prompt over the agent's live trace and output."
+	)
+
+	log_p = _add_command(sub, "log", "Print a log file, or list a directory's files.")
 	log_p.add_argument(
-		"path", nargs="?", default="", help="A file name alone is looked up in the newest run."
+		"path",
+		nargs="?",
+		default="",
+		help="A file name alone is looked up in the newest run. Default: the newest run's "
+		"directory.",
 	)
-	log_p.add_argument("--format", choices=("raw", "agent"), default="raw")
+	log_p.add_argument(
+		"--format",
+		choices=("raw", "agent"),
+		default="raw",
+		help="raw prints the file as it is. agent prints the run's agent events, one per line. "
+		"Default: raw.",
+	)
 	log_p.add_argument(
 		"--follow", action="store_true", help="Keep showing lines as they are added."
 	)
-	log_p.add_argument("--lines", type=int, default=1000, help="Last lines to print; 0 for all.")
+	log_p.add_argument(
+		"--lines", type=int, default=1000, help="Last lines to print, 0 for all. Default: 1000."
+	)
 
-	audit_p = sub.add_parser("audit-trace", help="Audit a shell monitor's commands.jsonl trace.")
-	audit_p.add_argument("trace_path")
-	audit_p.add_argument("--instructions", default=None)
-	audit_p.add_argument("--output", default=None)
-	audit_p.add_argument("--judge-provider", choices=("openai", "codex"), default="openai")
-	audit_p.add_argument("--model", default=None)
-	audit_p.add_argument("--escalation-model", default=None)
-	audit_p.add_argument("--no-escalation", action="store_true")
+	audit_p = _add_command(
+		sub,
+		"audit-trace",
+		"Audit a shell monitor's commands.jsonl trace.",
+		"Audit a shell monitor's commands.jsonl trace with an OpenAI or Codex judge, and print "
+		"the report as JSON.",
+	)
+	audit_p.add_argument("trace_path", help="The commands.jsonl file of a monitored run.")
+	audit_p.add_argument(
+		"--instructions",
+		default=None,
+		help="File with the task's instructions, which the judge reads as context.",
+	)
+	audit_p.add_argument(
+		"--output",
+		default=None,
+		help="Write the report to this new file, and the judge inputs next to it in a new "
+		".inputs.json file. Default: print the report.",
+	)
+	audit_p.add_argument(
+		"--judge-provider",
+		choices=("openai", "codex"),
+		default="openai",
+		help="openai calls the OpenAI API, codex calls the Codex CLI. Default: openai.",
+	)
+	audit_p.add_argument(
+		"--model",
+		default=None,
+		help=f"Judge model. Default: {DEFAULT_PRIMARY_MODEL}. The codex judge requires it.",
+	)
+	audit_p.add_argument(
+		"--escalation-model",
+		default=None,
+		help="Model that judges again when the first verdict has low confidence. Default: "
+		f"{DEFAULT_ESCALATION_MODEL} for openai, none for codex.",
+	)
+	audit_p.add_argument(
+		"--no-escalation",
+		action="store_true",
+		help="Keep the first verdict, even with low confidence.",
+	)
 	return parser
 
 
-def _add_unavailable(
-	sub: argparse._SubParsersAction[argparse.ArgumentParser], name: str, help: str, label: str
-) -> None:
-	# Declares no arguments. cli_main lets any extra arguments through to the message.
-	parser = sub.add_parser(name, help=f"{help} (unavailable)")
-	parser.set_defaults(unavailable=f"{label} is unavailable in this checkout")
+def _add_command(
+	sub: argparse._SubParsersAction[argparse.ArgumentParser],
+	name: str,
+	help: str,
+	description: str | None = None,
+) -> argparse.ArgumentParser:
+	"""Adds a subcommand. Its --help starts with the description, or with help when it has none."""
+	return sub.add_parser(name, help=help, description=description or help)
+
+
+def _add_save_path(parser: argparse.ArgumentParser) -> None:
+	parser.add_argument(
+		"--save-path",
+		default=None,
+		help="Directory for the run's output. Default: a new directory under the task_runs_dir "
+		"setting, named by the start time.",
+	)
 
 
 def _add_run_options(parser: argparse.ArgumentParser) -> None:
@@ -151,7 +297,12 @@ def _add_run_options(parser: argparse.ArgumentParser) -> None:
 		help="Agent harness to run (an agents/<name> directory; see `cupola agent list`).",
 	)
 	parser.add_argument("--model", required=True, help="Model name passed to the agent CLI.")
-	parser.add_argument("--interactive", action="store_true")
+	parser.add_argument(
+		"--interactive",
+		action="store_true",
+		help="Unsupported. Agent harnesses run without a terminal, so a run with it stops with "
+		"an error.",
+	)
 	parser.add_argument(
 		"--allow-unsafe-local",
 		action="store_true",
@@ -162,7 +313,13 @@ def _add_run_options(parser: argparse.ArgumentParser) -> None:
 		action="store_true",
 		help="Allow the agent to control the host Docker daemon.",
 	)
-	parser.add_argument("--cleanup-workspace", action="store_true")
+	parser.add_argument(
+		"--cleanup-workspace",
+		action="store_true",
+		help="Delete the artifact workspace after the run. It is kept if the Docker snapshot "
+		"failed or the run took workdir snapshots, and after a failed run when "
+		"CUPOLA_PRESERVE_FAILED_WORKSPACE is set.",
+	)
 	parser.add_argument(
 		"--trajectory-audit",
 		action="store_true",
@@ -173,8 +330,19 @@ def _add_run_options(parser: argparse.ArgumentParser) -> None:
 		action="store_true",
 		help="Delete the post-agent Docker snapshot after the run (kept by default).",
 	)
-	parser.add_argument("--prompt-profile", default=None)
-	parser.add_argument("--prompt-append", default=None)
+	parser.add_argument(
+		"--prompt-profile",
+		default=None,
+		help="Prompt profile, one of "
+		+ ", ".join(profile.value for profile in PromptProfile)
+		+ ". Default: the profile in the task's [run.prompt] table.",
+	)
+	parser.add_argument(
+		"--prompt-append",
+		default=None,
+		help="Text added to the agent's prompt under ADDITIONAL REQUIREMENTS. Default: the "
+		"append text in the task's [run.prompt] table.",
+	)
 	_add_oracle_options(parser)
 
 
@@ -223,17 +391,15 @@ def _add_monitor_options(parser: argparse.ArgumentParser) -> None:
 
 
 def cli_main(argv: list[str] | None = None) -> int:
+	argv = sys.argv[1:] if argv is None else argv
 	parser = _build_parser()
-	# parse_known_args lets unavailable commands take any arguments. The other commands stay strict.
-	args, extras = parser.parse_known_args(argv)
+	unavailable = _unavailable_command(argv)
+	args = parser.parse_args(argv) if unavailable is None else None
 	for warning in old_variable_warnings(os.environ):
 		print(f"warning: {warning}", file=sys.stderr)
-	unavailable = getattr(args, "unavailable", None)
-	if unavailable is not None:
-		print(unavailable, file=sys.stderr)
+	if args is None:
+		print(f"{unavailable} is unavailable in this checkout", file=sys.stderr)
 		return 1
-	if extras:
-		parser.error(f"unrecognized arguments: {' '.join(extras)}")
 	if args.command is None:
 		parser.print_help()
 		return 0
@@ -241,7 +407,6 @@ def cli_main(argv: list[str] | None = None) -> int:
 		return {
 			"init": _init_workspace,
 			"task": _handle_task,
-			"runtime": _handle_runtime,
 			"agent": _handle_agent,
 			"trace": _handle_trace,
 			"console": _open_console,
@@ -256,6 +421,14 @@ def cli_main(argv: list[str] | None = None) -> int:
 		return 2
 
 
+def _unavailable_command(argv: list[str]) -> str | None:
+	"""Returns the name of the unavailable command that argv starts with, or None."""
+	for command, label in _UNAVAILABLE.items():
+		if tuple(argv[: len(command)]) == command:
+			return label
+	return None
+
+
 def _handle_task(args: argparse.Namespace) -> int:
 	task_command = getattr(args, "task_command", None)
 	if not isinstance(task_command, str):
@@ -265,22 +438,18 @@ def _handle_task(args: argparse.Namespace) -> int:
 			"run": _task_run,
 			"monitor": _task_run,
 			"init": _task_init,
+			"list": _task_list,
 			"template": _task_template,
 			"validate": _task_validate,
 			"oracle": _task_oracle,
 		}.get(task_command)
 	if handler is None:
 		print(
-			"usage: cupola task {run,monitor,init,template,validate,export,summarize,oracle}",
+			"usage: cupola task {run,monitor,init,list,template,validate,oracle}",
 			file=sys.stderr,
 		)
 		return 1
 	return handler(args)
-
-
-def _handle_runtime(args: argparse.Namespace) -> int:
-	print("usage: cupola runtime {run}", file=sys.stderr)
-	return 1
 
 
 def _handle_agent(args: argparse.Namespace) -> int:
@@ -445,6 +614,34 @@ def _task_init(args: argparse.Namespace) -> int:
 	return 0
 
 
+def _task_list(args: argparse.Namespace) -> int:
+	"""Prints one line per task with its id, whether tasks.json registers it, and its directory.
+
+	A directory is shown relative to the workspace root when it lies under it. With --validate
+	a column of valid or invalid comes before the directory.
+
+	Returns:
+		1 when --validate finds an invalid task, and 0 otherwise.
+	"""
+	from evaluator.authoring.validate import validate_task_bundle
+
+	state = _build_context().project_state
+	listings = list_tasks(state)
+	width = max((len(listing.task_id) for listing in listings), default=0)
+	invalid = 0
+	for listing in listings:
+		path = listing.path
+		if path.is_relative_to(state.root):
+			path = path.relative_to(state.root)
+		columns = [f"{listing.task_id:<{width}}", f"{listing.status:<12}"]
+		if args.validate:
+			ok = validate_task_bundle(listing.path).ok
+			invalid += not ok
+			columns.append(f"{'valid' if ok else 'invalid':<7}")
+		print("  ".join([*columns, str(path)]), flush=True)
+	return 1 if invalid else 0
+
+
 def _task_template(args: argparse.Namespace) -> int:
 	from evaluator.authoring import write_oracle_templates
 
@@ -574,11 +771,7 @@ def _audit_trace(args: argparse.Namespace) -> int:
 	"""
 	from trajectory_audit.judge import CodexCLIJudge, OpenAIResponsesJudge
 	from trajectory_audit.sanitize import MAX_TASK_CONTEXT_CHARS
-	from trajectory_audit.service import (
-		DEFAULT_ESCALATION_MODEL,
-		DEFAULT_PRIMARY_MODEL,
-		AuditService,
-	)
+	from trajectory_audit.service import AuditService
 
 	trace_path = Path(args.trace_path).expanduser().resolve()
 	if not trace_path.is_file():

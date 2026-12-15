@@ -58,7 +58,7 @@ Only building the Docker image and running a task need Docker. Installing Cupola
 
 * 64 CPU cores, 187 GB of RAM, and 210 GB of disk space ([Chameleon Cloud](https://www.chameleoncloud.org/) bare-metal instances, which is why some guides use `cc@<floating-ip>` addresses)
 
-Cupola itself is lightweight, but many artifacts need hours of CPU time, a lot of memory, and tens of GB of disk space. The Docker image that agents run in is about 9 GB on its own, and every run leaves files behind (see "[Disk usage](README.md#82-disk-usage)"). Individual tasks may need more; users should check the artifact's own instructions before running a task.
+Cupola itself is lightweight, but many artifacts need hours of CPU time, a lot of memory, and tens of GB of disk space. The Docker image that agents run in is about 9 GB on its own, and every run leaves files behind (see "[Disk usage](README.md#81-disk-usage)"). Individual tasks may need more; users should check the artifact's own instructions before running a task.
 
 > [!NOTE]
 > Agents run with broad permissions inside their container, and some tasks give them control of the host (see "[Choosing and running other tasks](README.md#5-choosing-and-running-other-tasks)"). We recommend running Cupola on a disposable machine, such as a cloud instance, rather than on a personal workstation.
@@ -130,11 +130,25 @@ uv run cupola --help
 
 If successful, users should see a message similar to
 ```text
-usage: cupola [-h]
-              {init,run,task,runtime,agent,trace,console,log,audit-trace} ...
+usage: cupola [-h] {init,task,agent,trace,console,log,audit-trace} ...
 
 Cupola benchmark, task, and runtime CLI.
+
+positional arguments:
+  {init,task,agent,trace,console,log,audit-trace}
+    init                Initialize a Cupola workspace.
+    task                Task workflows.
+    agent               Agent harness workflows.
+    trace               Export and view agent traces.
+    console             Open Cupola full screen: a prompt over the agent's
+                        live trace and output.
+    log                 Print a log file, or list a directory's files.
+    audit-trace         Audit a shell monitor's commands.jsonl trace.
+
+options:
+  -h, --help            show this help message and exit
 ```
+Each command's `--help`, such as `uv run cupola task --help`, describes its subcommands and options.
 
 > [!NOTE]
 > Users should run every `cupola` command from the repository root, since Cupola finds its task catalog by walking up from the current directory to `cupola.toml` or `tasks.json`. Every command in this README runs through `uv run`. To type `cupola` alone, users can activate the environment first with `source .venv/bin/activate`. Users should also rebuild the Docker image (step 3) after every `git pull`. A run uses the image as it was last built, and a pull changes only the checkout.
@@ -196,7 +210,13 @@ The checks run in the Docker image that Cupola saved when the agent stopped, the
 
 ## 5. Choosing and running other tasks
 
-`tasks.json` lists the official tasks, and each task lives in `aebench/<task_id>/`. A task's `task.toml` describes the paper, the claim to reproduce, the time limit (`[run.runtime] timeout_ms`), and what the task needs from the host. Time limits range from 1 hour to 96 hours.
+`tasks.json` lists the official tasks, and each task lives in `aebench/<task_id>/`. To see them, users can run
+```bash
+uv run cupola task list
+```
+which prints one task per line, sorted by ID. Each line holds the task's ID, `registered` if `tasks.json` lists the task or `unregistered` if it is only a directory under `aebench/`, and the task's directory. A task that `tasks.json` lists at a directory without a `task.toml` is marked `missing`. With `--validate`, the command also validates each task and adds a column of `valid` or `invalid`.
+
+A task's `task.toml` describes the paper, the claim to reproduce, the time limit (`[run.runtime] timeout_ms`), and what the task needs from the host. Time limits range from 1 hour to 96 hours.
 
 Before running a task, users should check its `task.toml` for the following settings, which require an extra option:
 
@@ -297,18 +317,14 @@ See [docs/howtos/testing.md](docs/howtos/testing.md) for more details on each ti
 
 ## 8. Known issues
 
-### 8.1 Commands that appear in `--help` but are unavailable
-
-Cupola currently runs one task per command. The commands `cupola run`, `cupola task export`, `cupola task summarize`, and `cupola runtime run` appear in `--help`, but exit with a message such as "benchmark runner is unavailable in this checkout".
-
-### 8.2 Disk usage
+### 8.1 Disk usage
 
 By default, every run leaves behind its output directory (under `$CUPOLA_TASK_RUNS`), the artifact workspace the agent worked in (under `/tmp/workspaces/`), and a Docker image of the agent's container after the agent finished. Over several runs, these can fill the disk. To remove the workspace and the image after a run, users can pass `--cleanup-workspace` and `--delete-image`, respectively. A run without its image cannot be rescored later, as step 7 of the "[Running example](README.md#4-running-example-reproducing-gaia)" explains. Otherwise, we recommend checking `docker images` and the workspace directory between runs. Runs with `--workdir-snapshots` keep their workspace and snapshots under `$CUPOLA_BTRFS_WORKSPACE_ROOT` even with `--cleanup-workspace`. Users can remove them with `sudo btrfs subvolume delete`.
 
-### 8.3 Unregistered tasks
+### 8.2 Unregistered tasks
 
-A few directories under `aebench/` (`atc25_sieve`, `eurosys25_visualinux`, and `osdi25_verified_storage`) are not listed in `tasks.json` yet. Users can still validate or run them by path, for example with `uv run cupola task validate aebench/eurosys25_visualinux`.
+A few directories under `aebench/` (`atc25_sieve`, `eurosys25_visualinux`, and `osdi25_verified_storage`) are not listed in `tasks.json` yet. `uv run cupola task list` marks them `unregistered`. Users can still validate or run them by path, for example with `uv run cupola task validate aebench/eurosys25_visualinux`.
 
-### 8.4 Tasks that do not validate
+### 8.3 Tasks that do not validate
 
-A few tasks do not load yet, and `uv run cupola task validate` reports them as invalid. The oracles of `osdi24_anvil` and `sosp23_acto` import modules that no longer exist, `osdi25_bpftime` has no oracles yet, and `atc25_sieve` has no reference data yet.
+A few tasks do not load yet, and `uv run cupola task validate` reports them as invalid. The oracles of `osdi24_anvil` and `sosp23_acto` import modules that no longer exist, `osdi25_bpftime` has no oracles yet, and `atc25_sieve` has no reference data yet. `uv run cupola task list --validate` checks every task at once.
