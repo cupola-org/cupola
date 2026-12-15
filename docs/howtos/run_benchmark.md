@@ -50,7 +50,41 @@ Task is valid: /path/to/cupola/aebench/osdi24_anvil
 
 ## 4. Run Just the Oracle
 
-To score an already prepared artifact workspace without running an agent:
+### Rescore a run
+
+To score a finished run again, for example after changing an oracle, pass its run directory to `--run`:
+
+```bash
+RUN=$(ls -d "$HOME"/.cache/cupola/task-runs/asplos25_einsum_ir/2*/ | tail -1)
+PYTHONPATH=src uv run cupola task oracle --run "$RUN"
+```
+
+The first line keeps the newest `asplos25_einsum_ir` run directory in `$RUN`.
+
+The task, the workspace and the image all come from the run directory, so the task argument is optional. If you give it, it must be the run's task. The checks run in the image Cupola saved when the agent stopped, `run-snapshots:<id>`, the same environment as the run's own oracle. If the run's workspace still exists on the host, Cupola mounts it at the same place as during the run. Otherwise the checks use the copy of the workspace in the image.
+
+The result goes into the run directory as a new file, `oracle_rescore_<UTC time>.json`, such as `oracle_rescore_20261215T000047Z.json`. The run's own `oracle_result.json` and `task_result.json` stay as they are, and a second rescore never overwrites the first. [records.md](../architecture/records.md#24-oracle_rescore_timejson) describes the file's fields. The output ends with the file and the score:
+
+```text
+Run: $HOME/.cache/cupola/task-runs/asplos25_einsum_ir/2026-12-12_09-04-06_567275
+Image: run-snapshots:59dc3219724e
+Workspace: /mnt/ws/workspaces/c28e1ca3/einsum_ir, mounted from the host
+Oracle status: success
+Saved: $HOME/.cache/cupola/task-runs/asplos25_einsum_ir/2026-12-12_09-04-06_567275/oracle_rescore_20261215T000047Z.json
+Score: 4/4
+```
+
+A run whose image is gone cannot be rescored, for example after `--delete-image`, `docker rmi` or `docker image prune`. Cupola then stops with an error that names the image and the run directory:
+
+```text
+error: the saved image run-snapshots:59dc3219724e of run $HOME/.cache/cupola/task-runs/asplos25_einsum_ir/2026-12-12_09-04-06_567275 no longer exists in Docker
+```
+
+`--run` cannot be combined with `--workspace-dir` or `--output-dir`.
+
+### Score a workspace prepared by hand
+
+To score an artifact workspace that you prepared by hand, without running an agent:
 
 ```bash
 PYTHONPATH=src uv run cupola task oracle osdi24_anvil \
@@ -58,7 +92,7 @@ PYTHONPATH=src uv run cupola task oracle osdi24_anvil \
   --output-dir /tmp/cupola-osdi24-anvil-oracle
 ```
 
-`--workspace-dir` should point at the directory containing the files produced by the artifact setup, build, preparation, and experiments. If omitted, the oracle uses the task directory as the workspace, which is useful only for simple smoke checks.
+`--workspace-dir` should point at the directory containing the files produced by the artifact setup, build, preparation, and experiments. If omitted, the oracle uses the task directory as the workspace, which is useful only for simple smoke checks. The checks run on this machine, so use `--run` to rescore a run.
 
 Expected output shape:
 
@@ -184,7 +218,7 @@ uv run cupola task monitor osdi24_kondo \
 It prints where the trace landed and how many commands reached the broker:
 
 ```text
-Command trace: /home/cc/.cache/cupola/task-runs/osdi24_kondo/monitor/9f2c1ab4/commands.jsonl
+Command trace: $HOME/.cache/cupola/task-runs/osdi24_kondo/monitor/9f2c1ab4/commands.jsonl
 Commands recorded: 148
 ```
 
@@ -253,7 +287,7 @@ directory, and the run prints how many were recorded and lost.
 
 ## 7. Unavailable Runner Commands
 
-The CLI accepts these commands but reports that they are unavailable:
+These commands do not appear in `--help`. The CLI still accepts them, with any arguments, and reports that they are unavailable:
 
 ```bash
 PYTHONPATH=src uv run cupola run
@@ -262,7 +296,7 @@ PYTHONPATH=src uv run cupola task summarize /tmp/task-output --output-dir /tmp/s
 PYTHONPATH=src uv run cupola runtime run --input-file /tmp/tasks.jsonl
 ```
 
-They exit with messages such as:
+They exit with status 1 and these messages:
 
 ```text
 benchmark runner is unavailable in this checkout
