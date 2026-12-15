@@ -1,4 +1,4 @@
-# Step by Step: From a New Machine to a Scored Run
+# A step-by-step guide to install and run Cupola from scratch
 
 This guide has three parts: setting up a new Linux machine (steps 1 to 5), validating, building and running a task (steps 6 to 8), and reading what the run left behind, from the oracle's verdict to every command the agent typed (step 9). Step 10 then outlines how to add a task of your own. Only step 8 needs agent credentials. The commands are written for Ubuntu 24.04, where Cupola was tested, and other distributions should work with their own package manager. The examples come from `asplos25_einsum_ir`, in which the agent builds a tensor-contraction library and runs its benchmarks in about 10 minutes.
 
@@ -94,7 +94,7 @@ Every subcommand takes `--help`, which lists its options.
 
 Every command in this guide runs through `uv run`. To type `cupola` alone, activate the environment first with `source .venv/bin/activate`. Run the commands from the repository root, since Cupola finds its tasks by walking up from the current directory until it reaches `cupola.toml` or `tasks.json`.
 
-## 6. Find and validate a task
+## 6. Find and validate (sanity check) a task
 
 Each **task** is a directory under `aebench/`, and `tasks.json` lists the official ones. To list them:
 
@@ -222,7 +222,7 @@ The output directory holds these files:
 
 [records.md](../architecture/records.md) describes every field of these files.
 
-### 9.1 The summary
+### 9.1 Display the task execution summary
 
 Start with the report, which lists the status, the timings, the agent and the model, and, for a `task monitor` run, what the monitors recorded:
 
@@ -244,7 +244,7 @@ cat "$RUN"/asplos25_einsum_ir_report.md
 ...
 ```
 
-### 9.2 The oracle's verdict
+### 9.2 Display oracle's verdict
 
 `oracle_result.json` shows the status of each of the four phases and, when a phase fails, the check that failed:
 
@@ -282,7 +282,7 @@ Score: 4/4
 
 Rescoring needs that image. You cannot rescore a run made with `--delete-image`, or one whose image you removed with `docker rmi`. [Rescore a run](run_benchmark.md#rescore-a-run) shows the error you then see.
 
-### 9.3 What the agent did
+### 9.3 Display the agent's trajectory
 
 `cupola log` prints a run's files. Given only a file name, it reads that file from the newest run, and `--format agent` prints the agent's log as one line per tool call or message:
 
