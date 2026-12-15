@@ -185,6 +185,17 @@ def test_run_rejects_output_dir(project: Path, capsys: pytest.CaptureFixture[str
 	assert not (project / "out").exists()
 
 
+def test_without_run_a_result_jsonl_in_output_dir_is_ignored(
+	project: Path, oracle: _FakeOracle
+) -> None:
+	output_dir = project / "out"
+	_write_run(output_dir)
+
+	assert cli_main(["task", "oracle", "rescore_task", "--output-dir", str(output_dir)]) == 0
+
+	assert oracle.calls[-1]["runtime_result"] is None
+
+
 def test_a_directory_without_result_jsonl_is_not_a_run(
 	project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

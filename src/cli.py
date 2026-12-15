@@ -471,8 +471,6 @@ def _task_validate(args: argparse.Namespace) -> int:
 
 
 def _task_oracle(args: argparse.Namespace) -> int:
-	from models import RunResult
-
 	if args.run is not None:
 		return _task_oracle_rescore(args)
 	if args.task_ref is None:
@@ -484,18 +482,9 @@ def _task_oracle(args: argparse.Namespace) -> int:
 	output_dir = _optional_path(args.output_dir) or (task_dir / "output")
 	output_dir.mkdir(parents=True, exist_ok=True)
 
-	runtime_result = None
-	result_jsonl = output_dir / "result.jsonl"
-	if result_jsonl.is_file():
-		lines = [
-			line for line in result_jsonl.read_text(encoding="utf-8").splitlines() if line.strip()
-		]
-		if lines:
-			runtime_result = RunResult.model_validate_json(lines[-1])
-
 	result = DirectOracleRunner().execute(
 		task_dir,
-		runtime_result=runtime_result,
+		runtime_result=None,
 		output_dir=output_dir,
 		task=task,
 		workspace_dir=_optional_path(args.workspace_dir),
