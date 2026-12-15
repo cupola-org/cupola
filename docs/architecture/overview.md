@@ -70,7 +70,7 @@ src/
 ├── utils.py                  # safe_name
 ├── log.py                    # logging config
 ├── log_view.py               # prints a log file, and the lines added to it later
-├── console.py                # full screen command line above a timeline of the newest run
+├── console.py                # full screen command line above a timeline of the newest or a chosen run
 ├── git.py                    # git bundle / checkout / cache helpers
 │
 ├── runtime/                  # task execution layer

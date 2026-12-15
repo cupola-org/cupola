@@ -550,7 +550,7 @@ def _task_run(args: argparse.Namespace) -> int:
 		task_dir,
 		options=_run_options(args),
 		save_path=_optional_path(args.save_path),
-		on_output_dir=lambda path: print(f"Output: {path}", flush=True),
+		on_output_dir=_output_dir_made,
 	)
 	monitor = result.runtime_result.command_monitor
 	if monitor is not None:
@@ -591,6 +591,14 @@ def _task_run(args: argparse.Namespace) -> int:
 		print(f"Error: {result.runtime_result.error}")
 	print(f"Oracle score: {result.oracle_result.score}")
 	return 0 if result.status.value == "success" else 1
+
+
+def _output_dir_made(path: Path) -> None:
+	"""Prints the run directory, and keeps the output there when the console started the run."""
+	from log_view import keep_console_output
+
+	print(f"Output: {path}", flush=True)
+	keep_console_output(path)
 
 
 def _task_init(args: argparse.Namespace) -> int:

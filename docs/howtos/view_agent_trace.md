@@ -50,15 +50,61 @@ after it. Pass a run directory to follow that run instead.
 Type any `cupola` command at the prompt and press Enter. The command runs in
 the background, so the prompt is free at once, and its output appears in the
 timeline as `cupola` lines, between the agent's events. The status line shows
-the followed run's task, elapsed time, and, for `task monitor`, the commands and
-snapshots recorded so far. Keys:
+the followed run's task, agent, elapsed time, and, for `task monitor`, the
+commands and snapshots recorded so far.
+
+The console also has commands of its own:
+
+| Command | What it does |
+|---|---|
+| `clear` | scrolls the timeline up out of view, as `clear` does in a terminal, and keeps the old lines to scroll back to |
+| `runs` | lists the 20 newest runs of every task, numbered from the newest, with their agent and state |
+| `runs <task>` | lists the newest runs of one task |
+| `use <n>` | shows run `n` of the last `runs` list in the timeline and the status line |
+| `use <run directory>` | shows that run |
+| `stop` | interrupts the run the status line shows |
+| `exit`, `quit` | quit, as Ctrl-Q does |
+
+After `use`, the timeline shows the chosen run from its start, and the status
+line marks it `(chosen)`. `log` with a file name alone looks the file up in the
+chosen run, and `log` alone lists the chosen run's files. The choice holds until
+you choose another run or a new run starts. Then the console follows the newest
+run again.
+
+Keys:
 
 * Enter runs the command; Up and Down walk through earlier commands, which are
   kept in `~/.cache/cupola/console/history`.
+* Tab completes a command, an option, a task id, an agent name after
+  `--agent`, an option's values, or a path. After `log`, a file name alone is
+  also completed from the run in view. When several names fit, Tab lists them.
 * Ctrl-C interrupts the newest command still running. With none running, a
   second Ctrl-C quits.
-* Ctrl-Q quits; while commands run, it asks for a second Ctrl-Q, which also
-  interrupts them.
+* Ctrl-Q quits. While commands other than runs go on, it asks for a second
+  Ctrl-Q, which also interrupts them.
+
+### Runs Keep Going After You Quit
+
+A `task run` or `task monitor` typed in the console keeps going when you quit
+the console, and the terminal prints which runs are still going. The run's
+output goes on into its run directory, as `console_output.log`. When you open
+the console again, it follows the run while it goes on, and shows that output
+again.
+
+To stop a run on purpose, do one of these:
+
+* press Ctrl-C while the run is the newest command you started in this console
+* type `stop` while the status line shows the run, also in a console opened
+  after the run started
+
+Both send the run one interrupt, as Ctrl-C does in a terminal. The run then
+stops its agent, removes its container, and ends without a result.
+The status line shows `stopping` until it is done. A second Ctrl-C or `stop`
+sends nothing more, so the cleanup can finish.
+
+Each run records its process in `run_metadata.json`. A run that has no
+`task_result.json` and whose process is gone shows as `ended without a result`,
+and neither the console nor `cupola trace follow` waits for it.
 
 ## View Traces From a Chameleon Instance
 
