@@ -45,9 +45,11 @@ In file names, `<task>` is the task ID.
 | 21 | `final.diff` | monitor | after the container stops | every change to the workspace since the starting commit, as a git diff |
 | 22 | `final_files.json` | monitor | after the container stops | one entry per changed file, with those left out of the diff |
 | 23 | `final_workspace.tar.zst` | monitor | after the container stops | the whole workspace as the agent left it |
+| 24 | `oracle_rescore_<time>.json` | run | when you run `cupola task oracle --run` | the oracle's verdict on the run again, in the run's saved image |
 
 Files 21 to 23 only exist if the workspace is a git repository with at least
-one commit. The tables below follow the same order.
+one commit. File 24 exists once for each rescore. The tables below follow the
+same order.
 
 ### 1. `run_prompt_<task>.md`
 
@@ -190,7 +192,7 @@ One JSON object per line, and one line for each run written to this directory.
 | `command_monitor.tracked_files.mode_changed_count` | of those, the files whose permissions changed |
 | `command_monitor.system_files.diff_path` | the path of `system_files_diff.json` |
 | `command_monitor.system_files.changed` | all paths the container added, changed or deleted |
-| `command_monitor.system_files.executables_count` | changed files in program folders such as `/usr/bin` |
+| `command_monitor.system_files.executables_count` | changed files in program directories such as `/usr/bin` |
 | `command_monitor.system_files.python_startup_count` | changed Python startup files |
 | `command_monitor.system_files.etc_count` | changed files under `/etc` |
 | `command_monitor.final_content.diff_path` | the path of `final.diff` |
@@ -292,7 +294,7 @@ the rest.
 | --- | --- |
 | `event` | `start` or `end` |
 | `run_id` | the run token, as in `trace_meta.json` |
-| `command_id` | an id for this shell, also the name of its `stream/` folder |
+| `command_id` | an id for this shell, also the name of its `stream/` directory |
 | `argv` | the shell's command line, as a list of words |
 | `cwd` | the directory the shell started in |
 | `stdio` | where the shell's input, output and error output went: terminal, pipe, socket or file |
@@ -338,7 +340,7 @@ the rest.
 | `monitors.file_snapshot.modified_untracked` | changed files outside `tracked_files.json` |
 | `monitors.file_snapshot.deleted_untracked` | deleted files outside `tracked_files.json` |
 | `monitors.file_snapshot.total_created` and the other `total_` fields | the full length of each list; the lists keep the first 100 paths |
-| `monitors.file_snapshot.collapsed_untracked` | large folders outside `tracked_files.json`, each summed up as one entry |
+| `monitors.file_snapshot.collapsed_untracked` | large directories outside `tracked_files.json`, each summed up as one entry |
 | `monitors.file_snapshot.untracked_skipped` | why the `_untracked` lists are missing, if they are |
 | `monitors.file_snapshot.watched` | the number of files in the workspace after the shell ended |
 | `monitors.file_snapshot.truncated` | whether any list was cut at 100 paths |
@@ -382,7 +384,7 @@ The file only exists if the shell wrote error output to a pipe or a file.
 | `agent_type` | tool calls of a subagent only: the subagent's type |
 | `requested_at` | when the broker got the request (UTC) |
 | `taken_at` | when the snapshot was done (UTC) |
-| `snapshot` | the snapshot's folder: `seq` as six digits, under `snapshots/` beside the workspace |
+| `snapshot` | the snapshot's directory: `seq` as six digits, under `snapshots/` beside the workspace |
 | `ok` | whether the snapshot was taken |
 | `error` | why it failed; null when it worked |
 | `duration_ms` | how long the snapshot took, in milliseconds |
@@ -447,11 +449,11 @@ could change a check's result. Each entry is `A` (added), `C` (changed) or `D`
 | Field | What it means |
 | --- | --- |
 | `changed` | the number of paths the container changed, compared with the image it started from |
-| `executables` | changes in program folders: `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, `/usr/local/sbin` |
+| `executables` | changes in program directories: `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, `/usr/local/sbin` |
 | `python_startup` | changed Python startup files: `*.pth`, `sitecustomize.py`, `usercustomize.py` |
 | `etc` | changed files under `/etc` |
 
-The lists leave out folders that changed only through their contents, and the
+The lists leave out directories that changed only through their contents, and the
 shell monitor, which Cupola installs at `/bin/bash` and `/usr/bin/bash`.
 
 ### 21. `final.diff`
@@ -486,11 +488,32 @@ A JSON list, one entry per changed file, sorted by path.
 
 | Part | What it means |
 | --- | --- |
-| files, folders and links | the whole workspace as the agent left it, with paths relative to the workspace |
+| files, directories and links | the whole workspace as the agent left it, with paths relative to the workspace |
 | `.git/` | the repository's settings and index; `.git/objects` is left out |
 | left out | files named like `.env*`, `*.pem` or `id_*` |
 | size limit | files stop being added once their total size reaches 2 GiB |
 | format | a tar archive compressed with zstd; `final_workspace.tar.gz` when zstd is missing |
+
+### 24. `oracle_rescore_<time>.json`
+
+`<time>` is the UTC time the rescore started, such as `20261215T000047Z`, so
+the files sort by time. A second rescore in the same second adds `_2`. The
+fields from `status` to `error` are those of `oracle_result.json`.
+
+| Field | What it means |
+| --- | --- |
+| `status`, `score`, `summary`, `phases`, `artifacts`, `error` | the verdict of the rescore, as in `oracle_result.json` |
+| `rescore.run_dir` | the run directory |
+| `rescore.task` | the task ID |
+| `rescore.saved_image` | the image the checks ran in, from `runtime.saved_image` in `result.jsonl` |
+| `rescore.workspace` | the run's workspace on the host |
+| `rescore.workspace_from_host` | whether that workspace still existed and was mounted; when false, the checks used the copy in the image |
+| `rescore.started_at` | when the rescore started (UTC) |
+| `rescore.finished_at` | when the rescore ended (UTC) |
+| `rescore.framework` | the Cupola checkout that ran the rescore, as in `run_metadata.json`; null when git failed to read it |
+| `rescore.framework.commit` | the Cupola commit |
+| `rescore.framework.modified` | whether that checkout had uncommitted changes |
+| `rescore.task_files_sha256` | a SHA-256 over the paths and contents of the task's `oracles/` and `refs/` files, without Python byte code; it changes when the oracle changes |
 
 ## commands.jsonl
 
