@@ -1,6 +1,6 @@
 # Step by Step: From a New Machine to a Scored Run
 
-This guide takes you from a new Ubuntu 24.04 machine to a scored run of one task, and then through what the run leaves behind: its results, the oracle's verdict and a record of what the agent did. Only step 8, the run itself, needs agent credentials. The examples come from a run of `asplos25_einsum_ir`, in which the agent builds a tensor-contraction library and runs its benchmarks in about 10 minutes.
+This guide has three parts: setting up a new Linux machine (steps 1 to 5), validating, building and running a task (steps 6 to 8), and reading what the run left behind, from the oracle's verdict to every command the agent typed (step 9). Step 10 then outlines how to add a task of your own. Only step 8 needs agent credentials. The commands are written for Ubuntu 24.04, where Cupola was tested, and other distributions should work with their own package manager. The examples come from `asplos25_einsum_ir`, in which the agent builds a tensor-contraction library and runs its benchmarks in about 10 minutes.
 
 Run every command from a shell on the machine. On an image without `sudo`, such as a Docker container that runs as root, leave out `sudo`.
 
@@ -13,13 +13,13 @@ sudo apt-get update
 sudo apt-get install -y git curl ca-certificates
 ```
 
-Check that `git --version` prints `git version 2.43.0` or newer.
+On a distribution without `apt-get`, install the same three packages with its own package manager. Check that `git --version` prints `git version 2.43.0` or newer.
 
 ## 2. Install Docker
 
 Agents run in Docker containers, but only building the agent image (step 7) and running a task (step 8) need Docker. You can do steps 3 to 6 first and come back to this step.
 
-Install Docker Engine with [Docker's guide for Ubuntu](https://docs.docker.com/engine/install/ubuntu/). Cupola calls `docker` without `sudo`, so add your user to the `docker` group:
+Install Docker Engine with [Docker's guide for Ubuntu](https://docs.docker.com/engine/install/ubuntu/), or the [guide for your distribution](https://docs.docker.com/engine/install/). Cupola calls `docker` without `sudo`, so add your user to the `docker` group:
 
 ```bash
 sudo usermod -aG docker "$USER"
