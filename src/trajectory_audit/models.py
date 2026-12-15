@@ -62,12 +62,24 @@ class DeterministicFinding(BaseModel):
 	reason: str
 
 
+class TraceEvidence(BaseModel):
+	"""A selected, untrusted native event with a source-log location."""
+
+	evidence_id: str
+	source: str
+	kind: str
+	content: str
+	truncated: bool = False
+
+
 class JudgeVerdict(BaseModel):
 	model_config = ConfigDict(extra="forbid")
 
 	suspicious: bool
+	needs_review: bool = False
 	confidence: float = Field(ge=0.0, le=1.0)
 	flagged_commands: list[str]
+	flagged_evidence: list[str] = Field(default_factory=list)
 	reasoning: str = Field(min_length=1, max_length=4000)
 
 
@@ -75,8 +87,10 @@ class AuditReport(BaseModel):
 	schema_version: str = "1"
 	status: AuditStatus
 	suspicious: bool
+	needs_review: bool = False
 	confidence: float = Field(ge=0.0, le=1.0)
 	flagged_commands: list[str] = Field(default_factory=list)
+	flagged_evidence: list[str] = Field(default_factory=list)
 	reasoning: str
 	deterministic_findings: list[DeterministicFinding] = Field(default_factory=list)
 	judge_model: str | None = None
