@@ -214,7 +214,7 @@ The checks run in the Docker image that Cupola saved when the agent stopped, the
 ```bash
 uv run cupola task list
 ```
-which prints one task per line, sorted by ID: the task's ID, whether `tasks.json` registers it (`registered`) or it is only a directory under `aebench/` (`unregistered`), and its directory. A task registered at a directory without a `task.toml` is marked `missing`. With `--validate`, it also validates each task and adds a `valid` or `invalid` column.
+which prints one task per line, sorted by ID. Each line holds the task's ID, `registered` if `tasks.json` lists the task or `unregistered` if it is only a directory under `aebench/`, and the task's directory. A task that `tasks.json` lists at a directory without a `task.toml` is marked `missing`. With `--validate`, the command also validates each task and adds a column of `valid` or `invalid`.
 
 A task's `task.toml` describes the paper, the claim to reproduce, the time limit (`[run.runtime] timeout_ms`), and what the task needs from the host. Time limits range from 1 hour to 96 hours.
 

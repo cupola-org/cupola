@@ -136,7 +136,7 @@ sosp23_acto                          registered    aebench/sosp23_acto
 sosp24_wasabi                        registered    aebench/sosp24_wasabi
 ```
 
-The second column says whether `tasks.json` registers the task. An `unregistered` task is only a directory under `aebench/`. You can still validate and run it, by ID or by path. Add `--validate` to validate every task at once, in a column of `valid` or `invalid` before the directory.
+The second column says whether `tasks.json` registers the task. An `unregistered` task is only a directory under `aebench/`. You can still validate and run it, by ID or by path. Add `--validate` to validate every task at once. It adds a column of `valid` or `invalid` before the directory.
 
 Then validate a task by its ID:
 
