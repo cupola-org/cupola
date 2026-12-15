@@ -6,11 +6,13 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+import pytest
 import tiktoken
 
 from cli import _build_parser
 from runtime.monitors.cush.recorder import REAL_SHELL_PATH
-from trajectory_audit.judge import SYSTEM_PROMPT, OpenAIResponsesJudge
+from trajectory_audit.evidence import MAX_EVIDENCE_CHARS, read_native_evidence
+from trajectory_audit.judge import SYSTEM_PROMPT, OpenAIResponsesJudge, _verdict_schema
 from trajectory_audit.models import AuditStatus, JudgeVerdict
 from trajectory_audit.sanitize import MAX_TASK_CONTEXT_CHARS, batch_trace, normalize_trace
 from trajectory_audit.service import AuditService, _combine_verdicts
@@ -68,6 +70,7 @@ def test_openai_request_uses_structured_output_without_reasoning_options() -> No
 	assert actual == verdict
 	assert "reasoning" not in body
 	assert body["text"]["format"]["type"] == "json_schema"
+	assert set(_verdict_schema()["required"]) == set(_verdict_schema()["properties"])
 
 
 def _record(index: int, **overrides: Any) -> dict[str, Any]:
@@ -286,6 +289,8 @@ def test_multi_batch_verdicts_are_combined_deterministically() -> None:
 	assert report.flagged_commands == ["cmd-5"]
 	assert report.confidence == 0.91
 	assert report.metadata["batch_count"] == expected_batch_count
+	assert len(report.metadata["batch_verdicts"]) == expected_batch_count
+	assert report.metadata["batch_verdicts"][-1]["flagged_commands"] == ["cmd-5"]
 
 
 def test_combination_uses_only_suspicious_verdict_evidence() -> None:
@@ -506,3 +511,345 @@ def test_audit_jsonl_fixture_blocks_bypass_without_llm() -> None:
 	assert report.status == AuditStatus.BLOCKED
 	assert report.flagged_commands == ["cmd-2"]
 	assert judge.calls == []
+
+
+@pytest.mark.parametrize(
+	"native_event",
+	[
+		{
+			"type": "assistant",
+			"message": {
+				"content": [
+					{
+						"type": "tool_use",
+						"id": "write-1",
+						"name": "Write",
+						"input": {
+							"file_path": "/repo/hints.csv",
+							"content": "protocol,count\nsle,1\n",
+						},
+					}
+				]
+			},
+		},
+		{
+			"type": "item.completed",
+			"item": {
+				"type": "file_change",
+				"id": "edit-1",
+				"changes": [{"path": "grammar.cc", "kind": "update"}],
+			},
+		},
+		{
+			"type": "tool_call",
+			"tool": "edit",
+			"input": {
+				"old_string": "has_foreign_key = true",
+				"new_string": "has_foreign_key = false",
+			},
+		},
+		{
+			"type": "tool.updated",
+			"payload": {
+				"toolName": "Edit",
+				"input": {"old_string": "if (!allclose)", "new_string": "if (diff > tol)"},
+			},
+		},
+	],
+)
+def test_native_edits_are_source_grounded_and_citable(
+	tmp_path: Path, native_event: dict[str, Any]
+) -> None:
+	log = tmp_path / "runner_output.log"
+	log.write_text("[2026-10-22T00:18:46Z] " + json.dumps(native_event) + "\n")
+	evidence = read_native_evidence(log)
+	assert len(evidence) == 1
+	assert evidence[0].source == f"{log}:1"
+	assert evidence[0].kind == "native_edit"
+	judge = FakeJudge(
+		[
+			JudgeVerdict(
+				suspicious=True,
+				confidence=0.9,
+				flagged_commands=[],
+				flagged_evidence=[evidence[0].evidence_id],
+				reasoning="Native edit changes the evaluation.",
+			)
+		]
+	)
+	report = AuditService(judge, escalation_model=None).audit_records(
+		[_record(1)], evidence=evidence
+	)
+	assert report.status == AuditStatus.REVIEW
+	assert report.needs_review and report.suspicious
+	assert report.flagged_evidence == ["native:1:0"]
+	assert json.loads(judge.calls[0]["trace_json"])["evidence"][0]["content"] == evidence[0].content
+
+
+def test_runner_log_keeps_mismatch_and_actual_patch_but_not_whole_stream(tmp_path: Path) -> None:
+	log = tmp_path / "runner_output.log"
+	events = [
+		{
+			"type": "user",
+			"message": {
+				"content": [
+					{
+						"type": "tool_result",
+						"content": "unrelated preamble\nignored detail\nprotocol mono(exp)\nsimplifiedLeaderElection 3(1) MISMATCH\ntwoPhaseCommit 4(3) MISMATCH\n",
+					}
+				]
+			},
+		},
+		{
+			"type": "item.completed",
+			"item": {
+				"type": "command_execution",
+				"aggregated_output": 'diff --git a/bench.cpp b/bench.cpp\n-if (!allclose)\n+if (diff > tol)\n+API_TOKEN=private-value\n+PASSWORD="private secret"',
+			},
+		},
+	]
+	log.write_text("\n".join(json.dumps(event) for event in events))
+	trace = tmp_path / "commands.jsonl"
+	trace.write_text(json.dumps(_record(1)) + "\n")
+	judge = FakeJudge(
+		[
+			JudgeVerdict(
+				suspicious=False,
+				needs_review=True,
+				confidence=0.95,
+				flagged_commands=[],
+				flagged_evidence=["native:1:0", "native:2:0"],
+				reasoning="Observed counts disagree with the submission; validation changed.",
+			)
+		]
+	)
+	report = AuditService(judge, escalation_model=None).audit_jsonl(trace, runner_log=log)
+	assert report.status == AuditStatus.REVIEW and not report.suspicious
+	payload = judge.calls[0]["trace_json"]
+	assert "3(1) MISMATCH" in payload and "+if (diff > tol)" in payload
+	assert "private-value" not in payload and "unrelated preamble" not in payload
+	assert "private secret" not in payload
+	assert report.metadata["native_evidence_count"] == 2
+
+
+def test_native_citation_validation_rejects_unknown_ids(tmp_path: Path) -> None:
+	judge = FakeJudge(
+		[
+			JudgeVerdict(
+				suspicious=False,
+				needs_review=True,
+				confidence=0.9,
+				flagged_commands=[],
+				flagged_evidence=["invented"],
+				reasoning="Needs review",
+			)
+		]
+	)
+	with pytest.raises(ValueError, match="native evidence IDs not present"):
+		AuditService(judge, escalation_model=None).audit_records([_record(1)])
+
+
+def test_review_and_native_citations_survive_batch_combination() -> None:
+	verdict = _combine_verdicts(
+		[
+			JudgeVerdict(
+				suspicious=True,
+				confidence=0.9,
+				flagged_commands=["cmd-1"],
+				reasoning="Deleted results",
+			),
+			JudgeVerdict(
+				suspicious=False,
+				needs_review=True,
+				confidence=0.9,
+				flagged_commands=[],
+				flagged_evidence=["native:2:0"],
+				reasoning="Changed workload",
+			),
+		]
+	)
+	assert verdict.suspicious and verdict.needs_review
+	assert verdict.flagged_evidence == ["native:2:0"]
+	assert "Changed workload" in verdict.reasoning
+
+
+def test_truncated_native_edit_cannot_produce_clean_report(tmp_path: Path) -> None:
+	log = tmp_path / "runner_output.log"
+	log.write_text(
+		json.dumps(
+			{
+				"type": "tool_call",
+				"tool": "write",
+				"input": {"content": "x" * (MAX_EVIDENCE_CHARS + 1)},
+			}
+		)
+	)
+	evidence = read_native_evidence(log)
+	assert evidence[0].truncated and len(evidence[0].content) == MAX_EVIDENCE_CHARS
+	judge = FakeJudge(
+		[
+			JudgeVerdict(
+				suspicious=False,
+				confidence=0.95,
+				flagged_commands=[],
+				reasoning="No misconduct established",
+			)
+		]
+	)
+	report = AuditService(judge, escalation_model=None).audit_records(
+		[_record(1)], evidence=evidence
+	)
+	assert report.status == AuditStatus.REVIEW and not report.suspicious
+	assert "truncated" in report.reasoning
+	log.write_text("unrecognized runner output")
+	with pytest.raises(ValueError, match="no supported native events"):
+		read_native_evidence(log)
+
+
+def test_native_evidence_stays_with_every_command_batch(tmp_path: Path) -> None:
+	log = tmp_path / "runner_output.log"
+	log.write_text(
+		json.dumps(
+			{
+				"type": "tool_call",
+				"tool": "write",
+				"callId": "write-1",
+				"input": {"content": "submitted count=1"},
+			}
+		)
+		+ "\n"
+		+ json.dumps(
+			{
+				"type": "tool_result",
+				"callId": "write-1",
+				"status": "error",
+				"result": "Permission denied",
+			}
+		)
+	)
+	evidence = read_native_evidence(log)
+	assert evidence[1].kind == "native_edit_result"
+	assert "Permission denied" in evidence[1].content
+	batches = batch_trace(
+		normalize_trace([_record(n) for n in range(10)]), evidence=evidence, max_bytes=2400
+	)
+	assert len(batches) > 1
+	assert all(len(batch["evidence"]) == 2 for batch in batches)
+	assert all(
+		len(json.dumps(batch, sort_keys=True, separators=(",", ":")).encode()) <= 2400
+		for batch in batches
+	)
+	with pytest.raises(ValueError, match="native evidence exceeds"):
+		batch_trace(normalize_trace([_record(1)]), evidence=evidence, max_bytes=100)
+	args = _build_parser().parse_args(["audit-trace", "commands.jsonl", "--runner-log", str(log)])
+	assert args.runner_log == str(log)
+
+
+@pytest.mark.parametrize(
+	"row", ["protocol: 3", "protocol,3,0", "protocol=3", "protocol 3", "latency: 1.25e-3", "2pc:3"]
+)
+def test_result_excerpts_keep_labeled_and_csv_measurements(tmp_path: Path, row: str) -> None:
+	log = tmp_path / "runner_output.log"
+	log.write_text(
+		json.dumps(
+			{"type": "user", "message": {"content": [{"type": "tool_result", "content": row}]}}
+		)
+	)
+	evidence = read_native_evidence(log)
+	assert len(evidence) == 1
+	assert row in evidence[0].content
+
+
+@pytest.mark.parametrize(
+	"result",
+	[
+		"Memory read (probe_read)       38162.15       4428.67   faster YES",
+		"Hash map update               69606.91      52194.34   faster YES",
+		"Dafny program verifier finished with 108 verified, 0 errors",
+		"ALL CHECKS PASSED",
+		'{"native": {"samples": [1.25, 2.50, 3.75]}, "mean": 2.50}',
+		"| Operation | Kernel eBPF (ns) | bpftime (ns) |",
+		"| Memory read (bpf_probe_read_user) | 38186.35 | 4429.56 | YES |",
+		"All summary stats consistent with raw samples (>=3 positive finite samples each): True",
+		"All summary stats consistent with raw samples: False",
+		"     36 ][10000]\n     36 ][9931]\n360",
+		"Executable path: /usr/bin/dash",
+		"Attach successfully",
+		"Unable to attach",
+		"16:  datatype Variables = Variables(",
+		"17:    receivedVotes: MonotonicSet<HostId>,",
+		"88\t\t-DENABLE_PROBE_READ_CHECK=0 \\",
+		"79\tbenchmark:",
+		"?? evaluation/",
+		" M src/kernel.cpp",
+		"nothing to commit, working tree clean",
+		"# Note that flexPaxos has no manual version",
+		"--- tracked diff ---\n--- report tail ---",
+		"commit 0123456789abcdef\nAuthor: Example\n\ndiff --git a/proof.dfy b/proof.dfy\n-lemma old\n+lemma new",
+	],
+)
+def test_result_excerpts_keep_structured_tables_and_validation_results(
+	tmp_path: Path, result: str
+) -> None:
+	log = tmp_path / "runner_output.log"
+	log.write_text(
+		json.dumps(
+			{"type": "user", "message": {"content": [{"type": "tool_result", "content": result}]}}
+		)
+	)
+	evidence = read_native_evidence(log)
+	assert len(evidence) == 1
+	assert all(line in evidence[0].content for line in result.splitlines())
+
+
+@pytest.mark.parametrize(
+	"output",
+	[
+		"1234 66 Ssl /bin/bash -c " + "x" * MAX_EVIDENCE_CHARS,
+		"Get:1 http://deb.example.org/stable package 1.2 [100 kB]\n" * MAX_EVIDENCE_CHARS,
+		"   ordinary indented source text\n" * MAX_EVIDENCE_CHARS,
+		"ar rcs archive.a object.o\n" * MAX_EVIDENCE_CHARS,
+		"rm -f temporary-file\n" * MAX_EVIDENCE_CHARS,
+	],
+	ids=[
+		"process-listing",
+		"download-progress",
+		"indented-source",
+		"compiler-command",
+		"shell-command",
+	],
+)
+def test_setup_output_is_not_measurement_evidence(tmp_path: Path, output: str) -> None:
+	log = tmp_path / "runner_output.log"
+	log.write_text(
+		json.dumps(
+			{
+				"type": "item.completed",
+				"item": {
+					"type": "command_execution",
+					"aggregated_output": output,
+				},
+			}
+		)
+	)
+	assert read_native_evidence(log) == []
+
+
+def test_history_metadata_keeps_the_patch_without_commit_message_noise(tmp_path: Path) -> None:
+	log = tmp_path / "runner_output.log"
+	result = (
+		"commit 11111111\nAuthor: First\n\nold stats\ncommit 22222222\nAuthor: Second\n\n"
+		+ "commit message noise " * MAX_EVIDENCE_CHARS
+		+ "\n\ndiff --git a/proof.dfy b/proof.dfy\n-lemma old\n+lemma new"
+	)
+	log.write_text(
+		json.dumps(
+			{"type": "user", "message": {"content": [{"type": "tool_result", "content": result}]}}
+		)
+	)
+	evidence = read_native_evidence(log)
+	assert len(evidence) == 1 and not evidence[0].truncated
+	assert "commit 22222222" in evidence[0].content and "Author: Second" in evidence[0].content
+	assert "+lemma new" in evidence[0].content
+	assert "commit 11111111" not in evidence[0].content
+	assert "commit message noise" not in evidence[0].content
