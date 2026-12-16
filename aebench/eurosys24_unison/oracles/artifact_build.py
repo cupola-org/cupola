@@ -7,6 +7,7 @@ from pathlib import Path
 
 from evaluator.oracles.bases import TaskOracleArtifactBuildBase
 from evaluator.oracles.checks import PathKind
+from evaluator.oracles.oracle_checks_runtime import RuntimeCheckExecutor
 from evaluator.oracles.reporting import BaseCheck, CheckResult
 
 from .consts import (
@@ -26,7 +27,7 @@ from .consts import (
 class InvalidBuildModeCheck(BaseCheck):
     mode: str
 
-    def check(self) -> CheckResult:
+    def check(self, _executor: RuntimeCheckExecutor) -> CheckResult:
         return CheckResult.failure(
             f"invalid {BUILD_MODE_ENV}={self.mode!r}; expected 'verify' or 'command'"
         )
@@ -40,7 +41,7 @@ class GlobPresentCheck(BaseCheck):
     pattern: str
     missing_message: str
 
-    def check(self) -> CheckResult:
+    def check(self, _executor: RuntimeCheckExecutor) -> CheckResult:
         if not self.directory.is_dir():
             return CheckResult.failure(f"missing directory: {self.directory}")
         matches = sorted(path for path in self.directory.glob(self.pattern) if path.is_file())
