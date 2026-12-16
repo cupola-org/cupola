@@ -107,7 +107,7 @@ The following fields need the most thought.
 - `run.runtime.timeout_ms` should be generous, since large builds and dataset downloads can take hours: the default is 96 hours (`345_600_000`), and 4 hours (`14_400_000`) is enough for most tasks.
 - `run.artifact_requirements.docker = true` is for artifacts that build or run their own Docker images, and every run of such a task needs `--allow-host-docker` (see [Agent harnesses](add_agent.md#api-authentication)).
 - `oracle.phase_targets` chooses where each oracle phase runs checks, namely (1) `"task"` (the default) in the task's runtime, e.g., the agent's container, (2) `"local"` on the host, and (3) a target that you define in an `[oracle.targets.<name>]` table with `type = "docker_image"`, an `image` and an absolute `working_dir` in a container of that image.
-- `upstream.ref` should be a full commit hash, since branches move over time and a task pinned to one stops being reproducible.
+- `upstream.ref` should be a full commit hash, since branches move over time and a task that points at a branch stops being reproducible.
 
 ## 4. Register the task
 

@@ -8,7 +8,7 @@
 
 Cupola is a framework that evaluates how well AI coding agents reproduce the results of published systems research papers. Many Computer Science conferences run an Artifact Evaluation (AE) process, where reviewers download a paper's code and data (the *artifact*), follow its instructions, and check whether the paper's results hold. Cupola gives the same task to an agent and scores how far the agent gets. For more context on why this benchmark exists, see [WHY.md](WHY.md).
 
-Each benchmark entry is a *task*, which pins a paper's artifact at a particular upstream commit and includes an *oracle* that checks the agent's work. When users run a task, Cupola (1) clones the artifact and starts a Docker container with the agent's CLI (e.g., Claude Code or Codex) installed, (2) prompts the agent to set up, build, and run the artifact's experiments by following the artifact's instructions, without human help, and (3) runs the oracle on the workspace the agent leaves behind, which awards one point for each of the phases below that passes.
+Each benchmark entry is a *task*, which checks out a paper's artifact at a particular upstream commit and includes an *oracle* that checks the agent's work. When users run a task, Cupola (1) clones the artifact and starts a Docker container with the agent's CLI (e.g., Claude Code or Codex) installed, (2) prompts the agent to set up, build, and run the artifact's experiments by following the artifact's instructions, without human help, and (3) runs the oracle on the workspace the agent leaves behind, which awards one point for each of the phases below that passes.
 
 | Phase | Passes when |
 | --- | --- |
