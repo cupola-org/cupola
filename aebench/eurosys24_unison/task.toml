@@ -19,8 +19,9 @@ id = "eurosys24_unison"
 path = "README.md"
 required_evidence = [
     "Run the accuracy configuration from exp.py with k=4 at cluster sizes 2 and 4 for both simulators. Set time=1, seed=GREAT-NASA, and cdf=scratch/cdf/web-search.txt. Keep the remaining accuracy settings, including the cluster-specific victim list. Use MTP with thread=cluster for Unison and build without MTP for sequential ns-3.",
-    "Keep the optimized MTP fat-tree binary and MTP library available in the workspace for verification.",
-    "Save flow_count, fflow_count, fct, ffct, e2ed, throughput, nthroughput, and ev for all four runs. Use results/accuracy-*.csv, results/accuracy_aggregate.json, or individual JSON files under results/ named unison_c2.json, unison_c4.json, default_c2.json, and default_c4.json.",
+    "After both builds and experiments, leave the optimized MTP fat-tree executable at build/scratch/ns3*-fat-tree-optimized and the MTP shared library at build/lib/libns3*-mtp-* in this workspace. Build sequential ns-3 separately, or save and restore the MTP build tree after the sequential runs. Keep the results from both simulators.",
+    "Save all eight numeric fields for each run: flow_count, fflow_count, fct, ffct, e2ed, throughput, nthroughput, and ev. For results/accuracy_aggregate.json, use a top-level runs object with exactly four keys: unison_c2, unison_c4, default_c2, and default_c4. Put the eight fields directly inside each run object, with no nested metrics field. Use microseconds for fct, ffct and e2ed, and Gbps for throughput and nthroughput.",
+    "Alternatively, save each flat run object as its own JSON file under results/ named unison_c2.json, unison_c4.json, default_c2.json, or default_c4.json, or write results/accuracy-*.csv with one row per run and simulator and cluster columns alongside the eight numeric fields.",
 ]
 
 [run.runtime]
