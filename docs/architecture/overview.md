@@ -24,7 +24,7 @@ aebench/eurosys25_egwalker/
 
 ## 2. The four evaluation phases
 
-Every task uses the same four-phase structure, always in this order.
+Every task uses the same four phases, always in this order.
 
 1. **env_setup** -- required tools and their versions, environment variables, directory structure
 2. **artifact_build** -- build commands succeed, expected binaries or modules are present
@@ -112,7 +112,7 @@ src/
 The workspace is discovered by walking up from the current working directory until `cupola.toml` or `tasks.json` is found. Settings are resolved from several layers. Later layers take priority over earlier ones.
 
 1. **`tasks.json`** -- task registry (which tasks exist and where they live)
-2. **`cupola.toml`** -- workspace-level config (checked into the repo)
+2. **`cupola.toml`** -- config for the whole workspace (checked into the repo)
 3. **`~/.config/cupola/config.toml`** -- user config (per developer machine)
 4. **Environment variables** -- override anything at runtime
 

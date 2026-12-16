@@ -9,7 +9,7 @@ clone or copy source
   -> start local/Docker runtime
   -> run CLI harness under GNU timeout
   -> stop and commit the agent container
-  -> run the four-phase oracle
+  -> run the oracle's four phases
   -> clean runtime credentials and temporary resources
 ```
 
@@ -51,9 +51,10 @@ run needs `--allow-host-docker` and, again, a disposable Chameleon instance.
 
 Nothing the agent can see names the benchmark or the task, including the mounts
 (`/run/agent`, `/run/cmd`, `/run/agent-hooks`), the variables `agent.sh` reads
-(`AGENT_*`, which the entry script un-exports before the CLI starts), and,
-through the host Docker socket, the container (`run-<random>`), snapshot image
-(`run-snapshots:<random>`) and oracle check container (`check-<time>`) names.
+(`AGENT_*`, which the entry script removes from the environment before the CLI
+starts), and, through the host Docker socket, the container (`run-<random>`),
+snapshot image (`run-snapshots:<random>`) and oracle check container
+(`check-<time>`) names.
 
 `run.runtime.timeout_ms` sets the agent's time limit, after which GNU `timeout`
 sends `TERM` and, 30 seconds later, `KILL`. Cupola writes the agent's stdout and
@@ -209,9 +210,9 @@ neither cush nor the socket.
 The agent can also defeat the monitor, as it runs with passwordless sudo and
 could put the original bash back itself or delete the preserved copy (which
 would leave the snapshot without a working shell). Nothing checks for this yet.
-Finally, the broker's file-snapshot probe walks the workspace before and after
-every command, and on a large artifact tree it runs out of time and reports
-`skipped`, so a missing file snapshot is normal.
+Finally, the broker's probe that snapshots files walks the workspace before and
+after every command, and on a large artifact tree it runs out of time and
+reports `skipped`, so a missing file snapshot is normal.
 
 ## Oracle scoring
 
@@ -246,7 +247,7 @@ The task output directory includes the following files.
 - `runner_output.log`: timestamped harness stdout and stderr
 - `run_prompt_<task>.md`: exact prompt
 - `result.jsonl`: runtime result
-- `oracle_result.json`: four-phase score
+- `oracle_result.json`: the score of the four phases
 - `task_result.json`: combined task result
 - `<task>_report.md`: run report
 

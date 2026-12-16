@@ -210,8 +210,8 @@ The script should follow these rules.
 - Print the CLI's machine-readable output (JSON lines) on stdout, since that
   output is the only record Cupola keeps of what the agent did.
 - Turn off telemetry and uploads the CLI does by default.
-- Raise the CLI's per-command timeout so that long commands can finish, since
-  the prompt tells agents not to set their own timeouts.
+- Raise the CLI's timeout for each command so that long commands can finish,
+  since the prompt tells agents not to set their own timeouts.
 - Command monitoring (`cupola task monitor`, `--trajectory-audit`) puts the
   cush shell monitor in place of `/bin/bash` and records each shell that the CLI
   starts, so a CLI that runs one long-lived shell and writes commands to it

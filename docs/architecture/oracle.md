@@ -60,7 +60,7 @@ self.output_path("results.json")   # output_dir / "results.json"
 
 ## 4. Phase discovery
 
-The discovery system (`oracles/discovery.py`) imports every `.py` file from the task's `oracles/` directory, finds non-abstract subclasses of the four base classes, and sorts them by priority:
+The discovery system (`oracles/discovery.py`) imports every `.py` file from the task's `oracles/` directory, finds concrete subclasses of the four base classes, and sorts them by priority:
 
 ```
 ENV_SETUP (100) ARTIFACT_BUILD (200) BENCHMARK_PREP (300) EXPERIMENT_RUNS (400)

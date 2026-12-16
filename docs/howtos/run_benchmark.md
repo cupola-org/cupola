@@ -275,8 +275,8 @@ and process forks with eBPF, from a recorder container next to the agent's
 (never inside it). The events land in `file_events.raw.tsv` in the monitor
 directory, and the run prints how many were recorded and lost.
 
-- `--file-events filtered` (the default) drops pseudo-files, system-library reads
-  and a process's repeated opens for reading in the kernel, `all` keeps every
+- `--file-events filtered` (the default) drops pseudo-files, reads of
+  system libraries and a process's repeated opens for reading in the kernel, `all` keeps every
   event, and `off` records none.
 - The recorder needs privileged containers and builds its own image at the first use,
   and if it cannot start, the run continues without file events.
@@ -330,8 +330,8 @@ export CUPOLA_COMMAND_SOCKET_ROOT=/tmp/run-sockets
 (default `/tmp/workspaces`, as `<root>/<random>/<upstream repository name>`). A
 task that uses Docker sees this path, so keep its name neutral.
 
-`CUPOLA_COMMAND_SOCKET_ROOT` is where `cupola task monitor` allocates its
-per-run command socket (default `/tmp/run-sockets`). Keep it short, since a unix
+`CUPOLA_COMMAND_SOCKET_ROOT` is where `cupola task monitor` allocates the
+command socket of each run (default `/tmp/run-sockets`). Keep it short, since a unix
 socket path cannot exceed 107 bytes and a longer one makes the run fail with an
 error that says so.
 

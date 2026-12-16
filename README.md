@@ -8,7 +8,7 @@
 
 Cupola is a framework that evaluates how well AI coding agents reproduce the results of published systems research papers. Many Computer Science conferences run an Artifact Evaluation (AE) process, where reviewers download a paper's code and data (the *artifact*), follow its instructions, and check whether the paper's results hold. Cupola gives the same task to an agent and scores how far the agent gets. For more context on why this benchmark exists, see [WHY.md](WHY.md).
 
-Each benchmark entry is a *task*, which pins a paper's artifact at a particular upstream commit and includes an *oracle* that checks the agent's work. When users run a task, Cupola (1) clones the artifact and starts a Docker container with the agent's command-line tool (e.g., Claude Code or Codex) installed, (2) prompts the agent to set up, build, and run the artifact's experiments by following the artifact's instructions, without human help, and (3) runs the oracle on the workspace the agent leaves behind, which awards one point for each of the phases below that passes.
+Each benchmark entry is a *task*, which pins a paper's artifact at a particular upstream commit and includes an *oracle* that checks the agent's work. When users run a task, Cupola (1) clones the artifact and starts a Docker container with the agent's CLI (e.g., Claude Code or Codex) installed, (2) prompts the agent to set up, build, and run the artifact's experiments by following the artifact's instructions, without human help, and (3) runs the oracle on the workspace the agent leaves behind, which awards one point for each of the phases below that passes.
 
 | Phase | Passes when |
 | --- | --- |
@@ -41,7 +41,7 @@ The Docker image also builds for arm64, although we have not tested Cupola on ar
 * `git` 2.53.0
 * [`uv`](https://docs.astral.sh/uv/) 0.12.23, which also installs Python if needed
 * Python 3.12, which `uv` installs in step 2 of "[Getting started](README.md#3-getting-started)"
-* Rust 1.83 (`cargo`), only for running the shell-wrapper tests (see "[Tests](README.md#74-tests)")
+* Rust 1.83 (`cargo`), only for running the shell monitor (cush) tests (see "[Tests](README.md#74-tests)")
 
 On a new Ubuntu 26.04 machine, users can install Docker by following [Docker's guide for Ubuntu](https://docs.docker.com/engine/install/ubuntu/), and `git`, `curl`, and `uv` with the commands below, where the last line adds `uv` to the current shell (new shells find it on their own):
 ```bash
@@ -105,7 +105,7 @@ cupola/
   ├── agents/           # one directory per agent harness
   ├── aebench/          # one directory per task
   ├── docs/
-  ├── src/              # the Cupola command-line tool and runtime
+  ├── src/              # the Cupola CLI and runtime
   └── tests/
 ```
 The `aebench` directory contains the benchmark itself, while the `agents` directory holds the scripts that start each supported agent.
@@ -121,7 +121,7 @@ Without `--python 3.12`, `uv` may pick a newer Python for which some dependencie
 docker build -t agent-env:latest .
 ```
 
-4. Check that the `cupola` command-line tool works:
+4. Check that the `cupola` CLI works:
 ```bash
 uv run cupola --help
 ```
@@ -209,7 +209,7 @@ This section is for users who want to change Cupola itself, for example to fix a
 
 ### 7.1 Code layout
 
-The command-line tool and the runtime live under `src/`:
+The CLI and the runtime live under `src/`:
 ```plaintext
 src/
   ├── cli.py              # the `cupola` command and its subcommands
