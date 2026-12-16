@@ -1,6 +1,6 @@
-from __future__ import annotations
-
 """Shared helpers and constants for the Unison EuroSys'24 task oracles."""
+
+from __future__ import annotations
 
 from pathlib import Path
 
@@ -64,8 +64,7 @@ RUN_KEY_BY_SIM_CLUSTER: dict[tuple[str, int], str] = {
     ("default", 4): "default_c4",
 }
 
-# Flow monitor metrics for the accuracy results of Table 2 and Figure 2. The wall-clock column t is
-# skipped.
+# Flow monitor metrics for the reduced workload based on Table 2. Skip wall-clock time.
 METRIC_KEYS = (
     "flow_count",
     "fflow_count",
@@ -80,7 +79,9 @@ METRIC_KEYS = (
 RESULTS_REF = "accuracy_metrics.ref.json"
 RESULTS_AGGREGATE = "accuracy_aggregate.json"
 ACCURACY_CSV_GLOB = "accuracy-*.csv"
-SIMILARITY_THRESHOLD = 0.75
+COUNT_METRICS = frozenset({"flow_count", "fflow_count", "ev"})
+# The artifact prints continuous metrics with the default C++ stream precision.
+METRIC_SIGNIFICANT_DIGITS = 6
 
 BUILD_MODE_ENV = "AE_UNISON_BUILD_MODE"
 BUILD_TIMEOUT_SECONDS = 3600.0

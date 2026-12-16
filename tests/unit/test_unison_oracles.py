@@ -81,7 +81,19 @@ def test_unison_build_checks(
 		assert expected_failure in failures[0]
 
 
-@pytest.mark.parametrize("outputs", ["complete", "missing", "partial", "invalid_metrics"])
+@pytest.mark.parametrize(
+	"outputs",
+	[
+		"complete",
+		"missing",
+		"partial",
+		"invalid_metrics",
+		"doubled",
+		"swapped",
+		"non_finite",
+		"rounded",
+	],
+)
 def test_unison_experiment_checks(oracle_context: OracleInput, outputs: str) -> None:
 	reference = TASK_DIR / "refs" / "accuracy_metrics.ref.json"
 	runs = json.loads(reference.read_text(encoding="utf-8"))["runs"]
@@ -91,6 +103,17 @@ def test_unison_experiment_checks(oracle_context: OracleInput, outputs: str) -> 
 		runs.pop("unison_c2")
 	elif outputs == "invalid_metrics":
 		runs = {name: dict.fromkeys(metrics, 0) for name, metrics in runs.items()}
+	elif outputs == "doubled":
+		runs = {
+			name: {metric: value * 2 for metric, value in metrics.items()}
+			for name, metrics in runs.items()
+		}
+	elif outputs == "swapped":
+		runs["default_c2"], runs["unison_c2"] = runs["unison_c2"], runs["default_c2"]
+	elif outputs == "non_finite":
+		runs["default_c4"]["fct"] = "inf"
+	elif outputs == "rounded":
+		runs["default_c4"]["ffct"] += 0.01
 	if outputs != "missing":
 		(results / "accuracy_aggregate.json").write_text(
 			json.dumps({"runs": runs}), encoding="utf-8"
@@ -101,12 +124,14 @@ def test_unison_experiment_checks(oracle_context: OracleInput, outputs: str) -> 
 	entries = {entry.name: entry for entry in report.results}
 
 	assert all("unexpected error" not in entry.message for entry in entries.values()), report
-	if outputs == "complete":
+	if outputs in {"complete", "rounded"}:
 		assert report.ok, report
 	else:
 		assert not report.ok
-		if outputs in {"missing", "partial"}:
+		if outputs in {"missing", "partial", "non_finite"}:
 			assert "missing accuracy results" in entries["required_accuracy_runs_present"].message
 		else:
 			assert entries["required_accuracy_runs_present"].outcome == CheckOutcome.PASSED
-			assert entries["accuracy_flow_count_correlation"].outcome == CheckOutcome.FAILED
+			flow_count = entries["accuracy_flow_count_matches_reference"]
+			assert flow_count.outcome == CheckOutcome.FAILED
+			assert "default_c2: expected" in flow_count.message

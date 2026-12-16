@@ -3,7 +3,7 @@
   "source_commit": "7b3274167615c55ae8d69f7edee4e2dc2d81f706",
   "source_branch": "unison-evaluations",
   "scale": "functional",
-  "notes": "Generated from accuracy-style fat-tree runs (k=4, cluster={2,4}, time=1s, seed=GREAT-NASA, web-search CDF) comparing Unison (MTP, thread=cluster) vs default DES. Flow-monitor metrics match across simulators; wall-clock t is omitted from scoring.",
+  "notes": "Measured with the upstream accuracy configuration (k=4, cluster={2,4}) at time=1s, seed=GREAT-NASA, and the web-search CDF. Unison (MTP, thread=cluster) and sequential ns-3 have separate reference rows. The original Unison values matched two reruns on Ubuntu 22.04 ARM64. Sequential values matched two runs each on Ubuntu 22.04 ARM64 and emulated x86-64 on the same host, using GCC 11.4. Wall-clock time is omitted.",
   "metric_keys": [
     "flow_count",
     "fflow_count",
@@ -36,24 +36,24 @@
       "ev": 1570876.0
     },
     "default_c2": {
-      "flow_count": 94.0,
-      "fflow_count": 71.0,
-      "fct": 140977.0,
-      "ffct": 78854.9,
-      "e2ed": 10710.0,
-      "throughput": 0.0101106,
-      "nthroughput": 0.252327,
-      "ev": 892718.0
+      "flow_count": 93,
+      "fflow_count": 69,
+      "fct": 141308,
+      "ffct": 71216.7,
+      "e2ed": 9996.43,
+      "throughput": 0.00986052,
+      "nthroughput": 0.256046,
+      "ev": 884919
     },
     "default_c4": {
-      "flow_count": 167.0,
-      "fflow_count": 119.0,
-      "fct": 194320.0,
-      "ffct": 118333.0,
-      "e2ed": 8132.44,
-      "throughput": 0.0093106,
-      "nthroughput": 0.396904,
-      "ev": 1570876.0
+      "flow_count": 165,
+      "fflow_count": 108,
+      "fct": 192943,
+      "ffct": 83184.4,
+      "e2ed": 7166.38,
+      "throughput": 0.00883546,
+      "nthroughput": 0.384599,
+      "ev": 1565134
     }
   }
 }
