@@ -68,7 +68,7 @@ def _context(tmp_path: Path) -> OracleInput:
 	oracle_config = OracleConfig()
 
 	return OracleInput(
-		case_dir=tmp_path,
+		task_dir=tmp_path,
 		artifact_dir=tmp_path / "artifact",
 		workspace_dir=tmp_path / "workspace",
 		output_dir=tmp_path / "output",

@@ -1,8 +1,7 @@
-"""Runtime execution modes for oracle checks.
+"""Runtimes for oracle checks.
 
-This module defines the runtime abstraction used by oracle checks: local,
-active-session, and Docker modes. It also selects an executor from the
-configured oracle target and invocation context.
+Defines the three runtimes that oracle checks run in, local, the active session, and Docker. It also
+picks an executor from the configured oracle target and the oracle run's context.
 """
 
 from __future__ import annotations
@@ -40,7 +39,7 @@ from .process import (
 
 @dataclasses.dataclass(frozen=True, slots=True)
 class RuntimePath:
-	"""A path expressed in the selected runtime's filesystem namespace."""
+	"""A path in the selected runtime's filesystem."""
 
 	value: pathlib.PurePosixPath
 
@@ -63,14 +62,14 @@ OraclePath = HostPath | RuntimePath
 
 _PATH_MOUNT_ORDER = (
 	("workspace_dir", "/workspace"),
-	("case_dir", "/case"),
+	("task_dir", "/task"),
 	("refs_dir", "/refs"),
 	("artifact_dir", "/artifact"),
 	("output_dir", "/output"),
 )
 
-# The case's oracles and reference results; checks only read them.
-_READ_ONLY_MOUNTS = frozenset({"case_dir", "refs_dir"})
+# The task's oracles and reference results. Checks only read them.
+_READ_ONLY_MOUNTS = frozenset({"task_dir", "refs_dir"})
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -85,14 +84,13 @@ class _PathMount:
 		self,
 		path: pathlib.Path,
 	) -> pathlib.PurePosixPath | None:
-		"""Translates a host path contained by this mount.
+		"""Translates a host path inside this mount.
 
 		Args:
-			path: Resolved host path to translate.
+			path: Resolved host path.
 
 		Returns:
-			The corresponding runtime path, or None when the path is outside
-			this mount.
+			The matching runtime path, or None when the path is outside this mount.
 		"""
 		try:
 			relative = path.relative_to(self.host_root)
@@ -110,6 +108,18 @@ def _resolved_path(path: HostPath) -> pathlib.Path:
 	return pathlib.Path(path).expanduser().resolve(strict=False)
 
 
+def _resolved_parent_path(path: HostPath) -> pathlib.Path:
+	"""Returns an absolute host path with its parent resolved and its last component kept.
+
+	A symlink in the last component stays a symlink.
+	"""
+	absolute = pathlib.Path(os.path.abspath(pathlib.Path(path).expanduser()))
+	if absolute.parent == absolute:
+		return absolute
+
+	return absolute.parent.resolve(strict=False) / absolute.name
+
+
 class RuntimeCheckExecutor(abc.ABC):
 	"""Executes oracle checks in a configured runtime."""
 
@@ -125,12 +135,20 @@ class RuntimeCheckExecutor(abc.ABC):
 
 		return (self._default_cwd / candidate).resolve(strict=False)
 
+	def _absolute_host_path(self, path: HostPath) -> pathlib.Path:
+		"""Returns an absolute evaluator-host path without following symlinks."""
+		candidate = pathlib.Path(path).expanduser()
+		if not candidate.is_absolute():
+			candidate = self._default_cwd / candidate
+
+		return pathlib.Path(os.path.abspath(candidate))
+
 	@abc.abstractmethod
 	def resolve_path(
 		self,
 		path: OraclePath,
 	) -> pathlib.Path | pathlib.PurePosixPath:
-		"""Resolves a path in the executor's filesystem namespace."""
+		"""Resolves a path in the executor's filesystem."""
 
 	@property
 	@abc.abstractmethod
@@ -192,7 +210,10 @@ class RuntimeCheckExecutor(abc.ABC):
 		"""Reads a text file."""
 
 	def glob(self, path: OraclePath, pattern: str) -> list[pathlib.Path]:
-		"""For recursive globbing, the pattern should include **, e.g, glob(path, "**/*.txt")"""
+		"""Returns the paths under path that match pattern.
+
+		A recursive match needs ** in the pattern, as in glob(path, "**/*.txt").
+		"""
 		raise NotImplementedError
 
 	def close(self) -> None:
@@ -207,14 +228,14 @@ def _translate_host_path(
 	"""Translates a mounted host path into the runtime filesystem.
 
 	Args:
-		path: Host path to translate.
-		path_mounts: Candidate host-to-runtime mappings.
+		path: Host path.
+		path_mounts: Candidate mappings from host to runtime.
 
 	Returns:
-		The corresponding path in the runtime filesystem.
+		The path in the runtime filesystem.
 
 	Raises:
-		ValueError: If the host path is outside all configured mounts.
+		ValueError: If the host path is outside every configured mount.
 	"""
 	resolved = _resolved_path(path)
 
@@ -222,6 +243,16 @@ def _translate_host_path(
 		translated = mount.translate(resolved)
 		if translated is not None:
 			return translated
+
+	# A mounted symlink can point to a target that exists only in the runtime, such as a
+	# virtualenv's bin/python pointing to /usr/local/bin/python3. Translate the link itself so the
+	# runtime follows it.
+	link = _resolved_parent_path(path)
+	if link != resolved:
+		for mount in path_mounts:
+			translated = mount.translate(link)
+			if translated is not None:
+				return translated
 
 	raise ValueError(f"host path is not mounted in the oracle runtime: {resolved}")
 
@@ -231,17 +262,17 @@ def _prepare_runtime_command(
 	*,
 	use_shell: bool,
 ) -> list[str]:
-	"""Normalizes a command for execution in a POSIX runtime.
+	"""Prepares a command to run in a POSIX runtime.
 
 	Args:
-		cmd: Shell source or an argument vector.
-		use_shell: Whether to execute the command through ``sh -lc``.
+		cmd: Shell source or an argument list.
+		use_shell: Whether to run the command through sh -lc.
 
 	Returns:
-		An argument vector suitable for the runtime backend.
+		An argument list for the runtime backend.
 
 	Raises:
-		TypeError: If a string command is supplied without shell execution.
+		TypeError: If a string command is given without use_shell.
 	"""
 	if use_shell:
 		shell_cmd = cmd if isinstance(cmd, str) else " ".join(shlex.quote(part) for part in cmd)
@@ -258,14 +289,14 @@ def build_path_mounts(
 	*,
 	workspace_runtime_root: str = "/workspace",
 ) -> list[_PathMount]:
-	"""Build host-to-runtime path mappings for an oracle invocation."""
+	"""Builds the host to runtime path mappings for an oracle run."""
 
 	raw_mounts: list[tuple[pathlib.Path, pathlib.PurePosixPath, bool]] = []
-	refs_dir = context.case_dir / "refs"
+	refs_dir = context.task_dir / "refs"
 
 	values: dict[str, pathlib.Path] = {
 		"workspace_dir": context.workspace_dir,
-		"case_dir": context.case_dir,
+		"task_dir": context.task_dir,
 		"refs_dir": refs_dir,
 		"artifact_dir": context.artifact_dir,
 		"output_dir": context.output_dir,
@@ -276,7 +307,9 @@ def build_path_mounts(
 			runtime_root_str = workspace_runtime_root
 		host_root = _resolved_path(values[field_name])
 
-		if host_root.exists() or field_name in {"artifact_dir", "output_dir"}:
+		# A run's saved image holds a copy of the workspace. When the host workspace is gone, its
+		# paths still map to that copy, and the executor mounts only host directories that exist.
+		if host_root.exists() or field_name in {"workspace_dir", "artifact_dir", "output_dir"}:
 			raw_mounts.append(
 				(
 					host_root,
@@ -376,10 +409,9 @@ class LocalRuntimeCheckExecutor(RuntimeCheckExecutor):
 		encoding: str | None = None,
 		on_chunk: Callable[[str, str], None] | None = None,
 	) -> ProcResult:
-		"""Runs a process locally with environment overrides.
+		"""Runs a process locally with extra environment variables.
 
-		The supplied environment augments the current process environment
-		rather than replacing it.
+		The given variables are added to the current process environment.
 		"""
 		run_env = os.environ.copy()
 		if env is not None:
@@ -401,7 +433,7 @@ class LocalRuntimeCheckExecutor(RuntimeCheckExecutor):
 
 
 class SessionRuntimeCheckExecutor(RuntimeCheckExecutor):
-	"""Executes oracle checks through an active benchmark runtime."""
+	"""Executes oracle checks through the run's active runtime."""
 
 	def __init__(
 		self,
@@ -414,9 +446,9 @@ class SessionRuntimeCheckExecutor(RuntimeCheckExecutor):
 		"""Initializes an executor backed by an active runtime session.
 
 		Args:
-			session: Active runtime session associated with the benchmark.
-			runtime_backend: Backend used to execute runtime operations.
-			path_mounts: Host-to-runtime path mappings.
+			session: Active runtime session of the run.
+			runtime_backend: Backend that runs the runtime operations.
+			path_mounts: Host to runtime path mappings.
 			default_cwd: Default host working directory for checks.
 		"""
 		super().__init__(default_cwd=default_cwd)
@@ -440,7 +472,7 @@ class SessionRuntimeCheckExecutor(RuntimeCheckExecutor):
 			return self._runtime_cwd.joinpath(path.value)
 
 		return _translate_host_path(
-			self._resolve_host_path(path),
+			self._absolute_host_path(path),
 			path_mounts=self._path_mounts,
 		)
 
@@ -464,10 +496,10 @@ class SessionRuntimeCheckExecutor(RuntimeCheckExecutor):
 		predicate: str,
 		path: OraclePath,
 	) -> bool:
-		"""Evaluates a POSIX filesystem predicate in the active runtime.
+		"""Evaluates a POSIX filesystem test in the active runtime.
 
-		Runtime startup and communication failures are represented as a
-		non-match. Invalid or unmounted host paths remain configuration errors.
+		A runtime that fails to start or answer counts as no match. An invalid or unmounted host
+		path is still a configuration error.
 		"""
 		target = str(self.resolve_path(path))
 
@@ -532,11 +564,11 @@ class SessionRuntimeCheckExecutor(RuntimeCheckExecutor):
 	) -> str:
 		"""Reads a text file through the active runtime backend.
 
-		The backend returns decoded text, so the encoding argument is accepted
-		for interface compatibility but is not applied by this implementation.
+		The backend returns decoded text, so the encoding argument is accepted to match the
+		interface and is ignored.
 
 		Raises:
-			OSError: If the runtime command cannot read the requested file.
+			OSError: If the runtime command cannot read the file.
 		"""
 		_ = encoding
 		target = str(self.resolve_path(path))
@@ -584,9 +616,8 @@ class SessionRuntimeCheckExecutor(RuntimeCheckExecutor):
 	) -> ProcResult:
 		"""Runs a command through the active runtime.
 
-		The active backend owns process execution. This adapter normalizes
-		shell commands, resolves the working directory, and converts backend
-		results and timeouts into ``ProcResult`` instances.
+		The backend runs the process. This method prepares shell commands, resolves the working
+		directory, and turns backend results and timeouts into ProcResult objects.
 		"""
 		_ = drain_after_kill
 		_ = encoding
@@ -618,7 +649,7 @@ class SessionRuntimeCheckExecutor(RuntimeCheckExecutor):
 
 
 class DockerRuntimeCheckExecutor(RuntimeCheckExecutor):
-	"""Executes oracle checks in a lazily created Docker container."""
+	"""Executes oracle checks in a Docker container started on first use."""
 
 	path_separator = ":"
 
@@ -634,15 +665,15 @@ class DockerRuntimeCheckExecutor(RuntimeCheckExecutor):
 	) -> None:
 		"""Initializes a Docker-backed executor.
 
-		The container is not started until the first operation requires it.
+		The container starts only when the first operation needs it.
 
 		Args:
-			image: Docker image used for oracle checks.
-			path_mounts: Host directories exposed inside the container.
+			image: Docker image for oracle checks.
+			path_mounts: Host directories shown inside the container.
 			default_cwd: Default host working directory for checks.
 			runtime_cwd: Default working directory inside the container.
-			user: User for oracle commands. Uses the image default when omitted.
-			home: HOME value for oracle commands. Uses the image default when omitted.
+			user: User for oracle commands. The image default applies when omitted.
+			home: HOME for oracle commands. The image default applies when omitted.
 
 		Raises:
 			ValueError: If runtime_cwd is relative.
@@ -664,7 +695,7 @@ class DockerRuntimeCheckExecutor(RuntimeCheckExecutor):
 				path_mounts=self._path_mounts,
 			)
 		)
-		self._container_name = f"aebench-oracle-{int(time.time() * 1000)}"
+		self._container_name = f"check-{int(time.time() * 1000)}"
 		self._container_id: str | None = None
 
 	def resolve_path(
@@ -679,12 +710,12 @@ class DockerRuntimeCheckExecutor(RuntimeCheckExecutor):
 			return self._runtime_cwd.joinpath(path.value)
 
 		return _translate_host_path(
-			self._resolve_host_path(path),
+			self._absolute_host_path(path),
 			path_mounts=self._path_mounts,
 		)
 
 	def _ensure_container(self) -> str:
-		"""Starts the check container if necessary and returns its ID.
+		"""Starts the check container if needed and returns its ID.
 
 		Returns:
 			The Docker container ID.
@@ -752,17 +783,17 @@ class DockerRuntimeCheckExecutor(RuntimeCheckExecutor):
 		"""Executes a command in the check container.
 
 		Args:
-			cmd: Argument vector to execute.
-			cwd: Working directory for the command.
-			env: Environment variables supplied to ``docker exec``.
-			timeout_seconds: Maximum execution time.
+			cmd: Argument list to run.
+			cwd: Working directory of the command.
+			env: Environment variables passed to docker exec.
+			timeout_seconds: Time limit.
 
 		Returns:
-			The completed ``docker exec`` process.
+			The completed docker exec process.
 
 		Raises:
-			subprocess.TimeoutExpired: If execution exceeds the timeout.
-			RuntimeError: If the container cannot be started.
+			subprocess.TimeoutExpired: If the command runs past the timeout.
+			RuntimeError: If the container cannot start.
 			ValueError: If a host working directory is not mounted.
 		"""
 		container_id = self._ensure_container()
@@ -852,10 +883,10 @@ class DockerRuntimeCheckExecutor(RuntimeCheckExecutor):
 		predicate: str,
 		path: OraclePath,
 	) -> bool:
-		"""Evaluates a POSIX filesystem predicate in the container.
+		"""Evaluates a POSIX filesystem test in the container.
 
-		Docker startup and communication failures are represented as a
-		non-match. Invalid or unmounted host paths remain configuration errors.
+		A Docker failure to start or answer counts as no match. An invalid or unmounted host path is
+		still a configuration error.
 		"""
 		target = str(self.resolve_path(path))
 
@@ -894,12 +925,11 @@ class DockerRuntimeCheckExecutor(RuntimeCheckExecutor):
 	) -> str:
 		"""Reads a text file from the check container.
 
-		Docker returns decoded text because ``subprocess.run`` uses text mode.
-		The encoding argument is accepted for interface compatibility but is
-		not applied by this implementation.
+		Docker returns decoded text because subprocess.run runs in text mode, so the encoding
+		argument is accepted to match the interface and is ignored.
 
 		Raises:
-			OSError: If Docker cannot execute the command or read the file.
+			OSError: If Docker cannot run the command or read the file.
 			ValueError: If a host path is not mounted.
 		"""
 		_ = encoding
@@ -926,7 +956,10 @@ class DockerRuntimeCheckExecutor(RuntimeCheckExecutor):
 		return result.stdout or ""
 
 	def glob(self, path: OraclePath, pattern: str) -> list[pathlib.Path]:
-		"""For recursive globbing, the pattern should include **, e.g, glob(path, "**/*.txt")"""
+		"""Returns the paths under path that match pattern.
+
+		A recursive match needs ** in the pattern, as in glob(path, "**/*.txt").
+		"""
 		target = str(self.resolve_path(path))
 		script = 'shopt -s globstar nullglob; for f in "$1"/$2; do echo "$f"; done'
 		try:
@@ -958,8 +991,8 @@ class DockerRuntimeCheckExecutor(RuntimeCheckExecutor):
 	) -> ProcResult:
 		"""Runs a command in the check container and captures its output.
 
-		This adapter normalizes shell commands and converts Docker process
-		results and timeouts into ``ProcResult`` instances.
+		This method prepares shell commands and turns Docker process results and timeouts into
+		ProcResult objects.
 		"""
 		_ = drain_after_kill
 		_ = encoding
@@ -990,7 +1023,7 @@ class DockerRuntimeCheckExecutor(RuntimeCheckExecutor):
 		)
 
 	def close(self) -> None:
-		"""Removes the lazily created check container."""
+		"""Removes the check container, if one was started."""
 		if self._container_id is None:
 			return
 
@@ -1061,10 +1094,10 @@ class OracleRuntimeRegistry:
 	"""Builds and caches executors for named oracle targets."""
 
 	def __init__(self, *, context: OracleInput) -> None:
-		"""Initializes a registry for one oracle invocation.
+		"""Initializes a registry for one oracle run.
 
 		Args:
-			context: Oracle invocation context containing target definitions.
+			context: Context of the oracle run, which holds the target definitions.
 		"""
 		self._context = context
 		self._targets = dict(context.oracle_targets)
@@ -1081,14 +1114,14 @@ class OracleRuntimeRegistry:
 		"""Returns the cached executor for a named target.
 
 		Args:
-			target_name: Name from ``oracle.targets`` or a built-in target.
+			target_name: Name from oracle.targets or a built-in target.
 
 		Returns:
-			The executor associated with the target.
+			The executor of the target.
 
 		Raises:
 			KeyError: If the target name is not configured.
-			RuntimeError: If the target cannot be constructed.
+			RuntimeError: If the target cannot be built.
 		"""
 		executor = self._executors.get(target_name)
 		if executor is not None:
@@ -1158,7 +1191,7 @@ class OracleRuntimeRegistry:
 def build_oracle_runtime_registry(
 	context: OracleInput,
 ) -> OracleRuntimeRegistry:
-	"""Builds the runtime registry for an oracle invocation."""
+	"""Builds the runtime registry for an oracle run."""
 	return OracleRuntimeRegistry(context=context)
 
 
@@ -1204,7 +1237,7 @@ def get_check_path_separator(
 
 
 def path_from_user_input(value: HostPath) -> pathlib.Path:
-	"""Converts a user-supplied host path to ``pathlib.Path``."""
+	"""Converts a user-supplied host path to pathlib.Path."""
 	return pathlib.Path(os.fspath(value))
 
 
@@ -1235,8 +1268,8 @@ def run_check_process_capture(
 ) -> ProcResult:
 	"""Runs a check process through an executor or on the local host.
 
-	When no executor is supplied, environment overrides augment the current
-	process environment.
+	Without an executor, the given environment variables are added to the current process
+	environment.
 	"""
 	if executor is not None:
 		return executor.run_process_capture(
@@ -1332,7 +1365,10 @@ def glob(
 	*,
 	executor: RuntimeCheckExecutor | None = None,
 ) -> list[pathlib.Path]:
-	"""For recursive globbing, the pattern should include **, e.g, glob(path, "**/*.txt")"""
+	"""Returns the paths under path that match pattern.
+
+	A recursive match needs ** in the pattern, as in glob(path, "**/*.txt").
+	"""
 	if executor is not None:
 		return executor.glob(path, pattern)
 	return list(_resolve_local_check_path(path).glob(pattern))

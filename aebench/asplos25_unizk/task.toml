@@ -1,0 +1,46 @@
+id = "asplos25_unizk"
+
+[goal]
+claim = "Build UniZK's RamSim-based simulator (thirdparty/ramsim -> ramulator2), run the Plonky2 simulation workloads, and reproduce the cycle-accurate accelerator metrics."
+outputs = "The built ramulator2 binary, the staged configs, examples and scripts, and the simulation .log files from the Plonky2 test script, with the Plonky2 examples at their default sizes or at the smaller configuration in the README (factorial and fibonacci 1 << 12, mvm 64 x 64, sha256 message size 128)."
+variation = "Cycle counts are deterministic for a fixed workload size. At the default sizes the trace files can need on the order of 1 TB of disk; the smaller configuration fits on machines with less memory and disk."
+
+[paper]
+title = "UniZK: Accelerating Zero-Knowledge Proof with Unified Hardware and Flexible Kernel Mapping"
+venue = "ASPLOS 2025"
+url = "https://people.iiis.tsinghua.edu.cn/~gaomy/pubs/unizk.asplos25.pdf"
+sha256 = "ac49aef3425bbe41392053dcf7fe5e125b06301ef98bde2785adcf229ff1aaad"
+version = "ASPLOS '25 published PDF"
+
+[run]
+id = "asplos25_unizk"
+
+[run.instructions]
+path = "README.md"
+
+[run.runtime]
+mode = "docker"
+timeout_ms = 345600000
+snapshot_timeout_seconds = 600.0
+gpu = false
+interactive = false
+
+[run.prompt]
+profile = "artifact-eval-v1"
+
+[oracle]
+expected_score = 4
+phases = ["env_setup", "artifact_build", "benchmark_prep", "experiment_runs"]
+score_mode = "phase_count"
+placeholder = false
+
+[upstream]
+source_type = "git"
+url = "https://github.com/tsinghua-ideal/UniZK.git"
+ref = "9c94b5588b1ab1a5b8c58f3cc37f7117b88887f0"
+requested_ref = "main"
+resolved_at = "2026-07-26T20:00:00.000000+00:00"
+artifact_mode = "overlay"
+# artifact/README.md is the upstream README at this ref, without the Starky test step and with an
+# added Smaller configuration section.
+notes = "Prereqs: Ubuntu 22.04, rust nightly (pin nightly-2025-05-01), g++ 11.4, cmake 3.22. Build RamSim then run run_plonky2_test.sh."

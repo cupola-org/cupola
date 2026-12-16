@@ -8,7 +8,7 @@ import os
 import subprocess
 from pathlib import Path
 
-from runtime.monitoring import (
+from runtime.workspace_capture import (
 	TRACKED_FILES_BASENAME,
 	TRACKED_FILES_DIFF_BASENAME,
 	check_tracked_files,
@@ -69,7 +69,7 @@ def test_the_check_reports_modified_and_deleted_tracked_files(tmp_path: Path) ->
 	trace.mkdir()
 	write_tracked_files(repo, trace)
 
-	# Same size and restored mtime: only the hash can tell.
+	# Same size and restored mtime. Only the hash can tell.
 	script = repo / "scripts" / "aggregate.py"
 	before = script.stat()
 	script.write_text("print('no')\n", encoding="utf-8")

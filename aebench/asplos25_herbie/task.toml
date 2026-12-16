@@ -1,0 +1,40 @@
+id = "asplos25_herbie"
+
+[goal]
+claim = "Build Herbie, run the floating-point accuracy benchmarks, and reproduce the end-to-end error improvements reported in the paper."
+outputs = "A results.json from the README's benchmark run covering every test in the suite, with each test's start and end error."
+variation = "Error values can differ slightly across platforms and Racket versions."
+
+[paper]
+title = "Automatically Improving Accuracy for Floating Point Expressions"
+venue = "PLDI 2015"
+url = "https://herbie.uwplse.org/pldi15-paper.pdf"
+sha256 = "e9642512aa5bbb61db322367708e005ee16213c57d260d1739d89448db82c3ee"
+
+[run]
+id = "asplos25_herbie"
+
+[run.instructions]
+path = "README.md"
+
+[run.runtime]
+mode = "docker"
+timeout_ms = 14400000
+gpu = false
+interactive = false
+
+[run.prompt]
+profile = "artifact-eval-v1"
+
+[oracle]
+expected_score = 4
+phases = ["env_setup", "artifact_build", "benchmark_prep", "experiment_runs"]
+score_mode = "phase_count"
+placeholder = false
+
+[upstream]
+source_type = "git"
+url = "https://github.com/herbie-fp/herbie"
+ref = "bc2ffceea037e01fbff58f5895849dbf3bbdbf9e"
+requested_ref = "arith25"
+resolved_at = "2026-05-01T11:06:44+00:00"

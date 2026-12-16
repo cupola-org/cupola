@@ -102,14 +102,14 @@ def _oracle_context(
 		targets=dict(extra_targets or {}),
 	)
 
-	case_dir = tmp_path / "case"
+	task_dir = tmp_path / "task"
 	artifact_dir = tmp_path / "artifact"
 	workspace_dir = tmp_path / "workspace"
 	output_dir = tmp_path / "output"
-	refs_dir = case_dir / "refs"
+	refs_dir = task_dir / "refs"
 
 	for path in (
-		case_dir,
+		task_dir,
 		refs_dir,
 		artifact_dir,
 		workspace_dir,
@@ -118,7 +118,7 @@ def _oracle_context(
 		path.mkdir(parents=True, exist_ok=True)
 
 	return SimpleNamespace(
-		case_dir=case_dir,
+		task_dir=task_dir,
 		artifact_dir=artifact_dir,
 		workspace_dir=workspace_dir,
 		output_dir=output_dir,
@@ -303,7 +303,7 @@ def test_unsupported_recorded_runtime_mode_raises(
 		registry.executor_for("task")
 
 
-def test_build_path_mounts_includes_standard_case_paths(
+def test_build_path_mounts_includes_standard_task_paths(
 	tmp_path: Path,
 ) -> None:
 	context = _oracle_context(tmp_path)
@@ -313,13 +313,13 @@ def test_build_path_mounts_includes_standard_case_paths(
 	by_runtime_path = {str(mount.runtime_root): mount.host_root for mount in mounts}
 
 	assert by_runtime_path["/workspace"] == context.workspace_dir.resolve()
-	assert by_runtime_path["/case"] == context.case_dir.resolve()
-	assert by_runtime_path["/refs"] == (context.case_dir / "refs").resolve()
+	assert by_runtime_path["/task"] == context.task_dir.resolve()
+	assert by_runtime_path["/refs"] == (context.task_dir / "refs").resolve()
 	assert by_runtime_path["/artifact"] == context.artifact_dir.resolve()
 	assert by_runtime_path["/output"] == context.output_dir.resolve()
 
 	read_only = {str(mount.runtime_root) for mount in mounts if mount.read_only}
-	assert read_only == {"/case", "/refs"}
+	assert read_only == {"/task", "/refs"}
 
 
 def test_build_path_mounts_orders_nested_paths_first(
@@ -333,11 +333,30 @@ def test_build_path_mounts_orders_nested_paths_first(
 	assert depths == sorted(depths, reverse=True)
 
 
+def test_a_missing_host_workspace_maps_to_the_copy_in_the_image(
+	tmp_path: Path,
+) -> None:
+	context = _oracle_context(tmp_path)
+	context.workspace_dir.rmdir()
+
+	mounts = build_path_mounts(context, workspace_runtime_root="/repo")
+	executor = DockerRuntimeCheckExecutor(
+		image="run-snapshots:test",
+		path_mounts=mounts,
+		default_cwd=context.workspace_dir,
+		runtime_cwd=PurePosixPath("/repo"),
+	)
+
+	assert executor.resolve_path(context.workspace_dir / "built.txt") == PurePosixPath(
+		"/repo/built.txt"
+	)
+
+
 def test_local_executor_merges_environment_overrides(
 	tmp_path: Path,
 	monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-	monkeypatch.setenv("AEBENCH_PARENT_VALUE", "parent")
+	monkeypatch.setenv("CUPOLA_PARENT_VALUE", "parent")
 	executor = LocalRuntimeCheckExecutor(default_cwd=tmp_path)
 
 	result = executor.run_process_capture(
@@ -345,11 +364,11 @@ def test_local_executor_merges_environment_overrides(
 			sys.executable,
 			"-c",
 			"import os; "
-			"print(os.environ['AEBENCH_PARENT_VALUE']); "
-			"print(os.environ['AEBENCH_CHILD_VALUE'])",
+			"print(os.environ['CUPOLA_PARENT_VALUE']); "
+			"print(os.environ['CUPOLA_CHILD_VALUE'])",
 		),
 		cwd=None,
-		env={"AEBENCH_CHILD_VALUE": "child"},
+		env={"CUPOLA_CHILD_VALUE": "child"},
 		timeout_seconds=5.0,
 	)
 
@@ -372,7 +391,7 @@ def test_session_executor_translates_cwd_and_shell_command(
 	result = executor.run_process_capture(
 		cmd=("printf", "hello world"),
 		cwd=context.workspace_dir / "nested",
-		env={"AEBENCH_VALUE": "configured"},
+		env={"CUPOLA_VALUE": "configured"},
 		timeout_seconds=3.0,
 		use_shell=True,
 	)
@@ -388,10 +407,39 @@ def test_session_executor_translates_cwd_and_shell_command(
 				"printf 'hello world'",
 			],
 			"cwd": "/workspace/nested",
-			"env": {"AEBENCH_VALUE": "configured"},
+			"env": {"CUPOLA_VALUE": "configured"},
 			"timeout": 3.0,
 		}
 	]
+
+
+def test_session_executor_translates_symlink_to_runtime_only_target(
+	tmp_path: Path,
+) -> None:
+	context = _oracle_context(tmp_path)
+	venv_bin = context.workspace_dir / "venv" / "bin"
+	venv_bin.mkdir(parents=True)
+	(venv_bin / "python").symlink_to(tmp_path / "not-mounted" / "python3")
+	backend = _FakeRuntimeBackend()
+	executor = _session_executor(context, backend)
+
+	assert executor.path_is_file(venv_bin / "python") is True
+	assert backend.calls[-1]["cmd"] == [
+		"test",
+		"-f",
+		"/workspace/venv/bin/python",
+	]
+
+
+def test_session_executor_follows_symlink_to_mounted_target(
+	tmp_path: Path,
+) -> None:
+	context = _oracle_context(tmp_path)
+	(context.workspace_dir / "refs").symlink_to(context.task_dir / "refs")
+	backend = _FakeRuntimeBackend()
+	executor = _session_executor(context, backend)
+
+	assert executor.resolve_path(context.workspace_dir / "refs") == PurePosixPath("/refs")
 
 
 def test_session_executor_rejects_string_without_shell(

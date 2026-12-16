@@ -1,0 +1,57 @@
+id = "asplos24_crocus"
+
+[goal]
+claim = "Build the Crocus Docker image and reproduce the paper's empirical results: the Wasm 1.0 -> ARM aarch64 Table 1 verification counts, the six instruction-lowering case-study bug reproductions, and the Section 4.2 rule-coverage percentages."
+outputs = "Table 1 verification counts, the six case-study verification signatures and the Section 4.2 rule-coverage percentages from the artifact's scripts."
+variation = "Counterexample hex/bit values differ between runs, and success/timeout counts can vary with the Z3 version."
+
+[run]
+id = "asplos24_crocus"
+
+[run.instructions]
+path = "README.md"
+required_evidence = [
+"Each experiment command's output should be stored in the artifact directory under `script-results/`", 
+"`table1.txt` for stdout of scripts/wasm1.0-to-aarch64.py",
+"The generated `cdf-*.pdf` (Figure 4 output)", 
+"`cs_4_3_1.txt`, `cs_4_3_2.txt`, `cs_4_3_3.txt`, `cs_4_4_1.txt`, `cs_4_4_2.txt`, `cs_4_4_4.txt` (stdout of each case-study command)", 
+"`coverage_wasmtime.txt`, `coverage_rustc.txt` (stdout of rule-stats.py on the pre-saved CSVs)." 
+]
+
+[run.runtime]
+mode = "docker"
+image = "agent-env:latest"
+timeout_ms = 14400000
+gpu = false
+interactive = false
+
+[run.artifact_requirements]
+docker = true
+compose = false
+
+[run.prompt]
+profile = "artifact-eval-v1"
+
+[oracle]
+expected_score = 4
+placeholder = false
+
+# The image the agent built. The benchmark_prep and artifact_build checks run inside it, with
+# runtime paths resolved against the veri_engine working directory.
+[oracle.targets.crocus]
+type = "docker_image"
+image = "crocus"
+working_dir = "/root/wasmtime/cranelift/isle/veri/veri_engine"
+
+# env_setup inspects the host and the workspace, and experiment_runs reads the outputs the agent
+# saved in the workspace. Both use the built-in local target.
+[oracle.phase_targets]
+env_setup = "local"
+artifact_build = "crocus"
+benchmark_prep = "crocus"
+experiment_runs = "local"
+
+[upstream]
+source_type = "git"
+url = "https://github.com/avanhatt/asplos24-ae-crocus"
+ref = "762320d87b288ac06d67e790935f3a7d7cd7ea92"

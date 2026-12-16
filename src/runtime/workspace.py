@@ -1,27 +1,87 @@
 from __future__ import annotations
 
 import logging
+import re
+import secrets
 import shutil
-import tempfile
 from pathlib import Path
+from urllib.parse import unquote, urlparse
 
-from utils import safe_name
+from models import BenchSource, GitSource, OverlaySource, RunConfig
+
+from . import btrfs
 
 logger = logging.getLogger(__name__)
 
+# Beside the workspace subvolume. Snapshot N of a workdir-snapshot run is <tmp root>/snapshots/<N as
+# 6 digits>, a read-only btrfs snapshot.
+SNAPSHOTS_DIRNAME = "snapshots"
+# Also beside it. The harness's tool hook and settings, mounted read-only into the container.
+TOOL_HOOKS_DIRNAME = "tool-hooks"
 
-def create_workspace(task_id: str, root_parent: Path) -> Path:
+# Also beside it, created by prepare_agent_support_dir.
+_AGENT_SUPPORT_DIRNAME = "agent-support"
+
+# A task that uses Docker mounts the workspace at its host path, so the agent sees <root>/<run
+# dir>/<workspace>. The run directory is 8 random hex digits, and the workspace is named as a clone
+# of the task's upstream repository would be, so neither names the task or the benchmark.
+# cleanup_workspace removes only run directories named this way.
+DEFAULT_WORKSPACE_NAME = "artifact"
+_RUN_DIR_NAME = re.compile(r"^[0-9a-f]{8}$")
+_WORKSPACE_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]*$")
+_RUN_DIR_ENTRIES = frozenset({SNAPSHOTS_DIRNAME, TOOL_HOOKS_DIRNAME, _AGENT_SUPPORT_DIRNAME})
+_RUN_DIR_ATTEMPTS = 100
+
+
+def create_workspace(run_config: RunConfig, root_parent: Path, *, subvolume: bool = False) -> Path:
+	"""Creates <root_parent>/<random>/<workspace_name(task.source)> and returns it.
+
+	With subvolume, the workspace is a btrfs subvolume, and root_parent must be on btrfs.
+	"""
 	root_parent.mkdir(parents=True, exist_ok=True)
-	tmp_root = Path(
-		tempfile.mkdtemp(prefix=f"ae_workspace_{safe_name(task_id)}_", dir=str(root_parent))
-	)
-	workspace = tmp_root / "workspace"
-	workspace.mkdir()
+	workspace = _create_run_dir(root_parent) / workspace_name(run_config.source)
+	if subvolume:
+		btrfs.create_subvolume(workspace)
+	else:
+		workspace.mkdir()
 	return workspace
 
 
-def refs_dir_for_case_manifest(case_manifest: Path) -> Path | None:
-	refs_dir = case_manifest.resolve().parent / "refs"
+def workspace_name(source: BenchSource | None) -> str:
+	"""Names the workspace as git clone <url> would name the checkout.
+
+	https://github.com/tsinghua-ideal/UniZK.git gives UniZK. Any other source, or a URL that yields
+	no usable name, gives DEFAULT_WORKSPACE_NAME.
+	"""
+	if isinstance(source, OverlaySource):
+		source = source.base
+	if not isinstance(source, GitSource):
+		return DEFAULT_WORKSPACE_NAME
+	url = source.url.strip()
+	# A URL's path, without credentials, query or fragment. For an scp-like host:path, the path
+	# part.
+	path = urlparse(url).path if "://" in url else url.rpartition(":")[2]
+	path = unquote(path).rstrip("/").removesuffix("/.git").rstrip("/")
+	name = path.rpartition("/")[2].removesuffix(".git")
+	name = re.sub(r"[^A-Za-z0-9._-]+", "-", name).lstrip(".-")
+	if not _WORKSPACE_NAME.match(name) or name in _RUN_DIR_ENTRIES:
+		return DEFAULT_WORKSPACE_NAME
+	return name
+
+
+def _create_run_dir(root_parent: Path) -> Path:
+	for _ in range(_RUN_DIR_ATTEMPTS):
+		run_dir = root_parent / secrets.token_hex(4)
+		try:
+			run_dir.mkdir(mode=0o700)
+		except FileExistsError:
+			continue
+		return run_dir
+	raise FileExistsError(f"no unused run directory name under {root_parent}")
+
+
+def refs_dir_for_task_manifest(task_manifest: Path) -> Path | None:
+	refs_dir = task_manifest.resolve().parent / "refs"
 	return refs_dir if refs_dir.is_dir() else None
 
 
@@ -29,13 +89,15 @@ def cleanup_workspace(workspace: Path | str, *, keep: bool) -> None:
 	if keep:
 		return
 
-	workspace_path = Path(workspace).expanduser().resolve()
+	# Do not follow symlinks. The agent may have replaced its workspace with a link to another
+	# directory, and cleanup must delete only the directory made for this run.
+	workspace_path = Path(workspace).expanduser().absolute()
 	tmp_root = workspace_path.parent
 
-	if workspace_path.name != "workspace":
+	if not _WORKSPACE_NAME.match(workspace_path.name) or workspace_path.name in _RUN_DIR_ENTRIES:
 		logger.warning("refusing to clean unexpected workspace path: %s", workspace_path)
 		return
-	if not tmp_root.name.startswith("ae_workspace_"):
+	if not _RUN_DIR_NAME.match(tmp_root.name) or tmp_root.is_symlink():
 		logger.warning("refusing to clean unexpected temp root: %s", tmp_root)
 		return
 
@@ -47,7 +109,7 @@ def cleanup_workspace(workspace: Path | str, *, keep: bool) -> None:
 		logger.exception("failed to clean workspace tree under %s", tmp_root)
 
 
-# Backward-compatible aliases for old call sites during migration.
+# Old names, kept for call sites not yet migrated.
 create_workspace_root = create_workspace
-bundle_refs_path = refs_dir_for_case_manifest
+bundle_refs_path = refs_dir_for_task_manifest
 cleanup_workspace_tree = cleanup_workspace

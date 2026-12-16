@@ -1,17 +1,17 @@
 (function () {
   const DEFAULT_STATE = Object.freeze({
-    case: '',
+    task: '',
     model: '',
     agent: '',
     prompt_profile: '',
     q: '',
-    group: 'case',
+    group: 'task',
     sort: 'score-desc',
     open: '',
   });
 
-  // TODO: Define stable case and model ordering when AEBench publishes a run catalog.
-  const CASE_ORDER = [];
+  // TODO: Define stable task and model ordering when Cupola publishes a run catalog.
+  const TASK_ORDER = [];
   const MODEL_ORDER = [];
 
   function orderIndex(orderList, value) {
@@ -27,14 +27,14 @@
     const params = input instanceof URLSearchParams
       ? input
       : new URLSearchParams(typeof input === 'string' ? input : window.location.search);
-    const group = ['case-model', 'case', 'prompt-profile', 'none'].includes(params.get('group'))
+    const group = ['task-model', 'task', 'prompt-profile', 'none'].includes(params.get('group'))
       ? params.get('group')
       : DEFAULT_STATE.group;
     const sort = ['score-desc', 'score-asc', 'cost-desc', 'turns-desc', 'duration-desc'].includes(params.get('sort'))
       ? params.get('sort')
       : DEFAULT_STATE.sort;
     return {
-      case: params.get('case') || '',
+      task: params.get('task') || '',
       model: params.get('model') || '',
       agent: params.get('agent') || '',
       prompt_profile: params.get('prompt_profile') || '',
@@ -55,7 +55,7 @@
     return next;
   }
 
-  function prettyCase(value) {
+  function prettyTask(value) {
     return value ? String(value) : '';
   }
 
@@ -94,6 +94,8 @@
     const names = {
       claude_code: 'Claude Code',
       codex: 'Codex CLI',
+      dsh: 'DSH',
+      zcode: 'ZCode',
       opencode: 'OpenCode',
     };
     return value ? names[String(value).toLowerCase()] || String(value) : '';
@@ -116,7 +118,7 @@
     const query = String(state.q || '').trim().toLowerCase();
     return runs.filter(run => {
       if (state.prompt_profile && run.prompt_profile !== state.prompt_profile) return false;
-      if (state.case && run.case_id !== state.case) return false;
+      if (state.task && run.case_id !== state.task) return false;
       if (state.model && run.model !== state.model) return false;
       if (state.agent && run.agent_kind !== state.agent) return false;
       if (!query) return true;
@@ -124,7 +126,7 @@
         run.run_id, run.prompt_profile, run.case_id, run.model,
         run.agent_kind, prettyAgent(run.agent_kind),
         prettyAgentForRun(run), prettyModel(run.model),
-        prettyCase(run.case_id),
+        prettyTask(run.case_id),
         run.reasoning_effort, prettyReasoningEffort(run.reasoning_effort),
       ].filter(Boolean).join(' ').toLowerCase();
       return haystack.includes(query);
@@ -144,21 +146,21 @@
 
   function groupKey(run, mode) {
     switch (mode) {
-      case 'case-model': return `${run.case_id || '?'}|${run.model || '?'}`;
-      case 'case': return run.case_id || '?';
+      case 'task-model': return `${run.case_id || '?'}|${run.model || '?'}`;
+      case 'task': return run.case_id || '?';
       case 'prompt-profile': return run.prompt_profile || '?';
       default: return '';
     }
   }
 
   function groupSorter(mode, a, b) {
-    if (mode === 'case' || mode === 'case-model') {
-      const [aCase, aModel] = a.key.split('|');
-      const [bCase, bModel] = b.key.split('|');
-      const aCaseIndex = orderIndex(CASE_ORDER, aCase);
-      const bCaseIndex = orderIndex(CASE_ORDER, bCase);
-      if (aCaseIndex !== bCaseIndex) return aCaseIndex - bCaseIndex;
-      if (mode === 'case-model') {
+    if (mode === 'task' || mode === 'task-model') {
+      const [aTask, aModel] = a.key.split('|');
+      const [bTask, bModel] = b.key.split('|');
+      const aTaskIndex = orderIndex(TASK_ORDER, aTask);
+      const bTaskIndex = orderIndex(TASK_ORDER, bTask);
+      if (aTaskIndex !== bTaskIndex) return aTaskIndex - bTaskIndex;
+      if (mode === 'task-model') {
         const aModelIndex = orderIndex(MODEL_ORDER, aModel);
         const bModelIndex = orderIndex(MODEL_ORDER, bModel);
         if (aModelIndex !== bModelIndex) return aModelIndex - bModelIndex;
@@ -194,14 +196,14 @@
     return buildGroups(rows, state.group).flatMap(group => group.rows);
   }
 
-  window.AEBENCH_TraceCatalog = {
+  window.CUPOLA_TraceCatalog = {
     DEFAULT_STATE,
-    CASE_ORDER,
+    TASK_ORDER,
     MODEL_ORDER,
     orderIndex,
     readState,
     writeState,
-    prettyCase,
+    prettyTask,
     prettyModel,
     prettyAgent,
     prettyAgentForRun,

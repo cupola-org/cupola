@@ -63,9 +63,7 @@ def redact_directory(source: Path, destination: Path, *, secret_file: Path | Non
 		secrets.update(secret_file.expanduser().read_text(encoding="utf-8").splitlines())
 	secrets.discard("")
 	destination.parent.mkdir(parents=True, exist_ok=True)
-	with tempfile.TemporaryDirectory(
-		prefix=".aebench-redact-", dir=destination.parent
-	) as temporary:
+	with tempfile.TemporaryDirectory(prefix=".cupola-redact-", dir=destination.parent) as temporary:
 		staging = Path(temporary) / "copy"
 		staging.mkdir()
 		for root, directories, filenames in os.walk(

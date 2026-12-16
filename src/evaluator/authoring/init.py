@@ -1,4 +1,4 @@
-"""Create the minimal files for a new AEBench case."""
+"""Creates the minimal files for a new Cupola task."""
 
 from __future__ import annotations
 
@@ -8,15 +8,15 @@ from urllib.parse import urlparse
 
 from constants import ARTIFACT_DIRNAME, DEFAULT_DOCKER_IMAGE, REFS_DIRNAME
 from models import (
-	CaseConfig,
-	CasePlan,
+	Goal,
 	OracleConfig,
 	PaperConfig,
 	RuntimeMode,
+	TaskManifest,
 )
 from utils import safe_name
 
-from .case_spec import write_case_spec
+from .task_spec import write_task_spec
 from .template import write_oracle_templates
 
 _ARCHIVE_SUFFIXES = (".tar.gz", ".tar.bz2", ".tar.xz", ".tar", ".tgz", ".zip")
@@ -25,8 +25,8 @@ _DEFAULT_OUTPUT = "demo-output/result.txt"
 
 
 @dataclass(frozen=True, slots=True)
-class CaseInitOptions:
-	case_id: str
+class TaskInitOptions:
+	task_id: str
 	runtime_mode: RuntimeMode = RuntimeMode.DOCKER
 	instruction_path: str = "README.md"
 	runtime_image: str | None = DEFAULT_DOCKER_IMAGE
@@ -39,11 +39,11 @@ class CaseInitOptions:
 	expected_output_text: str | None = None
 
 
-def infer_case_id(source: str | None, *, explicit_id: str | None = None) -> str:
+def infer_task_id(source: str | None, *, explicit_id: str | None = None) -> str:
 	if explicit_id and explicit_id.strip():
 		return safe_name(explicit_id.strip()) or explicit_id.strip()
 	if not source:
-		return "new-case"
+		return "new-task"
 
 	name = Path(source).expanduser().name or Path(urlparse(source).path).name
 	if name.endswith(".git"):
@@ -52,41 +52,50 @@ def infer_case_id(source: str | None, *, explicit_id: str | None = None) -> str:
 		if name.endswith(suffix):
 			name = name[: -len(suffix)]
 			break
-	return safe_name(name or "new-case") or "new-case"
+	return safe_name(name or "new-task") or "new-task"
 
 
-def create_case_bundle(
-	case_dir: Path, options: CaseInitOptions, *, overwrite: bool = False
-) -> CaseConfig:
-	if case_dir.exists() and any(case_dir.iterdir()) and not overwrite:
-		raise FileExistsError(f"case directory is not empty: {case_dir}")
+def create_task_bundle(
+	task_dir: Path, options: TaskInitOptions, *, overwrite: bool = False
+) -> TaskManifest:
+	"""Creates a task directory with its task.toml and returns the manifest it wrote.
 
-	case_dir.mkdir(parents=True, exist_ok=True)
-	(case_dir / ARTIFACT_DIRNAME).mkdir(exist_ok=True)
-	(case_dir / REFS_DIRNAME).mkdir(exist_ok=True)
+	It makes the artifact and refs directories. With options.template, it writes the starter
+	oracles. With options.quick_check, it also writes an expected result in refs and starter
+	instructions in artifact, and the oracle config is not marked as a placeholder.
+
+	Raises:
+		FileExistsError: task_dir has files and overwrite is False.
+	"""
+	if task_dir.exists() and any(task_dir.iterdir()) and not overwrite:
+		raise FileExistsError(f"task directory is not empty: {task_dir}")
+
+	task_dir.mkdir(parents=True, exist_ok=True)
+	(task_dir / ARTIFACT_DIRNAME).mkdir(exist_ok=True)
+	(task_dir / REFS_DIRNAME).mkdir(exist_ok=True)
 
 	if options.quick_check:
-		_write_quick_check_files(case_dir, options)
+		_write_quick_check_files(task_dir, options)
 
 	if options.template:
 		write_oracle_templates(
-			case_dir,
+			task_dir,
 			instruction_path=options.instruction_path,
 			expected_output_path=options.expected_output_path,
 			overwrite=overwrite,
 		)
 
 	runtime_image = options.runtime_image if options.runtime_mode == RuntimeMode.DOCKER else None
-	base_case = CaseConfig.model_validate(
+	base_task = TaskManifest.model_validate(
 		{
-			"id": options.case_id,
-			"case_brief": {
-				"core_claim": f"Validate the artifact evaluation contract for {options.case_id}.",
-				"acceptable_evidence": "placeholder",
-				"allowed_tolerance": "n/a",
+			"id": options.task_id,
+			"goal": {
+				"claim": f"Validate the artifact evaluation contract for {options.task_id}.",
+				"outputs": "placeholder",
+				"variation": "n/a",
 			},
 			"run": {
-				"id": options.case_id,
+				"id": options.task_id,
 				"runtime": {"mode": options.runtime_mode, "image": runtime_image},
 			},
 			"paper": {
@@ -96,24 +105,23 @@ def create_case_bundle(
 			},
 		}
 	)
-	case = base_case.model_copy(
+	task = base_task.model_copy(
 		update={
-			"case_brief": CasePlan(
-				core_claim=f"Validate the artifact evaluation contract for {options.case_id}.",
-				acceptable_evidence=(
-					f"The case passes when {options.expected_output_path} matches "
-					f"refs/{_EXPECTED_RESULT}."
+			"goal": Goal(
+				claim=f"Validate the artifact evaluation contract for {options.task_id}.",
+				outputs=(
+					f"{options.expected_output_path} from the steps in the instructions."
 					if options.quick_check
-					else "The case passes when the four oracle phases succeed."
+					else "The outputs of the steps in the instructions."
 				),
-				allowed_tolerance="n/a",
+				variation="n/a",
 			),
-			"run": base_case.run.model_copy(
+			"run": base_task.run.model_copy(
 				update={
-					"instructions": base_case.run.instructions.model_copy(
+					"instructions": base_task.run.instructions.model_copy(
 						update={"path": options.instruction_path}
 					),
-					"runtime": base_case.run.runtime.model_copy(
+					"runtime": base_task.run.runtime.model_copy(
 						update={"mode": options.runtime_mode, "image": runtime_image}
 					),
 				}
@@ -121,7 +129,7 @@ def create_case_bundle(
 			"oracle": OracleConfig(
 				expected_score=4,
 				placeholder=not options.quick_check,
-				notes="Generated by `aebench case init`. Replace templates with real checks.",
+				notes="Generated by `cupola task init`. Replace templates with real checks.",
 			),
 			"paper": PaperConfig(
 				url=options.paper_url,
@@ -130,16 +138,16 @@ def create_case_bundle(
 			),
 		}
 	)
-	write_case_spec(case, case_dir)
-	return case
+	write_task_spec(task, task_dir)
+	return task
 
 
-def _write_quick_check_files(case_dir: Path, options: CaseInitOptions) -> None:
-	text = options.expected_output_text or f"{options.case_id} minimal case ready"
-	ref_path = case_dir / REFS_DIRNAME / _EXPECTED_RESULT
+def _write_quick_check_files(task_dir: Path, options: TaskInitOptions) -> None:
+	text = options.expected_output_text or f"{options.task_id} minimal task ready"
+	ref_path = task_dir / REFS_DIRNAME / _EXPECTED_RESULT
 	ref_path.write_text(text.rstrip("\n") + "\n", encoding="utf-8")
 
-	instructions = case_dir / ARTIFACT_DIRNAME / options.instruction_path
+	instructions = task_dir / ARTIFACT_DIRNAME / options.instruction_path
 	instructions.parent.mkdir(parents=True, exist_ok=True)
 	output_parent = Path(options.expected_output_path).parent
 	steps = ["# Starter Artifact Instructions", "", "Follow these steps exactly:", ""]

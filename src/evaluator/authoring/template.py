@@ -10,7 +10,7 @@ _EXPECTED_RESULT = "expected_result.txt"
 _DEFAULT_OUTPUT = "demo-output/result.txt"
 _TEMPLATE_FILENAMES = (
 	"__init__.py",
-	"case_constants.py",
+	"task_constants.py",
 	"env_setup.py",
 	"artifact_build.py",
 	"benchmark_prep.py",
@@ -19,13 +19,13 @@ _TEMPLATE_FILENAMES = (
 
 
 def write_oracle_templates(
-	case_dir: Path,
+	task_dir: Path,
 	*,
 	instruction_path: str = "README.md",
 	expected_output_path: str = _DEFAULT_OUTPUT,
 	overwrite: bool = False,
 ) -> list[Path]:
-	oracle_dir = case_dir / ORACLE_DIRNAME
+	oracle_dir = task_dir / ORACLE_DIRNAME
 	oracle_dir.mkdir(parents=True, exist_ok=True)
 
 	written: list[Path] = []
@@ -43,6 +43,13 @@ def write_oracle_templates(
 
 
 def render_oracle_templates(*, instruction_path: str, expected_output_path: str) -> dict[str, str]:
+	"""Returns the text of each starter oracle file, keyed by its file name.
+
+	task_constants.py holds instruction_path and expected_output_path. Each phase file has one
+	check. env_setup.py checks that the instructions exist, artifact_build.py checks that the
+	directory of the output exists, benchmark_prep.py checks that refs/expected_result.txt exists,
+	and experiment_runs.py checks that the output equals that reference.
+	"""
 	constants_py = f"""\
 from __future__ import annotations
 
@@ -56,13 +63,13 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from evaluator.oracles import CaseOracleEnvSetupBase
+from evaluator.oracles import TaskOracleEnvSetupBase
 from evaluator.oracles.checks import PathKind
 
-from .case_constants import INSTRUCTION_PATH
+from .task_constants import INSTRUCTION_PATH
 
 
-class OracleEnvSetup(CaseOracleEnvSetupBase):
+class OracleEnvSetup(TaskOracleEnvSetupBase):
     def requirements(self) -> Sequence:
         return (
             self.path_check(
@@ -78,13 +85,13 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from evaluator.oracles import CaseOracleArtifactBuildBase
+from evaluator.oracles import TaskOracleArtifactBuildBase
 from evaluator.oracles.checks import PathKind
 
-from .case_constants import EXPECTED_OUTPUT_PATH
+from .task_constants import EXPECTED_OUTPUT_PATH
 
 
-class OracleArtifactBuild(CaseOracleArtifactBuildBase):
+class OracleArtifactBuild(TaskOracleArtifactBuildBase):
     def requirements(self) -> Sequence:
         return (
             self.path_check(
@@ -100,13 +107,13 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from evaluator.oracles import CaseOracleBenchmarkPrepBase
+from evaluator.oracles import TaskOracleBenchmarkPrepBase
 from evaluator.oracles.checks import PathKind
 
-from .case_constants import EXPECTED_RESULT_REF
+from .task_constants import EXPECTED_RESULT_REF
 
 
-class OracleBenchmarkPrep(CaseOracleBenchmarkPrepBase):
+class OracleBenchmarkPrep(TaskOracleBenchmarkPrepBase):
     def requirements(self) -> Sequence:
         return (
             self.path_check(
@@ -122,12 +129,12 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from evaluator.oracles import CaseOracleExperimentRunsBase
+from evaluator.oracles import TaskOracleExperimentRunsBase
 
-from .case_constants import EXPECTED_OUTPUT_PATH, EXPECTED_RESULT_REF
+from .task_constants import EXPECTED_OUTPUT_PATH, EXPECTED_RESULT_REF
 
 
-class OracleExperimentRuns(CaseOracleExperimentRunsBase):
+class OracleExperimentRuns(TaskOracleExperimentRunsBase):
     def requirements(self) -> Sequence:
         return (
             self.text_file_equal(
@@ -139,8 +146,8 @@ class OracleExperimentRuns(CaseOracleExperimentRunsBase):
 """
 
 	rendered = {
-		"__init__.py": '"""Case-local oracle package."""\n',
-		"case_constants.py": constants_py,
+		"__init__.py": '"""Task-local oracle package."""\n',
+		"task_constants.py": constants_py,
 		"env_setup.py": env_setup_py,
 		"artifact_build.py": artifact_build_py,
 		"benchmark_prep.py": benchmark_prep_py,

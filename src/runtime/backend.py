@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -11,12 +12,11 @@ import subprocess
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Protocol
 
 from constants import DEFAULT_ORACLE_CHECK_TIMEOUT
 from models import RuntimeInfo, RuntimeMode
-from utils import safe_name
 
 if TYPE_CHECKING:
 	from .session import RunSession
@@ -24,6 +24,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _ENV_VAR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+# How long an interrupted agent process has to exit after SIGTERM, before it is killed.
+_TERMINATE_SECONDS = 10
 
 
 def validate_env_var_name(name: str) -> str:
@@ -116,9 +118,19 @@ class DockerRuntime:
 	container_removed: bool = False
 	container_stopped: bool = False
 	saved_image: str | None = None
+	snapshot_failed: bool = False
+	workspace_in_snapshot: bool = False
 	path_separator: str = ":"
 
 	def _docker_run_command(self, session: RunSession) -> list[str]:
+		"""Returns the docker run command that starts the task container.
+
+		The container runs sleep infinity, and each later command runs in it through docker exec.
+		The workspace and the agent support directory are always mounted. The refs, the command
+		socket directory and the tool hooks directory are mounted read-only when the session has
+		them. The host Docker socket is mounted when the artifact needs Docker, and all GPUs are
+		passed when gpu is set on the runtime or in the run spec.
+		"""
 		assert self.container_name is not None
 		assert self.resolved_image is not None
 		cmd = [
@@ -141,14 +153,18 @@ class DockerRuntime:
 			session.host_command_socket_dir is not None
 			and session.runtime_command_socket_dir is not None
 		):
-			# Read-only: connect(2) is unaffected by a read-only bind, but unlinking
-			# the socket is, and the agent runs with sudo.
+			# Mounted read-only because the agent runs with sudo. A read-only bind still lets it
+			# connect to the socket but not unlink it.
 			cmd.extend(
 				[
 					"-v",
 					f"{session.host_command_socket_dir}:{session.runtime_command_socket_dir}:ro",
 				]
 			)
+		if session.host_tool_hooks_dir is not None and session.runtime_tool_hooks_dir is not None:
+			# Read-only, so the agent cannot edit or remove its own tool hook, even with sudo. The
+			# container lacks CAP_SYS_ADMIN, so it cannot remount it.
+			cmd.extend(["-v", f"{session.host_tool_hooks_dir}:{session.runtime_tool_hooks_dir}:ro"])
 		if session.run_spec.artifact_requirements.docker:
 			cmd.extend(["-v", "/var/run/docker.sock:/var/run/docker.sock"])
 		if self.gpu or bool(getattr(session.run_spec.runtime, "gpu", False)):
@@ -170,7 +186,9 @@ class DockerRuntime:
 		self.container_removed = False
 		self.container_stopped = False
 		self.saved_image = None
-		self.container_name = f"aebench-{safe_name(session.task_id)}-{uuid.uuid4().hex[:8]}"
+		# An agent with the host Docker socket sees this name, so it names neither the benchmark nor
+		# the task.
+		self.container_name = f"run-{uuid.uuid4().hex[:12]}"
 
 		cmd = self._docker_run_command(session)
 
@@ -290,7 +308,10 @@ class DockerRuntime:
 		if self.container_id is None:
 			return self.saved_image
 
-		tag = f"aebench-oracle-snapshots:{safe_name(session.task_id)}-{uuid.uuid4().hex[:8]}"
+		# Visible to agents with the host Docker socket, like the container name.
+		tag = f"run-snapshots:{uuid.uuid4().hex[:12]}"
+		# Cleared only on success, since a timeout raises out of subprocess.run below.
+		self.snapshot_failed = True
 		result = subprocess.run(
 			["docker", "commit", self.container_id, tag],
 			capture_output=True,
@@ -304,8 +325,62 @@ class DockerRuntime:
 			)
 
 		self.saved_image = tag
+		self.snapshot_failed = False
 		logger.info("committed docker container %s to %s", self.container_id, tag)
+		if session.run_spec.runtime.include_workspace_in_snapshot:
+			try:
+				self._copy_workspace_into(tag, session)
+			except (RuntimeError, subprocess.TimeoutExpired) as exc:
+				# The snapshot without the workspace is still valid for the oracle.
+				logger.warning("could not add the workspace to %s: %s", tag, exc)
 		return tag
+
+	def _copy_workspace_into(self, tag: str, session: RunSession) -> None:
+		"""Adds the host workspace to the committed image tag, at session.runtime_workspace.
+
+		Raises:
+			RuntimeError: A docker command fails, or the image declares a volume at, above or under
+				the workspace path.
+			subprocess.TimeoutExpired: A docker command runs longer than snapshot_timeout_seconds.
+		"""
+		# docker commit leaves out bind mounts, so copy the workspace into a container created
+		# without one and commit it over the same tag. The oracle mounts the host workspace over
+		# this copy, so what it sees is unchanged.
+		timeout = session.run_spec.runtime.snapshot_timeout_seconds
+
+		def docker(*args: str) -> str:
+			result = subprocess.run(
+				["docker", *args], capture_output=True, text=True, timeout=timeout, check=False
+			)
+			if result.returncode != 0:
+				raise RuntimeError(
+					f"docker {args[0]} failed: {(result.stderr or result.stdout).strip()}"
+				)
+			return result.stdout.strip()
+
+		# Files copied into a declared volume, or under one, would not be committed.
+		volumes = docker("image", "inspect", "--format", "{{json .Config.Volumes}}", tag)
+		workspace = PurePosixPath(session.runtime_workspace)
+		for volume in json.loads(volumes) or {}:
+			path = PurePosixPath(volume)
+			if path == workspace or path in workspace.parents or workspace in path.parents:
+				raise RuntimeError(
+					f"the image declares {volume} as a volume, which overlaps {workspace}"
+				)
+
+		container = docker("create", tag)
+		try:
+			docker(
+				"cp",
+				"-a",
+				f"{session.host_workspace}/.",
+				f"{container}:{session.runtime_workspace}",
+			)
+			docker("commit", container, tag)
+		finally:
+			subprocess.run(["docker", "rm", "-f", container], capture_output=True, check=False)
+		self.workspace_in_snapshot = True
+		logger.info("added workspace %s to %s", session.host_workspace, tag)
 
 	def stop(self, session: RunSession) -> None:
 		_ = session
@@ -327,7 +402,11 @@ class DockerRuntime:
 
 	def cleanup(self, session: RunSession) -> None:
 		target = self.container_id or self.container_name
-		if target:
+		if self.snapshot_failed and self.container_id is not None:
+			# Nothing else holds the environment the agent built, so keep the container for the
+			# commit to be retried.
+			logger.warning("keeping container %s after the failed snapshot", self.container_id)
+		elif target:
 			if self.container_id is not None:
 				self.last_container_id = self.container_id
 			result = subprocess.run(
@@ -367,6 +446,9 @@ class DockerRuntime:
 			container_id=self.container_id or self.last_container_id,
 			saved_image=self.saved_image,
 			container_stopped=self.container_stopped or self.container_removed,
+			container_removed=self.container_removed,
+			snapshot_failed=self.snapshot_failed,
+			workspace_in_snapshot=self.workspace_in_snapshot,
 		)
 
 
@@ -486,15 +568,31 @@ def _run_to_file(
 	timeout: float | None = None,
 ) -> subprocess.CompletedProcess[str]:
 	output_path.parent.mkdir(parents=True, exist_ok=True)
-	with output_path.open("w", encoding="utf-8") as output:
-		return subprocess.run(
+	with (
+		output_path.open("w", encoding="utf-8") as output,
+		subprocess.Popen(
 			cmd,
-			input=stdin_text,
+			stdin=None if stdin_text is None else subprocess.PIPE,
 			stdout=output,
 			stderr=subprocess.STDOUT,
 			text=True,
 			cwd=cwd,
 			env=env,
-			timeout=timeout,
-			check=False,
-		)
+		) as process,
+	):
+		try:
+			process.communicate(stdin_text, timeout=timeout)
+		except subprocess.TimeoutExpired:
+			process.kill()
+			process.wait()
+			raise
+		except BaseException:
+			# GNU timeout runs the agent in a process group of its own, which an interrupt of this
+			# process does not reach. On SIGTERM, timeout passes the signal on to that group.
+			process.terminate()
+			try:
+				process.wait(timeout=_TERMINATE_SECONDS)
+			except subprocess.TimeoutExpired:
+				process.kill()
+			raise
+		return subprocess.CompletedProcess(cmd, process.wait())

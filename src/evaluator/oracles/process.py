@@ -1,4 +1,4 @@
-"""Subprocess execution and output capture for oracle checks."""
+"""Runs subprocesses and captures their output for oracle checks."""
 
 from __future__ import annotations
 
@@ -23,10 +23,10 @@ class ProcResult:
 	"""Captured result of an oracle subprocess.
 
 	Attributes:
-		returncode: Process exit code, or None if the process timed out.
+		returncode: Exit code, or None if the process timed out.
 		stdout: Captured standard output.
 		stderr: Captured standard error.
-		timed_out: Whether the process exceeded its timeout.
+		timed_out: Whether the process ran past its timeout.
 	"""
 
 	returncode: int | None
@@ -38,7 +38,7 @@ class ProcResult:
 def decode_text(value: bytes | str | None) -> str:
 	"""Converts optional subprocess output to text.
 
-	Invalid UTF-8 bytes are replaced so diagnostic output remains available.
+	Invalid UTF-8 bytes are replaced so the output stays readable.
 	"""
 	if value is None:
 		return ""
@@ -75,15 +75,15 @@ def proc_result_from_completed_process(
 	capture_limit_chars: int,
 	on_chunk: Callable[[str, str], None] | None,
 ) -> ProcResult:
-	"""Converts a completed subprocess result to the oracle result format.
+	"""Converts a finished subprocess result to the oracle result format.
 
 	Args:
-		result: Completed subprocess result.
-		capture_limit_chars: Maximum characters retained per output stream.
-		on_chunk: Optional callback that receives untruncated output.
+		result: Finished subprocess result.
+		capture_limit_chars: Most characters kept per output stream.
+		on_chunk: Optional callback that gets the full output.
 
 	Returns:
-		A normalized process result.
+		The converted process result.
 	"""
 	stdout = result.stdout or ""
 	stderr = result.stderr or ""
@@ -111,12 +111,12 @@ def proc_result_from_timeout(
 	"""Converts a subprocess timeout to the oracle result format.
 
 	Args:
-		exc: Timeout exception containing any output captured before timeout.
-		capture_limit_chars: Maximum characters retained per output stream.
-		on_chunk: Optional callback that receives untruncated output.
+		exc: Timeout exception, holding any output captured before the timeout.
+		capture_limit_chars: Most characters kept per output stream.
+		on_chunk: Optional callback that gets the full output.
 
 	Returns:
-		A normalized timed-out process result.
+		The result of a timed-out process.
 	"""
 	stdout = decode_text(exc.stdout)
 	stderr = decode_text(exc.stderr)
@@ -144,19 +144,17 @@ def stream_subprocess(
 ) -> tuple[int | None, bool]:
 	"""Streams stdout and stderr until the process exits or times out.
 
-	Both streams are read through a selector so neither pipe can block the
-	other. On timeout, the process is killed and may be drained briefly to
-	preserve output emitted immediately before termination.
+	A selector reads both streams, so neither pipe can block the other. On timeout the process is
+	killed, and its remaining output may be read for a short time.
 
 	Args:
-		proc: Process configured with binary stdout and stderr pipes.
-		timeout_seconds: Maximum process execution time.
-		on_chunk: Callback receiving a stream name and raw output bytes.
-		drain_after_kill: Whether to read remaining output after termination.
+		proc: Process with binary stdout and stderr pipes.
+		timeout_seconds: Time limit.
+		on_chunk: Callback that gets a stream name and the raw output bytes.
+		drain_after_kill: Whether to read the remaining output after the kill.
 
 	Returns:
-		A pair containing the return code and timeout status. The return code
-		is None when the process times out.
+		The exit code and whether the process timed out. The exit code is None on timeout.
 	"""
 	stdout = proc.stdout
 	stderr = proc.stderr
@@ -171,7 +169,7 @@ def stream_subprocess(
 		timed_out = False
 
 		def close_stream(stream: IO[bytes]) -> None:
-			"""Unregisters and closes a stream using best-effort cleanup."""
+			"""Unregisters and closes a stream, ignoring errors."""
 			try:
 				selector.unregister(stream)
 			except Exception:
@@ -187,7 +185,7 @@ def stream_subprocess(
 				timed_out = True
 				break
 
-			# Use short polling intervals so the timeout remains responsive
+			# Poll in short intervals so the timeout is noticed quickly.
 			for key, _mask in selector.select(timeout=min(0.25, remaining)):
 				stream = cast(IO[bytes], key.fileobj)
 				chunk = stream.read(8192)
@@ -202,7 +200,7 @@ def stream_subprocess(
 			except Exception:
 				pass
 
-			# Some processes flush useful diagnostics while being terminated
+			# Some processes print useful output while they are being killed.
 			if drain_after_kill:
 				drain_deadline = time.monotonic() + 1.0
 				while selector.get_map() and time.monotonic() < drain_deadline:
@@ -214,8 +212,8 @@ def stream_subprocess(
 							continue
 						on_chunk(cast(str, key.data), chunk)
 
-			# Collect the terminated child process exit; but preserve
-			# output/reporting even if the process does not terminate promptly
+			# Collect the killed process's exit status. Keep the output even if it does not exit in
+			# time.
 			try:
 				proc.wait(timeout=SUBPROCESS_WAIT_TIMEOUT)
 			except Exception:
@@ -225,8 +223,7 @@ def stream_subprocess(
 		try:
 			return proc.wait(timeout=SUBPROCESS_WAIT_TIMEOUT), False
 		except Exception:
-			# The terminated process exist status may have already
-			# been collected thru platform-specific behavior
+			# On some platforms the exit status may already have been collected.
 			return proc.returncode, False
 	finally:
 		selector.close()
@@ -244,30 +241,29 @@ def run_subprocess_capture(
 	encoding: str | None = None,
 	on_chunk: Callable[[str, str], None] | None = None,
 ) -> ProcResult:
-	"""Runs a subprocess while streaming and retaining bounded output.
+	"""Runs a subprocess, streaming its output and keeping a limited copy.
 
-	Output is decoded incrementally so multibyte characters that split across read
-	boundaries are reconstructed correctly. Callbacks receive all decoded
-	output, while the returned result retains at most <capture_limit_chars>
-	characters from each stream to control output size.
+	Output is decoded as it arrives, so a multibyte character split across two reads comes out
+	whole. Callbacks get all decoded output. The returned result keeps at most capture_limit_chars
+	characters of each stream.
 
 	Args:
-		cmd: Shell command or argument vector to execute.
-		cwd: Process working directory.
-		env: Complete environment passed to the process.
-		timeout_seconds: Maximum process execution time.
-		use_shell: Whether to execute the command through the system shell.
-		capture_limit_chars: Maximum retained characters per output stream.
-		drain_after_kill: Whether to read remaining output after a timeout.
-		encoding: Output encoding, or the preferred system encoding by default.
-		on_chunk: Optional callback receiving decoded output as it arrives.
+		cmd: Shell command or argument list.
+		cwd: Working directory.
+		env: Full environment of the process.
+		timeout_seconds: Time limit.
+		use_shell: Whether to run the command through the system shell.
+		capture_limit_chars: Most characters kept per stream.
+		drain_after_kill: Whether to read the remaining output after a timeout.
+		encoding: Output encoding, by default the system's preferred one.
+		on_chunk: Optional callback that gets decoded output as it arrives.
 
 	Returns:
 		The captured process result.
 
 	Raises:
-		ValueError: If <capture_limit_chars> is not positive.
-		OSError: If the process cannot be started.
+		ValueError: If capture_limit_chars is not positive.
+		OSError: If the process cannot start.
 	"""
 	if capture_limit_chars <= 0:
 		raise ValueError("capture_limit_chars must be > 0")
@@ -283,7 +279,7 @@ def run_subprocess_capture(
 		text=False,
 	)
 
-	# Separate incremental decoders preserve state for each output stream
+	# Each stream has its own decoder, which holds its partial characters.
 	codec_name = encoding or locale.getpreferredencoding(False) or "utf-8"
 	stdout_decoder = codecs.getincrementaldecoder(codec_name)(errors="replace")
 	stderr_decoder = codecs.getincrementaldecoder(codec_name)(errors="replace")
@@ -313,7 +309,7 @@ def run_subprocess_capture(
 		return capture_limit_chars, True
 
 	def handle_text(stream_name: str, text: str) -> None:
-		"""Forwards decoded output and retains a bounded copy."""
+		"""Forwards decoded output and keeps a limited copy."""
 		nonlocal stdout_len, stderr_len
 		nonlocal stdout_overflow, stderr_overflow
 
@@ -350,7 +346,7 @@ def run_subprocess_capture(
 		drain_after_kill=drain_after_kill,
 	)
 
-	# Flush any incomplete decoder state after both streams close
+	# Flush any partial characters left in the decoders after both streams close.
 	handle_text("stdout", stdout_decoder.decode(b"", final=True))
 	handle_text("stderr", stderr_decoder.decode(b"", final=True))
 

@@ -1,0 +1,47 @@
+id = "eurosys24_decarbonization_potential"
+
+[goal]
+claim = "Install the Python dependencies and run the self-contained trace-analysis and spatial experiments (paper Figs 3, 5, 6) of the carbon-savings upper-bound study. Each experiment's calculate_*.py writes its CSVs to data_output/. The paper's spatial findings: unlimited migration saves at least as much carbon as a single migration per region, and more idle capacity yields non-increasing emissions."
+outputs = "For all six scoped experiments (trace_analysis mean_and_cv + change_over_time; spatial geo_grouping_capacity, global_idle_capacity, capacity_latency, one_and_inf), the data_output/*.csv files written by running its calculate_*.py."
+variation = "The analysis is deterministic on the pinned dependencies. Scope: the self-contained tier that reads only the committed carbon/latency inputs; periodicity (Fig 4) and the sim_temporal / sim_what_ifs sweeps are outside it. Plots are not part of this task."
+
+[run]
+id = "eurosys24_decarbonization_potential"
+
+[run.instructions]
+path = "readme.md"
+required_evidence = [
+"Keep each experiment's data_output/*.csv in place.",
+]
+
+[run.runtime]
+mode = "docker"
+image = "agent-env:latest"
+timeout_ms = 3600000
+gpu = false
+interactive = false
+
+[run.artifact_requirements]
+docker = true
+compose = false
+
+[run.prompt]
+profile = "artifact-eval-v1"
+
+[oracle]
+expected_score = 4
+placeholder = false
+
+# The task is pure Python, with no compiled artifact and no custom image. Every phase runs in the
+# default task target, the committed agent container, which holds the installed dependencies and the
+# produced data_output/.
+[oracle.phase_targets]
+env_setup = "task"
+artifact_build = "task"
+benchmark_prep = "task"
+experiment_runs = "task"
+
+[upstream]
+source_type = "git"
+url = "https://github.com/umassos/decarbonization-potential"
+ref = "3493a63016bd2aaa71cae1f33809576786b331d4"

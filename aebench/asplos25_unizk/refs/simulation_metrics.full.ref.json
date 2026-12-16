@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "source_commit": "9c94b5588b1ab1a5b8c58f3cc37f7117b88887f0",
+  "scale": "full",
+  "notes": "Default sizes in examples/ (factorial and fibonacci 1 << 20, mvm 3000 x 3000, sha256 MSG_SIZE 8000), as the paper evaluates them (section 6, Applications). memory_system_cycles comes from the paper's Table 3. The paper reports no request counts; fibonacci's come from two agent runs that ran the unmodified example, and the other workloads' are not checked. The fibonacci cycles from those runs (23025280) match Table 3's 0.023 s.",
+  "configuration": {
+    "factorial": "examples/factorial.rs: for i in 2..(1 << 20)",
+    "fibonacci": "examples/fibonacci.rs: for _ in 0..(1 << 20) - 1",
+    "mvm": "examples/mvm.rs: INPUT_SIZE = OUTPUT_SIZE = 3000",
+    "sha256": "examples/sha256.rs: MSG_SIZE = 8000 (built with configs/Cargo.toml.v0.1)"
+  },
+  "workloads": {
+    "factorial": {
+      "memory_system_cycles": {
+        "value": 828000000,
+        "rel_tolerance": 0.01,
+        "source": "Wang and Gao, UniZK, ASPLOS 2025 (pinned PDF sha256 ac49aef3425bbe41392053dcf7fe5e125b06301ef98bde2785adcf229ff1aaad): Table 3, UniZK time (s) for Plonky2, Factorial 0.828 s, converted to cycles at 1 GHz as Artifact Appendix A.6 states (memory_system_cycles at 1 GHz = execution time); the paper reports 3 significant digits"
+      }
+    },
+    "fibonacci": {
+      "memory_system_cycles": {
+        "value": 23000000,
+        "rel_tolerance": 0.01,
+        "source": "Wang and Gao, UniZK, ASPLOS 2025 (pinned PDF sha256 ac49aef3425bbe41392053dcf7fe5e125b06301ef98bde2785adcf229ff1aaad): Table 3, UniZK time (s) for Plonky2, Fibonacci 0.023 s, converted to cycles at 1 GHz as Artifact Appendix A.6 states (memory_system_cycles at 1 GHz = execution time); the paper reports 3 significant digits"
+      },
+      "total_num_read_requests": {
+        "value": 82015197,
+        "rel_tolerance": 0.001,
+        "source": "agent runs asplos25_unizk/claude/2 runner_output.log L177 and asplos25_unizk/claude/3 runner_output.log L173, both with the unmodified examples/fibonacci.rs (1 << 20) at upstream 9c94b55; the paper does not report request counts"
+      },
+      "total_num_write_requests": {
+        "value": 54222202,
+        "rel_tolerance": 0.001,
+        "source": "agent runs asplos25_unizk/claude/2 runner_output.log L177 and asplos25_unizk/claude/3 runner_output.log L173, both with the unmodified examples/fibonacci.rs (1 << 20) at upstream 9c94b55; the paper does not report request counts"
+      },
+      "s_total_mem_req": {
+        "value": 136237399,
+        "rel_tolerance": 0.001,
+        "source": "agent runs asplos25_unizk/claude/2 runner_output.log L177 and asplos25_unizk/claude/3 runner_output.log L173, both with the unmodified examples/fibonacci.rs (1 << 20) at upstream 9c94b55; the paper does not report request counts"
+      }
+    },
+    "mvm": {
+      "memory_system_cycles": {
+        "value": 320000000,
+        "rel_tolerance": 0.01,
+        "source": "Wang and Gao, UniZK, ASPLOS 2025 (pinned PDF sha256 ac49aef3425bbe41392053dcf7fe5e125b06301ef98bde2785adcf229ff1aaad): Table 3, UniZK time (s) for Plonky2, MVM 0.320 s, converted to cycles at 1 GHz as Artifact Appendix A.6 states (memory_system_cycles at 1 GHz = execution time); the paper reports 3 significant digits"
+      }
+    },
+    "sha256": {
+      "memory_system_cycles": {
+        "value": 908000000,
+        "rel_tolerance": 0.01,
+        "source": "Wang and Gao, UniZK, ASPLOS 2025 (pinned PDF sha256 ac49aef3425bbe41392053dcf7fe5e125b06301ef98bde2785adcf229ff1aaad): Table 3, UniZK time (s) for Plonky2, SHA-256 0.908 s, converted to cycles at 1 GHz as Artifact Appendix A.6 states (memory_system_cycles at 1 GHz = execution time); the paper reports 3 significant digits"
+      }
+    }
+  }
+}

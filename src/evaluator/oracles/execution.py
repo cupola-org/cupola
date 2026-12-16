@@ -1,4 +1,4 @@
-"""Oracle phase execution and persistent results generation."""
+"""Runs oracle phases and saves their results."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import traceback
 from pathlib import Path
 from typing import Any, Sequence
 
-from constants import ARTIFACT_DIRNAME, ORACLE_RESULT_FILENAME
+from constants import ORACLE_RESULT_FILENAME
 from models import (
 	OracleFailureMode,
 	OracleInput,
@@ -17,7 +17,8 @@ from models import (
 	OracleStatus,
 )
 
-from ..loader import load_case_spec
+from .. import artifact_dir_for
+from ..loader import load_task_spec
 from .discovery import (
 	DiscoveredOracleClass,
 	discover_oracle_classes_in_scope,
@@ -37,7 +38,7 @@ def _phase_result_from_report(
 	name: str,
 	report: OracleReport,
 ) -> OraclePhaseResult:
-	"""Converts a check report into a phase-level result."""
+	"""Converts a check report into a phase result."""
 	status = OracleStatus.SUCCESS if report.ok else OracleStatus.ERROR
 	summary = "all checks passed" if report.ok else "one or more checks failed"
 	return OraclePhaseResult(
@@ -53,15 +54,14 @@ def run_oracle_classes(
 	classes: Sequence[DiscoveredOracleClass],
 	failure_mode: OracleFailureMode | str = OracleFailureMode.CONTINUE,
 ) -> OracleResult:
-	"""Runs discovered oracle phases in their configured order.
+	"""Runs the discovered oracle phases in their configured order.
 
-	Each phase is isolated so an unexpected exception becomes a phase result
-	rather than escaping the orchestration loop. In fail-fast mode, remaining
-	phases are recorded as pending after the first failure.
+	An unexpected exception in a phase becomes that phase's result and does not stop the loop. In
+	fail-fast mode, the phases after the first failure are recorded as pending.
 
 	Args:
-		context: Paths and runtime state shared by all oracle phases.
-		classes: Discovered phase implementations in execution order.
+		context: Paths and runtime state shared by all phases.
+		classes: Phase classes in run order.
 		failure_mode: Whether evaluation stops after the first failed phase.
 
 	Returns:
@@ -91,7 +91,7 @@ def run_oracle_classes(
 				report,
 			)
 		except Exception as exc:
-			# Preserve an aggregate result even when a phase fails
+			# Keep an aggregate result even when a phase raises.
 			phase_result = OraclePhaseResult(
 				phase=definition.name,
 				status=OracleStatus.ERROR,
@@ -104,7 +104,7 @@ def run_oracle_classes(
 			failed_phases.append(definition.name)
 
 		if phase_result.status != OracleStatus.SUCCESS and mode == OracleFailureMode.FAIL_FAST:
-			# Pending entries preserve the complete phase plan in the result
+			# Pending entries keep the full list of phases in the result.
 			results.extend(_pending_phase_result(pending.name) for pending in classes[index + 1 :])
 			break
 
@@ -133,25 +133,21 @@ def _pending_phase_result(name: str) -> OraclePhaseResult:
 
 def _resolve_workspace_dir(
 	*,
-	case_root: Path,
+	task_root: Path,
 	artifact_dir: Path,
 	runtime_result: Any,
 	explicit_workspace_dir: Path | None,
 ) -> Path:
-	"""Resolves the workspace used by oracle phases.
+	"""Resolves the workspace the oracle phases use.
 
-	Workspace selection follows this priority sequence:
-
-	1. An explicitly supplied workspace.
-	2. The workspace recorded by the task runtime.
-	3. The case artifact directory, when present.
-	4. The case root.
+	It uses the workspace the caller passes, else the workspace the task runtime recorded, else the
+	task's artifact directory when present, else the task root.
 
 	Args:
-		case_root: Root directory of the case.
-		artifact_dir: Expected artifact directory for the case.
+		task_root: Root directory of the task.
+		artifact_dir: Expected artifact directory of the task.
 		runtime_result: Task result that may record a workspace path.
-		explicit_workspace_dir: Caller-provided workspace override.
+		explicit_workspace_dir: Workspace the caller passes.
 
 	Returns:
 		The resolved workspace path.
@@ -168,61 +164,60 @@ def _resolve_workspace_dir(
 	if artifact_dir.exists():
 		return artifact_dir
 
-	return case_root
+	return task_root
 
 
 def run_oracle(
-	case_dir: Path,
+	task_dir: Path,
 	*,
 	runtime_result: Any,
 	output_dir: Path,
-	case: Any = None,
+	task: Any = None,
 	workspace_dir: Path | None = None,
 	runtime_session: Any | None = None,
 	runtime_backend: Any | None = None,
 	failure_mode: OracleFailureMode = OracleFailureMode.CONTINUE,
 ) -> OracleResult:
-	"""Loads and runs all oracle phases for a case.
+	"""Loads and runs all oracle phases of a task.
 
-	The runtime registry is closed on a best-effort basis. Closing the
-	registry closes every target executor created during the invocation.
-	The final result is also written on a best-effort basis so persistence
-	failures do not replace the evaluation result returned to the caller.
+	Closing the runtime registry closes every target executor made during the run, and a failure to
+	close is only logged. A failure to write the final result is also only logged, and the result is
+	still returned to the caller.
 
 	Args:
-		case_dir: Root directory of the case.
-		runtime_result: Result of the task runtime, when available.
-		output_dir: Directory for oracle-generated output.
-		case: Preloaded case specification, or None to load it from disk.
-		workspace_dir: Explicit workspace override.
-		runtime_session: Active runtime session available to oracle checks.
-		runtime_backend: Backend associated with the active session.
+		task_dir: Root directory of the task.
+		runtime_result: Result of the task runtime, when there is one.
+		output_dir: Directory for oracle output.
+		task: Loaded task specification, or None to load it from disk.
+		workspace_dir: Workspace override.
+		runtime_session: Active runtime session for oracle checks.
+		runtime_backend: Backend of that session.
 		failure_mode: Whether evaluation stops after the first failed phase.
 
 	Returns:
 		The aggregate oracle result.
 	"""
-	case_root = case_dir.resolve()
+	task_root = task_dir.resolve()
 	out_dir = output_dir.resolve()
 	out_dir.mkdir(parents=True, exist_ok=True)
 
 	runtime_registry: OracleRuntimeRegistry | None = None
 
 	try:
-		spec = case or load_case_spec(case_root)
+		spec = task or load_task_spec(task_root)
 		if spec.oracle is None:
-			raise RuntimeError(f"case {spec.id!r} does not define an oracle configuration")
+			raise RuntimeError(f"task {spec.id!r} does not define an oracle configuration")
 
-		artifact_dir = (case_root / ARTIFACT_DIRNAME).resolve(strict=False)
+		artifact_dir = artifact_dir_for(task_root)
 		resolved_workspace_dir = _resolve_workspace_dir(
-			case_root=case_root,
+			task_root=task_root,
 			artifact_dir=artifact_dir,
 			runtime_result=runtime_result,
 			explicit_workspace_dir=workspace_dir,
 		)
 
 		context = OracleInput(
-			case_dir=case_root,
+			task_dir=task_root,
 			artifact_dir=artifact_dir,
 			workspace_dir=resolved_workspace_dir,
 			output_dir=out_dir,
@@ -233,17 +228,17 @@ def run_oracle(
 			runtime_backend=runtime_backend,
 		)
 
-		# Build one lazy executor registry for this oracle invocation.
+		# Build one registry for this oracle run. It creates each executor when first needed.
 		runtime_registry = build_oracle_runtime_registry(context)
 		context.runtime_registry = runtime_registry
 
-		oracle_root = oracle_root_for(case_root)
+		oracle_root = oracle_root_for(task_root)
 		with oracle_import_scope(
-			case_root,
+			task_root,
 			oracle_root.name,
 		):
 			classes = discover_oracle_classes_in_scope(
-				case_root,
+				task_root,
 				oracle_root,
 			)
 			result = run_oracle_classes(
@@ -252,8 +247,8 @@ def run_oracle(
 				failure_mode=failure_mode,
 			)
 	except Exception as exc:
-		# Represent setup, discovery, and orchestration failures through the
-		# OracleResult API instead of propagating them to callers.
+		# Report setup, discovery, and run failures as an OracleResult, so callers never see the
+		# exception.
 		traceback_text = traceback.format_exc()
 		result = OracleResult(
 			status=OracleStatus.ERROR,
@@ -278,8 +273,7 @@ def run_oracle(
 			encoding="utf-8",
 		)
 	except Exception:
-		# The caller still receives the in-memory result when persistence
-		# fails.
+		# The caller still gets the in-memory result when writing the file fails.
 		logging.getLogger(__name__).exception(
 			"failed to write oracle result file to %s",
 			out_dir,

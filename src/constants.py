@@ -13,12 +13,15 @@ class OraclePhaseName(str, Enum):
 
 
 DEFAULT_TIMEOUT_MS: int = 345_600_000
-DEFAULT_DOCKER_IMAGE: str = "aebench-agent:latest"
+DEFAULT_DOCKER_IMAGE: str = "agent-env:latest"
 DEFAULT_PROMPT_PROFILE: str = "artifact-eval-v1"
 DEFAULT_OUTPUTS_DIR: str = "./outputs"
-DEFAULT_MONITOR_SOCKET_ROOT_DIR: str = "/tmp/aebench-sockets"
+# Agents can see workspace paths, since a task that uses docker mounts the workspace at its host
+# path. So the default root must not name the benchmark.
+DEFAULT_EPHEMERAL_WORKSPACE_ROOT: str = "/tmp/workspaces"
+DEFAULT_MONITOR_SOCKET_ROOT_DIR: str = "/tmp/run-sockets"
 
-CASE_MANIFEST_FILENAME: str = "case.toml"
+TASK_MANIFEST_FILENAME: str = "task.toml"
 ORACLE_RESULT_FILENAME: str = "oracle_result.json"
 
 ARTIFACT_DIRNAME: str = "artifact"
@@ -29,10 +32,12 @@ DEFAULT_ORACLE_CHECK_TIMEOUT: float = 5.0
 DEFAULT_ORACLE_BUILD_TIMEOUT: float = 60.0
 SUBPROCESS_WAIT_TIMEOUT: float = 5.0
 
-SUMMARY_BASENAME_TEMPLATE = "aebench_summary_{safe_id}.md"
-PROMPT_BASENAME_TEMPLATE = "aebench_prompt_{safe_id}.md"
-LOG_BASENAME_TEMPLATE = "aebench_log_{safe_id}.log"
-REPORT_BASENAME_TEMPLATE = "aebench_report_{safe_id}.md"
+SUMMARY_BASENAME_TEMPLATE = "run_summary_{safe_id}.md"
+PROMPT_BASENAME_TEMPLATE = "run_prompt_{safe_id}.md"
+LOG_BASENAME_TEMPLATE = "run_log_{safe_id}.log"
+REPORT_BASENAME_TEMPLATE = "run_report_{safe_id}.md"
+# What a run is, written to its output directory before the agent starts.
+RUN_METADATA_BASENAME = "run_metadata.json"
 TRANSCRIPT_BASENAME = "agent_transcript.jsonl"
 RENDERED_LOG_BASENAME = "agent_rendered.log"
 RUNNER_LOG_BASENAME = "runner_output.log"
@@ -40,7 +45,7 @@ INFRA_LOG_BASENAME = "infra.log"
 PROGRESS_LOG_BASENAME = "progress.log"
 TOOL_OUTPUT_DIRNAME = "artifacts/tool-output"
 MONITOR_DIRNAME = "monitor"
-LIVE_EVENT_DIRNAME = ".aebench-live"
+LIVE_EVENT_DIRNAME = ".cupola-live"
 LIVE_TRANSCRIPT_BASENAME = "agent_events.jsonl"
 LIVE_RENDERED_BASENAME = "agent_rendered.log"
 

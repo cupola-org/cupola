@@ -39,7 +39,7 @@ _EPSILON = 1e-12
 
 
 class EnvMatchMode(enum.Enum):
-	"""Supported environment-variable matching strategies."""
+	"""Supported ways to match an environment variable."""
 
 	EXACT = "exact"
 	CONTAINS = "contains"
@@ -76,7 +76,7 @@ def _validate_numeric_sequence_pair(
 
 @dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
 class Comparison(Generic[_ResultT]):
-	"""Stores one observed/reference comparison and its derived result."""
+	"""Stores one comparison of an observed and a reference value, and its result."""
 
 	observed: float
 	reference: float
@@ -87,8 +87,8 @@ class Comparison(Generic[_ResultT]):
 class VersionCheck(BaseCheck):
 	"""Checks that an executable reports a version within allowed bounds.
 
-	The command may print the version on either stdout or stderr. An optional
-	regular expression can isolate the version portion of the output.
+	The command may print the version on stdout or stderr. An optional regular expression picks the
+	version out of the output.
 	"""
 
 	cmd: Sequence[str]
@@ -107,7 +107,7 @@ class VersionCheck(BaseCheck):
 		if self.timeout_seconds <= 0:
 			raise ValueError(f"{self.name}: timeout_seconds must be > 0")
 
-		# Normalize caller-provided sequences
+		# Normalize the caller's sequences to tuples.
 		object.__setattr__(self, "cmd", tuple(self.cmd))
 		object.__setattr__(
 			self, "min_version", self._validate_version(self.min_version, "min_version")
@@ -151,7 +151,7 @@ class VersionCheck(BaseCheck):
 			raise ValueError(f"{self.name}: invalid version_regex: {exc}") from exc
 
 	def _parse_version(self, text: str) -> SemanticVersion | None:
-		"""Parses a <major.minor> or <major.minor.patch> version."""
+		"""Parses a major.minor or major.minor.patch version."""
 		match = re.search(r"(?:^|\s)v?(\d+)\.(\d+)(?:\.(\d+))?", text)
 		if match is None:
 			return None
@@ -174,6 +174,14 @@ class VersionCheck(BaseCheck):
 		return f"<= {self._format_version(self.max_version)}"
 
 	def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
+		"""Runs cmd and checks the version it prints against min_version and max_version.
+
+		The executable is looked up on PATH through the executor. When version_regex has a capture
+		group, the group holds the version text, and otherwise the whole match does. The first
+		major.minor or major.minor.patch number in that text is the version, and a missing patch
+		counts as 0. The check fails if the command cannot run, times out, exits nonzero or prints
+		no version in range.
+		"""
 		executable = self.cmd[0]
 		try:
 			resolved = resolve_check_executable(executable, executor=executor)
@@ -215,7 +223,7 @@ class VersionCheck(BaseCheck):
 
 		version_text = "\n".join(part for part in (proc.stdout, proc.stderr) if part).strip()
 
-		# Isolate the version using a regex
+		# Pick the version out of the output with a regex.
 		if self._compiled_version_regex is not None:
 			match = self._compiled_version_regex.search(version_text)
 			if match is None:
@@ -355,9 +363,8 @@ class PathCheck(BaseCheck):
 class CommandCheck(BaseCheck):
 	"""Runs a command and optionally requires an output signature.
 
-	Commands execute through the configured runtime executor. Output is
-	streamed while the process runs so signatures can be detected even when
-	the saved output is truncated.
+	Commands run through the configured runtime executor. Output streams while the process runs, so
+	a signature is found even when the saved output is truncated.
 	"""
 
 	cmd: str | Sequence[str]
@@ -402,8 +409,14 @@ class CommandCheck(BaseCheck):
 		return " ".join(shlex.quote(arg) for arg in self.cmd)
 
 	def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
+		"""Runs cmd and checks that it exits with 0 and, when signature is set, prints the signature.
+
+		When cwd is set, it must be an existing directory. A signature found in stdout or in stderr
+		passes. The search keeps the tail of each stream between chunks, so a signature split across
+		two chunks is found. A timeout fails the check.
+		"""
 		cwd = self.cwd
-		# Executors need the original OraclePath; CheckResult stores a Path for reporting.
+		# Executors need the original OraclePath. CheckResult stores a Path for reporting.
 		reported_cwd = None if cwd is None else pathlib.Path(str(cwd))
 		if cwd is not None:
 			if not check_path_exists(cwd, executor=executor):
@@ -417,7 +430,7 @@ class CommandCheck(BaseCheck):
 		stdout_seen = signature is None
 		stderr_seen = signature is None
 
-		# Retain enough trailing text to detect a given pattern/signature
+		# Keep enough trailing text to find a signature split across chunks.
 		carry_len = 0 if signature is None else max(len(signature) - 1, 0)
 		stdout_tail = ""
 		stderr_tail = ""
@@ -509,7 +522,7 @@ class TextFileEqualityCheck(BaseCheck):
 		if observed == reference:
 			return CheckResult.success("file contents match reference")
 
-		# Add short mismatch diagnostics message
+		# Add a short mismatch message.
 		preview_limit = 200
 		observed_preview = observed[:preview_limit] + (
 			"..." if len(observed) > preview_limit else ""
@@ -524,7 +537,7 @@ class TextFileEqualityCheck(BaseCheck):
 
 @dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
 class MinMatchingEntryCountCheck(BaseCheck):
-	"""Fail if fewer than min_count entries match the glob pattern."""
+	"""Fails if fewer than min_count entries match the glob pattern."""
 
 	directory: OraclePath
 	pattern: str
@@ -663,19 +676,18 @@ class ElementwiseSimilarityThresholdCheck(BaseCheck):
 def compute_similarity(
 	metric: SimilarityMetric, left: Sequence[float], right: Sequence[float]
 ) -> float:
-	"""Computes aggregate similarity using a given metric.
+	"""Computes aggregate similarity with the given metric.
 
 	Args:
-		metric: Similarity metric to evaluate.
+		metric: Similarity metric to use.
 		left: First numeric sequence.
 		right: Second numeric sequence.
 
 	Returns:
-		The computed similarity score.
+		The similarity score.
 
 	Raises:
-		ValueError: If the metric is unsupported or the inputs do not satisfy
-			the selected metric's requirements.
+		ValueError: If the metric is unsupported or the inputs do not meet its requirements.
 	"""
 	if metric == SimilarityMetric.JACCARD_SET:
 		return _jaccard_set_similarity(left, right)
@@ -693,17 +705,17 @@ def compute_similarity(
 def elementwise_equal(
 	observed: Sequence[float], reference: Sequence[float]
 ) -> list[Comparison[bool]]:
-	"""Compares two numeric sequences and checks if they are elementwise equal.
+	"""Checks whether two numeric sequences are equal at each position.
 
 	Args:
-		observed: Observed numeric values.
-		reference: Expected numeric values.
+		observed: Observed values.
+		reference: Expected values.
 
 	Returns:
-		One comparison result per input position.
+		One comparison result per position.
 
 	Raises:
-		ValueError: If the sequences are empty or have different lengths.
+		ValueError: If the sequences are empty or differ in length.
 	"""
 	_validate_numeric_sequence_pair(observed, reference, label="elementwise_equal")
 	return [
@@ -722,17 +734,16 @@ def elementwise_similarity_scores(
 	"""Computes a similarity score for each pair of numeric values.
 
 	Args:
-		observed: Observed numeric values.
-		reference: Expected numeric values.
+		observed: Observed values.
+		reference: Expected values.
 		similarity_fn: Optional pairwise similarity function.
-		abs_epsilon: Minimum denominator used by the default function.
+		abs_epsilon: Minimum denominator of the default function.
 
 	Returns:
-		One similarity score per input position.
+		One score per position.
 
 	Raises:
-		ValueError: If the inputs are empty, differ in length, or use an
-			invalid epsilon.
+		ValueError: If the inputs are empty, differ in length, or have an invalid epsilon.
 	"""
 	_validate_numeric_sequence_pair(observed, reference, label="elementwise_similarity_scores")
 	if abs_epsilon <= 0:
@@ -761,14 +772,14 @@ def elementwise_similarity_threshold(
 	"""Checks pairwise similarity scores against a minimum threshold.
 
 	Args:
-		observed: Observed numeric values.
-		reference: Expected numeric values.
-		threshold: Inclusive minimum score in the range [0, 1].
+		observed: Observed values.
+		reference: Expected values.
+		threshold: Inclusive minimum score, from 0 to 1.
 		similarity_fn: Optional pairwise similarity function.
-		abs_epsilon: Minimum denominator used by the default function.
+		abs_epsilon: Minimum denominator of the default function.
 
 	Returns:
-		One threshold result per input position.
+		One threshold result per position.
 
 	Raises:
 		ValueError: If the threshold, inputs, or epsilon are invalid.
@@ -808,7 +819,7 @@ def _jaccard_set_similarity(left: Sequence[float], right: Sequence[float]) -> fl
 	_require_all_finite(left, label="jaccard_set_similarity.left")
 	_require_all_finite(right, label="jaccard_set_similarity.right")
 
-	# Reject duplicates rather than silently discarding multiplicity
+	# Reject duplicates, since a set would silently drop them.
 	left_set = set(left)
 	right_set = set(right)
 	if len(left_set) != len(left):
@@ -821,7 +832,7 @@ def _jaccard_set_similarity(left: Sequence[float], right: Sequence[float]) -> fl
 		)
 	union = left_set | right_set
 	if not union:
-		# Two empty sets are identical
+		# Two empty sets are identical.
 		return 1.0
 	return len(left_set & right_set) / len(union)
 
@@ -853,7 +864,7 @@ def _cosine_similarity(left: Sequence[float], right: Sequence[float]) -> float:
 		left_norm += a * a
 		right_norm += b * b
 
-	# Two zero vectors as identical; a zero and nonzero vector are orthogonal
+	# Two zero vectors are identical. A zero and a nonzero vector are orthogonal.
 	if left_norm <= _EPSILON and right_norm <= _EPSILON:
 		return 1.0
 	if left_norm <= _EPSILON or right_norm <= _EPSILON:
@@ -880,7 +891,7 @@ def _pearson_similarity(left: Sequence[float], right: Sequence[float]) -> float:
 		left_var += left_delta * left_delta
 		right_var += right_delta * right_delta
 
-	# Correlation is undefined for constant sequences
+	# Correlation is undefined for constant sequences.
 	if left_var <= _EPSILON and right_var <= _EPSILON:
 		return 1.0 if tuple(left) == tuple(right) else 0.0
 	if left_var <= _EPSILON or right_var <= _EPSILON:

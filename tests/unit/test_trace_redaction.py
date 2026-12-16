@@ -38,7 +38,7 @@ def test_redact_saved_credentials_across_run_and_monitor_files(
 	)
 	stream = source / "monitor" / "stream" / "command-1" / "stderr.log"
 	stream.write_bytes(b"\x1b[31mdiagnostic: " + token.encode() + b"\r\n")
-	(source / "run" / "case_result.json").write_text('{"score": 4}\n', encoding="utf-8")
+	(source / "run" / "task_result.json").write_text('{"score": 4}\n', encoding="utf-8")
 	originals = {p.relative_to(source): p.read_bytes() for p in source.rglob("*") if p.is_file()}
 	destination = tmp_path / "shared"
 
@@ -62,8 +62,8 @@ def test_redact_saved_credentials_across_run_and_monitor_files(
 	assert (
 		destination / stream.relative_to(source)
 	).read_bytes() == b"\x1b[31mdiagnostic: [REDACTED]\r\n"
-	assert (destination / "run" / "case_result.json").read_bytes() == originals[
-		Path("run/case_result.json")
+	assert (destination / "run" / "task_result.json").read_bytes() == originals[
+		Path("run/task_result.json")
 	]
 
 
@@ -406,7 +406,7 @@ def test_redacted_run_still_exports_to_the_viewer(tmp_path: Path) -> None:
 		+ "\n",
 		encoding="utf-8",
 	)
-	(source / "case_result.json").write_text(
+	(source / "task_result.json").write_text(
 		json.dumps(
 			{
 				"status": "success",

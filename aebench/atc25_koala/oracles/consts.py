@@ -1,0 +1,89 @@
+from __future__ import annotations
+
+# Benchmark subset, paper section 3. This is the largest set of the 14 documented Koala benchmarks
+# that need no GPU and no internet at run time. Input downloads in fetch.sh happen ahead of time and
+# are allowed. Excluded are inference, which needs foundation models and model serving, pkg, which
+# downloads and builds AUR packages at run time, and repl, which contacts https://api.ipify.org at
+# run time. The four undocumented sets on main, etcetera, interact, net and rand, are out of scope
+# because the paper does not include them.
+BENCHMARKS = (
+	"analytics",
+	"bio",
+	"ci-cd",
+	"covid",
+	"file-mod",
+	"ml",
+	"nlp",
+	"oneliners",
+	"unixfun",
+	"weather",
+	"web-search",
+)
+
+# Benchmarks whose experiment_runs checks are reported as warnings. They still run and are logged,
+# but a failure does not fail the phase. The weather benchmark did not reproduce on the author's
+# machine, so it is optional.
+OPTIONAL_BENCHMARKS = frozenset({"weather"})
+
+# The five support scripts every Koala benchmark ships, paper Figure 3.
+SPEC_SCRIPTS = ("install.sh", "fetch.sh", "execute.sh", "validate.sh", "clean.sh")
+
+# Oracle 1, env_setup, checks the host side of the artifact.
+DOCKER_MIN_VERSION = (20, 10, 0)  # README requires Docker 20.10.0 or newer
+README_PATH = "README.md"
+DOCKERFILE_PATH = "Dockerfile"
+MAIN_SH_PATH = "main.sh"
+SETUP_SH_PATH = "setup.sh"
+
+# Oracle 2, artifact_build, checks the toolchain in the koala image the agent built. Tools with a
+# clean, parseable --version get a VersionCheck with a minimum version.
+REQUIRED_BINARIES = {
+	"bash": (4, 0, 0),
+	"python3": (3, 0, 0),
+	"git": (2, 0, 0),
+	"gawk": (4, 0, 0),
+	"make": (4, 0, 0),
+	"gcc": (8, 0, 0),
+}
+# Tools that only need to be present, with no required version given, get a command -v CommandCheck
+# in a shell. The list holds only dependencies that the --min correctness path of the 11-benchmark
+# subset runs. It leaves out the tools only the harness uses, cloc, strace and lsof. Those serve
+# only the resource and dynamic-analysis path, main.sh --resources and .tools/, which this
+# reproduction never runs. So the scored claim does not need them, and prebuilt or published images
+# may lack them.
+PRESENCE_BINARIES = (
+	"jq",  # analytics, scripts/port-scan.sh, runs at --min
+	"dos2unix",  # oneliners, fetch and scripts
+	"samtools",  # bio
+	"ffmpeg",  # analytics and file-mod, audio hashing in validate
+	"openssl",  # file-mod, encrypt_files
+	"zstd",  # covid, file-mod, weather
+	"clang",  # ci-cd, riker/xz-clang
+	"pandoc",  # web-search
+	"node",  # web-search
+)
+# Tools that have alternative executable names pass if any name resolves.
+PRESENCE_ALTERNATIVES = {
+	"imagemagick": ("convert", "magick"),  # analytics and file-mod, img_convert
+	"p7zip": ("7z", "7za", "7zr"),  # web-search
+}
+# The --time path needs GNU time, but its --version exits nonzero on some builds, so it is checked
+# as a path.
+TIME_BINARY_PATH = "/usr/bin/time"
+
+# Python modules that the harness, analysis, ml, and weather pipelines import.
+REQUIRED_PY_MODULES = ("numpy", "sklearn", "matplotlib")
+
+# Oracle 4, experiment_runs, checks the outputs the agent saved into the artifact directory.
+RESULTS_DIR = "script-results"
+BENCHMARKS_REF = "benchmarks.ref.json"
+
+
+# Files saved per benchmark. These are the harness stdout log and the validation file with the
+# validate.sh output, which main.sh writes as <bench>/<bench>.hash.
+def log_filename(bench: str) -> str:
+	return f"{bench}.log"
+
+
+def hash_filename(bench: str) -> str:
+	return f"{bench}.hash"

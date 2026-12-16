@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from evaluator.oracles import checks
-from evaluator.oracles.bases import CaseOracleEnvSetupBase
+from evaluator.oracles.bases import TaskOracleEnvSetupBase
 from evaluator.oracles.process import ProcResult
 from evaluator.oracles.reporting import Check, CheckResult, build_oracle_report
 
@@ -74,7 +74,7 @@ class _FakeRegistry:
 		return self.executors[target]
 
 
-class _TestOracle(CaseOracleEnvSetupBase):
+class _TestOracle(TaskOracleEnvSetupBase):
 	def requirements(self):
 		return ()
 
@@ -154,7 +154,7 @@ def test_oracle_check_target_defaults_and_explicit_override(tmp_path: Path) -> N
 	phase = FakeExecutor(exists=False, is_file=False)
 	alternate = FakeExecutor(exists=True, is_file=True)
 	context = SimpleNamespace(
-		case_dir=tmp_path / "case",
+		task_dir=tmp_path / "task",
 		artifact_dir=tmp_path / "artifact",
 		workspace_dir=tmp_path / "workspace",
 		output_dir=tmp_path / "output",
