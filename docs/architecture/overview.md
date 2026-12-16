@@ -1,4 +1,4 @@
-# Cupola Overview
+# Cupola overview
 
 Cupola evaluates AI agents on *artifact evaluation* (AE) tasks: given the source code and instructions from a peer-reviewed paper, can an agent reproduce the paper's key results?
 
@@ -24,14 +24,14 @@ aebench/eurosys25_egwalker/
 
 ## 2. The four evaluation phases
 
-Every task uses the same four-phase structure, always in this order:
+Every task uses the same four-phase structure, always in this order.
 
-1. **env_setup** — required tools and their versions, environment variables, directory structure
-2. **artifact_build** — build commands succeed, expected binaries or modules are present
-3. **benchmark_prep** — datasets downloaded, checksums match, instrumentation hooks work
-4. **experiment_runs** — experiments ran and produce results within tolerance of the reference
+1. **env_setup** -- required tools and their versions, environment variables, directory structure
+2. **artifact_build** -- build commands succeed, expected binaries or modules are present
+3. **benchmark_prep** -- datasets downloaded, checksums match, instrumentation hooks work
+4. **experiment_runs** -- experiments ran and produce results within tolerance of the reference
 
-Each phase that passes scores one point. Most tasks have all four phases, so the expected score is 4. By default every phase runs even if an earlier one fails. Pass `--oracle-fail-fast` to skip the remaining phases (marked `PENDING`) after the first failure, which is useful because you cant build without the environment, cant run experiments without the build, and so on.
+Each phase that passes scores one point. Every task must implement all four phases, so the expected score is 4. By default every phase runs even if an earlier one fails. Pass `--oracle-fail-fast` to skip the remaining phases (marked `PENDING`) after the first failure, which is useful because you can't build without the environment, can't run experiments without the build, and so on.
 
 ## 3. How a task run works
 
@@ -41,7 +41,7 @@ When you run a task, Cupola performs these steps:
 CLI
   │
   ▼
-run_case()
+run_task()
   ├── load task.toml → TaskManifest
   ├── prepare workspace (clone repo / copy files / extract archive)
   ├── build prompt (system prompt + task instructions)
@@ -67,7 +67,7 @@ src/
 ├── prompting.py              # Jinja2 prompt template rendering
 ├── sources.py                # workspace setup (git clone, copy, archive extract)
 ├── task_loader.py            # instruction text loading + goal injection
-├── utils.py                  # safe_name
+├── utils.py                  # safe_name, process_start
 ├── log.py                    # logging config
 ├── log_view.py               # prints a log file, and the lines added to it later
 ├── console.py                # full screen command line above a timeline of the newest or a chosen run
@@ -80,6 +80,7 @@ src/
 │   ├── agent_support/        # entry script and output timestamper shared by all agents
 │   ├── monitors/             # monitors that record what the agent does during a run
 │   ├── oracle_runner.py      # in-process and subprocess oracle runners
+│   ├── oracle_rescore.py     # rescores a finished run in its saved image
 │   ├── backend.py            # Docker and local runtime backends
 │   ├── btrfs.py              # btrfs subvolumes and read-only snapshots
 │   ├── session.py            # RunSession: shared state for one task run
@@ -95,7 +96,7 @@ src/
 │   └── oracles/
 │       ├── discovery.py      # discovers concrete oracle classes in a task
 │       ├── execution.py      # instantiates + runs phases, produces OracleResult
-│       ├── bases.py          # CaseOracleXxxBase classes with path helpers
+│       ├── bases.py          # TaskOracleXxxBase classes with path helpers
 │       ├── checks.py                  # check classes that task oracles use
 │       ├── oracle_checks_runtime.py   # local, active session, and Docker modes for checks
 │       ├── process.py                 # runs check commands and captures their output
@@ -108,16 +109,12 @@ src/
 
 ## 5. Configuration
 
-Settings are resolved from several layers. Later layers take priority over earlier ones:
+The workspace is discovered by walking up from the current working directory until `cupola.toml` or `tasks.json` is found. Settings are resolved from several layers. Later layers take priority over earlier ones.
 
-1. **`tasks.json`** — task registry (which tasks exist and where they live)
-2. **`cupola.toml`** — workspace-level config (checked into the repo)
-3. **`~/.config/cupola/config.toml`** — user config (per developer machine)
-4. **Environment variables** — override anything at runtime
-
-The workspace is discovered by walking up from the current working directory until `cupola.toml` or `tasks.json` is found.
-
-Some commonly used environment variables:
+1. **`tasks.json`** -- task registry (which tasks exist and where they live)
+2. **`cupola.toml`** -- workspace-level config (checked into the repo)
+3. **`~/.config/cupola/config.toml`** -- user config (per developer machine)
+4. **Environment variables** -- override anything at runtime
 
 | Variable | What it does |
 |---|---|

@@ -1,8 +1,8 @@
 # A step-by-step guide to install and run Cupola from scratch
 
-This guide has three parts: setting up a new Linux machine (steps 1 to 5), validating, building and running a task (steps 6 to 8), and reading what the run left behind, from the oracle's verdict to every command the agent typed (step 9). Step 10 then outlines how to add a task of your own. Only step 8 needs agent credentials. The commands are written for Ubuntu 24.04, where Cupola was tested, and other distributions should work with their own package manager. The examples come from `asplos25_einsum_ir`, in which the agent builds a tensor-contraction library and runs its benchmarks in about 10 minutes.
+This guide has three parts, namely (1) setting up a new Linux machine (steps 1 to 5), (2) validating, building and running a task (steps 6 to 8, of which only step 8 needs agent credentials), and (3) reading what the run left behind, such as the oracle's verdict, the agent's log and every shell command the agent ran (step 9), while step 10 outlines how to add a task of your own. The commands are written for Ubuntu 26.04 (Linux 7.0), where Cupola was tested, and other distributions should work with their own package manager. The examples come from `asplos25_einsum_ir`, in which the agent builds a tensor-contraction library and runs its benchmarks in about 10 minutes.
 
-Run every command from a shell on the machine. On an image without `sudo`, such as a Docker container that runs as root, leave out `sudo`.
+Run every command from a shell on the machine, and leave out `sudo` on an image that does not have it, such as a Docker container that runs as root.
 
 ## 1. Install the system packages
 
@@ -19,13 +19,13 @@ On a distribution without `apt-get`, install the same three packages with its ow
 
 Agents run in Docker containers, but only building the agent image (step 7) and running a task (step 8) need Docker. You can do steps 3 to 6 first and come back to this step.
 
-Install Docker Engine with [Docker's guide for Ubuntu](https://docs.docker.com/engine/install/ubuntu/), or the [guide for your distribution](https://docs.docker.com/engine/install/). Cupola calls `docker` without `sudo`, so add your user to the `docker` group:
+Install Docker with [Docker's guide for Ubuntu](https://docs.docker.com/engine/install/ubuntu/), or the [guide for your distribution](https://docs.docker.com/engine/install/). Cupola calls `docker` without `sudo`, so add your user to the `docker` group:
 
 ```bash
 sudo usermod -aG docker "$USER"
 ```
 
-Log out and back in for the group to take effect. Then check that `docker run --rm hello-world` prints `Hello from Docker!`.
+Log out and back in for the group to take effect, then check that `docker run --rm hello-world` prints `Hello from Docker!`.
 
 ## 3. Install uv
 
@@ -36,11 +36,9 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 source "$HOME/.local/bin/env"
 ```
 
-The installer puts `uv` in `$HOME/.local/bin` and adds that directory to your `PATH` for new shells. The second line does the same for the current shell. Check that `uv --version` prints `uv 0.12.23` or newer.
+The installer puts `uv` in `$HOME/.local/bin` and adds that directory to your `PATH` for new shells, while the second line adds it for the current shell. Check that `uv --version` prints `uv 0.12.23` or newer.
 
 ## 4. Clone Cupola and install its dependencies
-
-Clone the repository and install its dependencies:
 
 ```bash
 git clone https://github.com/cupola-org/cupola.git
@@ -50,9 +48,9 @@ export CUPOLA_TASK_RUNS="$HOME/.cache/cupola/task-runs"
 uv sync --python 3.12
 ```
 
-The two `export` lines set variables that the rest of this guide uses: `$CUPOLA_ROOT` is the repository root, and `$CUPOLA_TASK_RUNS` is the directory where Cupola saves its runs (the `task_runs_dir` setting, `$HOME/.cache/cupola/task-runs` by default). Cupola does not read them, so set them again whenever you open a new shell.
+The two `export` lines set variables that the rest of this guide uses, namely `$CUPOLA_ROOT`, the repository root, and `$CUPOLA_TASK_RUNS`, the directory where Cupola saves its runs (the `task_runs_dir` setting, `$HOME/.cache/cupola/task-runs` by default). Cupola does not read them, so set them again whenever you open a new shell.
 
-Without `--python 3.12`, uv may install a newer Python for which some dependencies, such as `pydantic-core`, have no prebuilt package yet. uv then tries to compile them, and the install fails with `linker 'cc' not found`. Once `.venv` holds Python 3.12, later `uv sync` and `uv run` commands keep using it.
+Without `--python 3.12`, `uv` may pick a newer Python for which some dependencies (e.g., `pydantic-core`) have no prebuilt packages yet, so it tries to compile them and the installation fails with `linker 'cc' not found`. Once `.venv` holds Python 3.12, later `uv sync` and `uv run` commands keep using it.
 
 Check that `uv run python --version` prints `Python 3.12`, followed by a patch number.
 
@@ -88,21 +86,20 @@ options:
   -h, --help            show this help message and exit
 ```
 
-Every subcommand takes `--help`, which lists its options.
+Every subcommand takes `--help`, which lists its options, and `agent list` prints each agent harness under `agents/` with the credential it needs. Since `agent list` only reads and checks each harness's `agent.toml`, it does not tell you whether that credential is set.
 
-`agent list` prints each agent harness under `agents/` with the credential it needs. It only reads each harness's `agent.toml`, so it does not tell you whether the credential is set.
-
-Every command in this guide runs through `uv run`. To type `cupola` alone, activate the environment first with `source .venv/bin/activate`. Run the commands from the repository root, since Cupola finds its tasks by walking up from the current directory until it reaches `cupola.toml` or `tasks.json`.
+Every command in this guide runs through `uv run`, but you can type `cupola` alone once you activate the environment with `source .venv/bin/activate`. Either way, run the commands from the repository root, since Cupola finds its tasks by walking up from the current directory until it reaches `cupola.toml` or `tasks.json`.
 
 ## 6. Find and validate (sanity check) a task
 
-Each **task** is a directory under `aebench/`, and `tasks.json` lists the official ones. To list them:
+Each **task** is a directory under `aebench/`, and `tasks.json` registers the official ones. To list both, run
 
 ```bash
 uv run cupola task list
 ```
 
 which prints one task per line, sorted by ID:
+
 ```text
 asplos24_crocus                      registered    aebench/asplos24_crocus
 asplos24_gaia                        registered    aebench/asplos24_gaia
@@ -136,7 +133,7 @@ sosp23_acto                          registered    aebench/sosp23_acto
 sosp24_wasabi                        registered    aebench/sosp24_wasabi
 ```
 
-The second column says whether `tasks.json` registers the task. An `unregistered` task is only a directory under `aebench/`. You can still validate and run it, by ID or by path. Add `--validate` to validate every task at once. It adds a column of `valid` or `invalid` before the directory.
+The second column says whether `tasks.json` registers the task, but you can still validate and run an `unregistered` task, which is only a directory under `aebench/`, by its ID or its path. With `--validate`, `task list` also validates every task and prints `valid` or `invalid` in a column before the directory.
 
 Then validate a task by its ID:
 
@@ -150,7 +147,7 @@ The command prints:
 Task is valid: $CUPOLA_ROOT/aebench/asplos25_einsum_ir
 ```
 
-Validation loads the task's `task.toml` and imports its oracles, and needs neither Docker nor credentials. A few tasks do not validate on `main` yet. [Tasks that do not validate](../../README.md#83-tasks-that-do-not-validate) in the README lists them.
+Validation loads the task's `task.toml` and imports its oracles, so it needs neither Docker nor credentials. A few tasks do not validate on `main` yet, and [Tasks that do not validate](../../README.md#83-tasks-that-do-not-validate) in the README lists them.
 
 ## 7. Build the agent image
 
@@ -164,7 +161,7 @@ The image is about 9 GB, and the first build takes several minutes. A run uses t
 
 ## 8. Run the task
 
-Provide the credential of one agent harness. [Agents](../../README.md#24-agents) in the README lists the harnesses and their credentials. For Claude Code, export an Anthropic API key:
+A run needs the credential of one agent harness, and [Agents](../../README.md#24-agents) in the README lists the harnesses with their credentials. For Claude Code (the `claude` harness), export an Anthropic API key:
 
 ```bash
 export ANTHROPIC_API_KEY=...
@@ -200,14 +197,14 @@ The score counts the oracle phases that passed, out of 4.
 
 ## 9. Read the results
 
-The commands below use the newest run's output directory. Keep it in a shell variable:
+The commands below use the newest run's output directory, which you can keep in a shell variable:
 
 ```bash
 RUN=$(ls -d "$CUPOLA_TASK_RUNS"/asplos25_einsum_ir/2*/ | tail -1)
 ls "$RUN"
 ```
 
-The output directory holds these files:
+The output directory holds the following files.
 
 | File | What it holds |
 | --- | --- |
@@ -280,7 +277,7 @@ Saved: $CUPOLA_TASK_RUNS/asplos25_einsum_ir/2026-12-12_09-04-06_567275/oracle_re
 Score: 4/4
 ```
 
-Rescoring needs that image. You cannot rescore a run made with `--delete-image`, or one whose image you removed with `docker rmi`. [Rescore a run](run_benchmark.md#rescore-a-run) shows the error you then see.
+Since rescoring needs that image, you cannot rescore a run made with `--delete-image` or one whose image you removed with `docker rmi`, and [Rescore a run](run_benchmark.md#rescore-a-run) shows the error you then see.
 
 ### 9.3 Display the agent's trajectory
 
@@ -320,18 +317,17 @@ uv run cupola trace serve /tmp/cupola-traces --port 8766
 
 ## 10. Add your own task
 
-A task is a directory under `aebench/`:
+A task is a directory under `aebench/` with the following contents.
 
-- `task.toml` names where to fetch the artifact, sets the runtime and holds the goal that the agent sees. The goal states the paper's claim, the expected outputs and their expected variation. It never mentions the oracle or its thresholds.
-- `refs/` holds the reference results that the oracle compares against, such as `refs/workloads.ref.json` for `asplos25_einsum_ir`. You produce them by running the artifact yourself, or take them from the paper.
-- `oracles/` holds one Python class per phase (`env_setup`, `artifact_build`, `benchmark_prep`, `experiment_runs`). The classes build on Cupola's oracle base classes and checks.
+- `task.toml` names where to fetch the artifact, sets the runtime and holds the goal that the agent sees, which states the paper's claim, the expected outputs and their expected variation but never mentions the oracle or its thresholds.
+- `refs/` holds the reference results that the oracle compares against (e.g., `refs/workloads.ref.json` for `asplos25_einsum_ir`), which you produce by running the artifact yourself or take from the paper.
+- `oracles/` holds one Python class per phase (`env_setup`, `artifact_build`, `benchmark_prep`, `experiment_runs`), each built on Cupola's oracle base classes and checks.
 
 Cupola writes the starting files for you:
 
 ```bash
 uv run cupola task init --blank --id my-task --target-dir aebench/my-task
-uv run cupola task template aebench/my-task
 uv run cupola task validate aebench/my-task
 ```
 
-Then fill in `task.toml`, add the reference data to `refs/`, implement each phase's checks, and register the task in `tasks.json`. [add_task.md](add_task.md) walks through each of these steps, and `aebench/osdi24_kondo/` is a good model.
+Then fill in `task.toml`, add the reference data to `refs/`, implement each phase's checks, and register the task in `tasks.json`. [add_task.md](add_task.md) walks through each of these steps, and `aebench/osdi24_kondo/` is a complete example.
