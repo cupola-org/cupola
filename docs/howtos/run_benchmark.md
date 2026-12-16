@@ -278,8 +278,9 @@ directory, and the run prints how many were recorded and lost.
 - `--file-events filtered` (the default) drops pseudo-files, reads of
   system libraries and a process's repeated opens for reading in the kernel, `all` keeps every
   event, and `off` records none.
-- The recorder needs privileged containers and builds its own image at the first use,
-  and if it cannot start, the run continues without file events.
+- The recorder needs privileged containers and builds its own image at first use.
+  It mounts tracefs inside its container if the supplied directory has no readable
+  tracepoints. If it cannot start, the run continues without file events.
 - [records.md](../architecture/records.md#file_eventsrawtsv) describes the
   record's format and what each mode drops.
 
