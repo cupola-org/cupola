@@ -176,6 +176,15 @@ def capture_final_workspace(
 				"--pathspec-file-nul",
 				stdin=b"\0".join(os.fsencode(rel) for rel in staged),
 			)
+		# Keep the baseline blob for mode-only changes, including CRLF checkouts.
+		for rel in sorted(baseline.intersection(present).difference(changed)):
+			before_mode = before[rel].get("mode")
+			if not isinstance(before_mode, int) or before[rel].get("symlink"):
+				continue
+			executable = (workspace / rel).lstat().st_mode & stat.S_IXUSR
+			if executable != (before_mode & stat.S_IXUSR):
+				blob = git("rev-parse", "--verify", f"{commit}:{rel}").strip().decode("ascii")
+				git("update-index", "--cacheinfo", "100755" if executable else "100644", blob, rel)
 		diff = git("diff", "--cached", "--binary", "--full-index", *_SAFE_DIFF_OPTIONS, commit)
 		names = git("diff", "--cached", "--name-status", "-z", *_SAFE_DIFF_OPTIONS, commit)
 

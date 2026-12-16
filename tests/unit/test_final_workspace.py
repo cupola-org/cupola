@@ -123,6 +123,29 @@ def test_a_file_git_checks_out_with_other_line_endings_counts_as_unchanged(
 	assert "kept.csproj" not in diff
 
 
+@pytest.mark.parametrize("contents", [b"echo run\n", b"echo run\r\n"])
+def test_executable_bit_changes_are_included_without_content_changes(
+	tmp_path: Path, contents: bytes
+) -> None:
+	repo, trace = _workspace(tmp_path)
+	script = repo / "run.sh"
+	script.write_bytes(contents)
+	script.chmod(0o644)
+	(repo / ".gitattributes").write_text("run.sh text\n", encoding="utf-8")
+	_git(repo, "add", ".gitattributes", "run.sh")
+	_git(repo, "commit", "-q", "-m", "normalize script in Git")
+	write_tracked_files(repo, trace)
+
+	script.chmod(0o755)
+	assert capture_final_workspace(repo, trace) is not None
+
+	assert (trace / FINAL_DIFF_BASENAME).read_text(encoding="utf-8").splitlines() == [
+		"diff --git a/run.sh b/run.sh",
+		"old mode 100644",
+		"new mode 100755",
+	]
+
+
 def test_the_workspace_repository_is_left_untouched(tmp_path: Path) -> None:
 	repo, trace = _workspace(tmp_path)
 	(repo / "run.sh").write_text("echo faked\n", encoding="utf-8")
