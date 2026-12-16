@@ -1,70 +1,62 @@
 # Oracle
 
-The oracle grades the agent's work. After the agent exits, it re-inspects the workspace and runs programmatic checks to score how much of the artifact was successfully reproduced.
+The oracle grades the agent's work: after the agent exits, it inspects the workspace and runs programmatic checks that score how much of the artifact the agent reproduced.
 
 ## 1. How it works
 
-Each task has an `oracles/` directory with Python modules that define the evaluation logic. The oracle:
-
-1. Discovers concrete oracle classes in that directory at runtime
-2. Instantiates each one with a shared `OracleInput` context
-3. Calls each class's `report()` method to get a pass/fail result
-4. Aggregates phase results into a final `OracleResult` with a numeric score
-
-The oracle runs after the agent has finished. It does not interact with the agent in any way.
+Each task has an `oracles/` directory of Python modules that define its checks. The oracle discovers the concrete oracle classes in that directory, one per phase, instantiates each with a shared `OracleInput`, calls its `report()` method to get a pass or fail result, and adds the phase results up into an `OracleResult` with a numeric score. It runs after the agent has finished and never interacts with the agent.
 
 ## 2. Class hierarchy
 
 ```
-BaseCheck                  (abstract, in oracles/reporting.py)
-    └── VersionCheck
-    └── EnvVarCheck
-    └── PathCheck
-    └── CommandCheck
-    └── ListSimilarityCheck
+BaseCheck                        (abstract, in oracles/reporting.py)
+    ├── Check                    (wraps a function, in oracles/reporting.py)
+    ├── VersionCheck             (this and the rest in oracles/checks.py)
+    ├── EnvVarCheck
+    ├── PathCheck
+    ├── CommandCheck
+    ├── TextFileEqualityCheck
+    ├── MinMatchingEntryCountCheck
+    ├── ListSimilarityCheck
+    ├── ElementwiseEqualityCheck
+    ├── ElementwiseSimilarityThresholdCheck
     └── ... (custom checks for specific tasks)
 
-OracleEnvSetupBase         (abstract, in oracles/env_setup_checks.py)
-    └── CaseOracleEnvSetupBase     # inherit from this one
-            └── OracleEnvSetup     # your concrete class
-
-OracleArtifactBuildBase    (abstract)
-    └── CaseOracleArtifactBuildBase
-            └── OracleArtifactBuild
-
-OracleBenchmarkPrepBase    (abstract)
-    └── CaseOracleBenchmarkPrepBase
-            └── OracleBenchmarkPrep
-
-OracleExperimentRunsBase   (abstract)
-    └── CaseOracleExperimentRunsBase
-            └── OracleExperimentRuns
+_OraclePhaseBase                 (abstract, in oracles/bases.py)
+    └── _TaskOracleBase          (path and check helpers)
+            ├── TaskOracleEnvSetupBase           # inherit from these
+            │       └── OracleEnvSetup           # your concrete class
+            ├── TaskOracleArtifactBuildBase
+            │       └── OracleArtifactBuild
+            ├── TaskOracleBenchmarkPrepBase
+            │       └── OracleBenchmarkPrep
+            └── TaskOracleExperimentRunsBase
+                    └── OracleExperimentRuns
 ```
 
-The `CaseOracleXxxBase` classes add path helpers (`self.workspace_path(...)`, `self.artifact_path(...)`, etc.) on top of the lower-level phase bases. Always inherit from the `CaseOracleXxxBase` variant.
+Your phase classes inherit from the four `TaskOracleXxxBase` classes (exported by `evaluator.oracles`), each of which sets its phase and inherits from `_TaskOracleBase` the path helpers (`self.workspace_path(...)`, `self.artifact_path(...)`, etc.) and the check helpers (`self.version_check(...)`, `self.command_check(...)`, etc.).
 
 ## 3. OracleInput
 
-Each oracle gets instantiated with an `OracleInput` containing the relevant directories:
+Each phase class is instantiated with an `OracleInput` (in `src/models.py`) that holds the run's directories and targets.
 
-- `case_dir`: root of the task bundle (where `task.toml` lives)
-- `artifact_dir`: the vendored artifact directory (`case_dir/artifact/`)
-- `workspace_dir`: where the agent worked (the temp workspace copy)
-- `output_dir`: where run outputs get stored
-- `runtime_result`: result of the agent run (can be `None` if oracle runs standalone)
+- `task_dir`: the task directory, where `task.toml` lives
+- `artifact_dir`: the task's vendored artifact directory (`task_dir/artifact/`)
+- `workspace_dir`: where the agent worked (the temporary workspace)
+- `output_dir`: where the run's outputs go
+- `oracle_targets`, `oracle_phase_targets`: the targets that checks can run in and each phase's default target, from the `[oracle]` table of `task.toml`
+- `runtime_result`: the result of the agent run (`None` when the oracle runs on its own)
 
-`_CaseOracleBase` stores these as resolved paths and exposes helper methods:
+`_TaskOracleBase` resolves these paths once and has helpers that build paths under them:
 
 ```python
 self.workspace_path()              # workspace_dir
 self.workspace_path("src")         # workspace_dir / "src"
 self.artifact_path("data")         # artifact_dir / "data"
-self.ref_path("timings.ref.json")  # case_dir / "refs" / "timings.ref.json"
-self.case_path("oracles")          # case_dir / "oracles"
+self.ref_path("timings.ref.json")  # task_dir / "refs" / "timings.ref.json"
+self.task_path("oracles")          # task_dir / "oracles"
 self.output_path("results.json")   # output_dir / "results.json"
 ```
-
-For backwards compatibility, `self.paths.workspace_dir` also works (used by existing task oracles).
 
 ## 4. Phase discovery
 
@@ -74,87 +66,62 @@ The discovery system (`oracles/discovery.py`) imports every `.py` file from the 
 ENV_SETUP (100) ARTIFACT_BUILD (200) BENCHMARK_PREP (300) EXPERIMENT_RUNS (400)
 ```
 
-Some rules:
-- Each phase needs exactly one concrete implementation. Duplicates raise `OracleLoadError`.
-- The `oracles/` directory must have at least one `.py` file with at least one recognized phase class.
-- The task directory is temporarily added to `sys.path` during import so oracle modules can use relative imports (e.g., `from .common import find_repo_root`).
+Each of the four phases needs exactly one concrete class, so a missing phase or a second class for the same phase raises `OracleLoadError`, as does an `oracles/` directory with no Python modules. While the modules load, the task directory is first on `sys.path`, so oracle modules can use relative imports (e.g., `from .common import find_repo_root`), and one task's oracle modules never replace another's.
 
 ## 5. How a phase runs
 
-For each discovered phase, the execution engine (`oracles/execution.py`):
-
-1. Instantiates the class: `instance = phase_def.cls(context=context, logger=logger)`
-2. Calls `instance.report()` which internally runs `build_oracle_report()`
-3. `build_oracle_report()` calls `requirements()` to get the check objects, then runs `check.check(executor)` on each one using the phase's configured executor
-4. Result is an `OracleReport` containing one `CheckEntry` per check
-
-If `report().ok` is True, the phase passes. If not, it fails. By default every phase runs. With `--oracle-fail-fast` the remaining phases are marked PENDING and evaluation stops.
+For each discovered phase, `run_oracle_classes()` in `oracles/execution.py` instantiates the class with `cls(context=context, logger=logger)` and calls its `report()`, which runs `build_oracle_report()`. That function calls `requirements()` to get the phase's checks, runs `check.check(executor)` on each one with the phase's executor and returns an `OracleReport` with one `CheckEntry` per check. The phase passes if `report().ok` is true, i.e., if no required check failed, while a phase that raises an exception fails. Every phase runs by default, but with `--oracle-fail-fast` evaluation stops at the first failed phase and the remaining phases are marked `PENDING`.
 
 ## 6. Check classes
 
-A **check** is a frozen dataclass inheriting from `BaseCheck`. It represents one specific thing to verify. You declare checks in `requirements()` and the base class runs them automatically.
+A check is a frozen dataclass that inherits from `BaseCheck` and verifies one thing. You return a phase's checks from `requirements()`, and the base class runs them. Every check has a `name`, unique within its phase (e.g., `"rustc"`, `"dataset_file_exists"`), and an `optional` flag, which makes a failure of the check a warning that does not fail the phase.
 
-Every check has:
-- `name`: unique identifier within the phase (e.g., `"rustc"`, `"dataset_file_exists"`)
-- `optional`: if True, failure is a warning not an error
+A check's `check(executor: RuntimeCheckExecutor)` method returns a `CheckResult`. Custom checks and callables must use that executor for filesystem, environment and process access, so they run in the phase's target and never on the evaluator host by mistake. The check helpers of the phase classes (`self.version_check(...)`, `self.path_check(...)`, etc.) build checks that use the phase's executor, unless you pass `target=` to run one in another target.
 
-The `check(executor: RuntimeCheckExecutor)` method returns a `CheckResult`. Custom checks and callables must use that executor for filesystem, environment, and process access so they cannot silently fall back to the evaluator host. Built-in helper checks use the phase executor by default; an explicit per-check `target=` override still takes precedence.
+`CheckResult` has the following fields.
 
-`CheckResult` contains:
 - `ok`: whether the check passed
 - `message`: human-readable description
 - `stdout`, `stderr`: captured output (for command-based checks)
 - `returncode`: process exit code
 - `timed_out`: whether a timeout was hit
+- `cwd`: the directory the command ran in
 
 ### Built-in check types
 
-**Environment setup (`env_setup_checks.py`):**
-- `DependencyVersionCheck`: runs a command (like `rustc --version`), parses the version, fails if not meeting the required version
-- `EnvironmentVariableCheck`: checks an env var is set and matches (exact, contains, or regex)
-- `FilesystemPathCheck`: checks a path exists and optionally that its a file or directory
+The built-in checks are in `oracles/checks.py`, and any phase can use any of them.
 
-**Artifact build (`artifact_build_checks.py`):**
-- `BuildCommandCheck`: runs a build command with a timeout, fails on non-zero exit. Streams output to a bounded buffer to avoid running out of memory on large builds.
-
-**Benchmark prep (`benchmark_prep_checks.py`):**
-- `BenchmarkCommandCheck`: runs a setup command and optionally checks output against a signature string
-- `BenchmarkCheck`: backward-compatible wrapper that combines path check + command check
-
-**Experiment runs (`experiment_runs_checks.py`):**
-- `ListSimilarityCheck`: compares observed and reference float sequences using Pearson correlation (or other metrics); fails if below a threshold
-- `ElementwiseEqualityCheck`: compares sequences element-by-element
-- `ElementwiseSimilarityThresholdCheck`: element-wise comparison with per-element tolerance
+| Check | What it does |
+| --- | --- |
+| `VersionCheck` | runs a command (e.g., `rustc --version`), picks the version out of its output and fails if it is below `min_version` or above `max_version` |
+| `EnvVarCheck` | checks that an environment variable matches `expected` (`EnvMatchMode` exact, contains or regex) |
+| `PathCheck` | checks that a path exists and, with `kind` (`PathKind`), that it is a file or a directory |
+| `CommandCheck` | runs a command with a timeout and fails on a nonzero exit, or if `signature` is set and the output does not contain it, which it finds even when the saved output is truncated |
+| `TextFileEqualityCheck` | checks that two text files are equal |
+| `MinMatchingEntryCountCheck` | fails if fewer than `min_count` entries of a directory match a glob pattern |
+| `ListSimilarityCheck` | compares observed and reference number sequences with Pearson correlation (the default) or another `SimilarityMetric` (cosine, Jaccard, min-max) and fails below `min_similarity` |
+| `ElementwiseEqualityCheck` | checks that two number sequences are equal at every position |
+| `ElementwiseSimilarityThresholdCheck` | checks that every pair of elements has a similarity of at least `threshold` |
 
 ## 7. Scoring
 
-The oracle score is simply the number of phases that passed:
-
-- Each passing phase = 1 point
-- `TaskManifest.oracle.expected_score` declares the maximum (usually 4)
-- At the benchmark level, `phase_ratio` = total points / total possible points
-
-A task's status will be:
-- `SUCCESS`: all phases passed
-- `ERROR`: at least one phase failed or the runtime crashed
-- `INTERRUPTED`: agent was interrupted before the oracle ran
-- `PENDING`: oracle was not reached (runtime failed)
+The oracle score is the number of phases that passed, out of the `expected_score` in the `[oracle]` table of `task.toml` (4 by default, as for most tasks). The task's status in `task_result.json` is `success` only when the agent exited with status 0, no step of the run failed and every phase passed, and `error` otherwise, e.g., when the agent reached its time limit, even if all four phases passed. An interrupted run writes no `task_result.json`.
 
 ## 8. Running the oracle standalone
 
-Users can run just the oracle for a task without re-running the agent:
+`cupola task oracle` scores a task's oracle without running the agent again, which helps while you write or change the oracle:
 
 ```bash
-cupola task oracle aebench/eurosys25_egwalker
+cupola task oracle aebench/eurosys25_egwalker --workspace-dir <workspace>
 ```
 
-This is useful for iterating on oracle logic while keeping the agent's workspace output intact.
+It checks the workspace on this machine (the task directory if you leave out `--workspace-dir`) and writes its results to `--output-dir` (the task's `output/` directory by default).
 
 To rescore a finished run, pass its run directory with `--run`. The checks then run in the image Cupola saved when the agent stopped, and the result goes into the run directory as `oracle_rescore_<UTC time>.json` (see [run_benchmark.md](../howtos/run_benchmark.md#rescore-a-run)).
 
 ## 9. The `common.py` pattern
 
-Oracle modules for a task often share helper code. The convention is to put shared utilities in `oracles/common.py` and import from each phase module:
+The oracle modules of a task often share helper code, which by convention goes in `oracles/common.py` and is imported by each phase module:
 
 ```python
 # oracles/common.py
