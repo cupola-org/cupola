@@ -22,7 +22,7 @@ gpu = false
 interactive = false
 
 [run.artifact_requirements]
-docker = true
+docker = false
 compose = false
 
 [run.prompt]
