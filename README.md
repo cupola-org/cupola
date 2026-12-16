@@ -1,4 +1,4 @@
-# Cupola
+# Cupola: a platform for running AI agents while observing and evaluating their behavior
 
 <p align="center">
 <a href="#1-overview">Overview</a> | <a href="#2-requirements">Requirements</a> | <a href="#3-getting-started">Getting started</a> | <a href="#4-running-a-task">Running a task</a> | <a href="#5-choosing-and-running-other-tasks">Other tasks</a> | <a href="#6-adding-a-new-task">Adding a task</a> | <a href="#7-development">Development</a> | <a href="#8-known-issues">Known issues</a>
@@ -21,7 +21,7 @@ A score of 4/4 indicates all derived checks passed successfully and results are 
 
 A score, however, says nothing about how the agent reached it. When an artifact is hard to reproduce, agents sometimes resort to fabrication, e.g., an agent facing an experiment that runs for hours may shrink its workload until it finishes in minutes, and then report the numbers as if they came from the full run. The agent's own log (its *trajectory*) is not enough to catch such cases, since it records the tool calls the agent made and the output it saw, but not what the programs it started did afterwards. For this reason, `cupola task monitor`, which takes the same options as `cupola task run`, also records the run from outside the agent.
 
-It does so with three monitors whose records overlap by design, namely (1) the shell monitor (cush), which records every command the agent runs, with its arguments, parent processes and output, (2) the eBPF monitor, which records from the kernel the files each process opens and the programs it starts, including those that bypass the shell, and (3) the workspace monitor, which records the files the run changed. Since the shell and eBPF monitors identify processes the same way, their records can be joined into a chain of custody for each result file, which reviewers can follow back to the command that produced it. [docs/architecture/runtime.md](docs/architecture/runtime.md#monitors) describes each monitor in detail.
+It does so with three monitors whose records overlap by design, namely (1) the shell monitor (`cush`), which records every command the agent runs, with its arguments, parent processes and output, (2) the eBPF monitor, which records from the kernel the files each process opens and the programs it starts, including those that bypass the shell, and (3) the workspace monitor, which records the files the run changed. Since the shell and eBPF monitors identify processes the same way, their records can be joined into a chain of custody for each result file, which reviewers can follow back to the command that produced it. [docs/architecture/runtime.md](docs/architecture/runtime.md#monitors) describes each monitor in detail.
 
 Users who want to run a task should start with "[Requirements](README.md#2-requirements)", "[Getting started](README.md#3-getting-started)", and "[Running a task](README.md#4-running-a-task)", or, on a new machine, follow [docs/howtos/step_by_step.md](docs/howtos/step_by_step.md), which installs Cupola, runs one task, and shows how to read its results. Those who want to add a task or an agent should see "[Adding a new task](README.md#6-adding-a-new-task)" and "[Agents](README.md#24-agents)", and those who want to change Cupola itself, "[Development](README.md#7-development)". [docs/README.md](docs/README.md) lists the rest of the documentation, i.e., the architecture notes and the how-to guides.
 
@@ -41,7 +41,7 @@ The Docker image also builds for arm64, although we have not tested Cupola on ar
 * `git` 2.53.0
 * [`uv`](https://docs.astral.sh/uv/) 0.12.23, which also installs Python if needed
 * Python 3.12, which `uv` installs in step 2 of "[Getting started](README.md#3-getting-started)"
-* Rust 1.83 (`cargo`), only for running the shell monitor (cush) tests (see "[Tests](README.md#74-tests)")
+* Rust 1.83 (`cargo`), only for running the shell monitor (`cush`) tests (see "[Tests](README.md#74-tests)")
 
 On a new Ubuntu 26.04 machine, users can install Docker by following [Docker's guide for Ubuntu](https://docs.docker.com/engine/install/ubuntu/), and `git`, `curl`, and `uv` with the commands below, where the last line adds `uv` to the current shell (new shells find it on their own):
 ```bash
@@ -54,7 +54,7 @@ Docker is needed only to build the image and to run tasks, so users can install 
 
 ### 2.3 Hardware
 
-* 64 CPU cores, 187 GB of RAM, and 210 GB of disk space ([Chameleon Cloud](https://www.chameleoncloud.org/) bare-metal instances, which is why some guides use `cc@<floating-ip>` addresses)
+* 64 CPU cores, 192 GB of RAM, and 420 GB of disk space (i.e., a typical [Chameleon Cloud](https://www.chameleoncloud.org/) bare-metal instances)
 
 Cupola itself is lightweight, but the artifacts it runs are often not, since their experiments can take hours of CPU time, a lot of memory, and tens of GB of disk space, on top of the roughly 9 GB of the Docker image that agents run in and the files that every run leaves behind (see "[Disk usage](README.md#81-disk-usage)"). Since some tasks need more than the machine above, users should check the artifact's own instructions before running a task.
 
