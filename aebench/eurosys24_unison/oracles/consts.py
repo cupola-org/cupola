@@ -64,7 +64,7 @@ RUN_KEY_BY_SIM_CLUSTER: dict[tuple[str, int], str] = {
     ("default", 4): "default_c4",
 }
 
-# Flow monitor metrics for the reduced workload based on Table 2. Skip wall-clock time.
+# Flow monitor metrics for the five-second accuracy workload. Skip wall-clock time.
 METRIC_KEYS = (
     "flow_count",
     "fflow_count",

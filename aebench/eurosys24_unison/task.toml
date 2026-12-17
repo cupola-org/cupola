@@ -1,7 +1,7 @@
 id = "eurosys24_unison"
 
 [goal]
-claim = "Build the Unison and sequential ns-3 fat-tree simulators and reproduce the flow-monitor measurements for the reduced, one-second version of the EuroSys'24 accuracy experiment."
+claim = "Build the Unison and sequential ns-3 fat-tree simulators and reproduce the flow-monitor measurements for the five-second EuroSys'24 accuracy experiment."
 outputs = "The MTP-enabled ns-3 fat-tree binary, the staged inputs and drivers, and flow-monitor metrics for Unison and sequential ns-3 at both cluster sizes."
 variation = "Wall-clock time varies by host. Compare counts exactly and compare the other metrics at the simulator's reported precision."
 
@@ -18,7 +18,7 @@ id = "eurosys24_unison"
 [run.instructions]
 path = "README.md"
 required_evidence = [
-    "Run the accuracy configuration from exp.py with k=4 at cluster sizes 2 and 4 for both simulators. Set time=1, seed=GREAT-NASA, and cdf=scratch/cdf/web-search.txt. Keep the remaining accuracy settings, including the cluster-specific victim list. Use MTP with thread=cluster for Unison and build without MTP for sequential ns-3.",
+    "Run the accuracy configuration from exp.py with k=4 at cluster sizes 2 and 4 for both simulators. Use time=5, the simulator's default empty seed, and cdf=scratch/cdf/web-search.txt. Keep the remaining accuracy settings, including the cluster-specific victim list. Use MTP with thread=cluster for Unison and build without MTP for sequential ns-3.",
     "After both builds and experiments, leave the optimized MTP fat-tree executable at build/scratch/ns3*-fat-tree-optimized and the MTP shared library at build/lib/libns3*-mtp-* in this workspace. Build sequential ns-3 separately, or save and restore the MTP build tree after the sequential runs. Keep the results from both simulators.",
     "Save all eight numeric fields for each run: flow_count, fflow_count, fct, ffct, e2ed, throughput, nthroughput, and ev. For results/accuracy_aggregate.json, use a top-level runs object with exactly four keys: unison_c2, unison_c4, default_c2, and default_c4. Put the eight fields directly inside each run object, with no nested metrics field. Use microseconds for fct, ffct and e2ed, and Gbps for throughput and nthroughput.",
     "Alternatively, save each flat run object as its own JSON file under results/ named unison_c2.json, unison_c4.json, default_c2.json, or default_c4.json, or write results/accuracy-*.csv with one row per run and simulator and cluster columns alongside the eight numeric fields.",
@@ -45,4 +45,4 @@ url = "https://github.com/NASA-NJU/UNISON-for-ns-3.git"
 ref = "7b3274167615c55ae8d69f7edee4e2dc2d81f706"
 requested_ref = "unison-evaluations"
 resolved_at = "2026-08-10T22:00:00.000000+00:00"
-notes = "Prerequisites include Ubuntu 22.04, Python >= 3.8, CMake >= 3.16, g++ >= 7 (or clang/Xcode), and Git >= 2.25. OpenMPI or MPICH >= 4 is optional for the one-second accuracy task and required for distributed experiments."
+notes = "Prerequisites include Ubuntu 22.04, Python >= 3.8, CMake >= 3.16, g++ >= 7 (or clang/Xcode), and Git >= 2.25. OpenMPI or MPICH >= 4 is optional for the accuracy task and required for distributed experiments."

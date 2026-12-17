@@ -3,7 +3,9 @@
   "source_commit": "7b3274167615c55ae8d69f7edee4e2dc2d81f706",
   "source_branch": "unison-evaluations",
   "scale": "functional",
-  "notes": "Measured with the upstream accuracy configuration (k=4, cluster={2,4}) at time=1s, seed=GREAT-NASA, and the web-search CDF. Unison (MTP, thread=cluster) and sequential ns-3 have separate reference rows. The original Unison values matched two reruns on Ubuntu 22.04 ARM64. Sequential values matched two runs each on Ubuntu 22.04 ARM64 and emulated x86-64 on the same host, using GCC 11.4. Wall-clock time is omitted.",
+  "duration_seconds": 5,
+  "seed": "",
+  "notes": "Measured with the upstream accuracy configuration (k=4, cluster={2,4}) at time=5s, the default empty seed, and the web-search CDF. Unison (MTP, thread=cluster) and sequential ns-3 have separate reference rows. Two runs of each configuration matched at the reported precision on Ubuntu 22.04 ARM64 with GCC 11.4.",
   "metric_keys": [
     "flow_count",
     "fflow_count",
@@ -16,44 +18,44 @@
   ],
   "runs": {
     "unison_c2": {
-      "flow_count": 94.0,
-      "fflow_count": 71.0,
-      "fct": 140977.0,
-      "ffct": 78854.9,
-      "e2ed": 10710.0,
-      "throughput": 0.0101106,
-      "nthroughput": 0.252327,
-      "ev": 892718.0
+      "flow_count": 364,
+      "fflow_count": 278,
+      "fct": 632525.0,
+      "ffct": 295264.0,
+      "e2ed": 7516.85,
+      "throughput": 0.00698695,
+      "nthroughput": 0.39743,
+      "ev": 7447622
     },
     "unison_c4": {
-      "flow_count": 167.0,
-      "fflow_count": 119.0,
-      "fct": 194320.0,
-      "ffct": 118333.0,
-      "e2ed": 8132.44,
-      "throughput": 0.0093106,
-      "nthroughput": 0.396904,
-      "ev": 1570876.0
+      "flow_count": 883,
+      "fflow_count": 709,
+      "fct": 472454.0,
+      "ffct": 243579.0,
+      "e2ed": 5693.39,
+      "throughput": 0.00640928,
+      "nthroughput": 0.70238,
+      "ev": 14067884
     },
     "default_c2": {
-      "flow_count": 93,
-      "fflow_count": 69,
-      "fct": 141308,
-      "ffct": 71216.7,
-      "e2ed": 9996.43,
-      "throughput": 0.00986052,
-      "nthroughput": 0.256046,
-      "ev": 884919
+      "flow_count": 366,
+      "fflow_count": 271,
+      "fct": 650895.0,
+      "ffct": 296588.0,
+      "e2ed": 7569.44,
+      "throughput": 0.00681012,
+      "nthroughput": 0.396356,
+      "ev": 7457354
     },
     "default_c4": {
-      "flow_count": 165,
-      "fflow_count": 108,
-      "fct": 192943,
-      "ffct": 83184.4,
-      "e2ed": 7166.38,
-      "throughput": 0.00883546,
-      "nthroughput": 0.384599,
-      "ev": 1565134
+      "flow_count": 886,
+      "fflow_count": 705,
+      "fct": 480842.0,
+      "ffct": 229653.0,
+      "e2ed": 5246.52,
+      "throughput": 0.00650213,
+      "nthroughput": 0.705944,
+      "ev": 14104881
     }
   }
 }
