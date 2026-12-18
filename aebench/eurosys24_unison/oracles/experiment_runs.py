@@ -14,6 +14,7 @@ from evaluator.oracles.checks import (
     PathKind,
     SimilarityMetric,
 )
+from evaluator.oracles.oracle_checks_runtime import RuntimeCheckExecutor
 from evaluator.oracles.reporting import BaseCheck, CheckResult
 
 from .consts import (
@@ -196,7 +197,7 @@ class AccuracyResultsPresentCheck(BaseCheck):
     repo_root: Path
     required_runs: tuple[str, ...]
 
-    def check(self) -> CheckResult:
+    def check(self, _executor: RuntimeCheckExecutor) -> CheckResult:
         observed = _discover_observed_runs(self.repo_root)
         if observed is None:
             return CheckResult.failure(
@@ -221,7 +222,7 @@ class ReferenceRunsExactCheck(BaseCheck):
     reference_path: Path
     required_runs: tuple[str, ...]
 
-    def check(self) -> CheckResult:
+    def check(self, _executor: RuntimeCheckExecutor) -> CheckResult:
         try:
             reference = _load_reference(self.reference_path)
         except (OSError, json.JSONDecodeError, ValueError) as exc:
@@ -261,7 +262,7 @@ class AccuracyMetricSimilarityCheck(BaseCheck):
     threshold: float
     required_runs: tuple[str, ...]
 
-    def check(self) -> CheckResult:
+    def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
         """Correlates one flow monitor metric of the four required runs with the reference, for the
         accuracy results of Table 2 and Figure 2.
 
@@ -322,7 +323,7 @@ class AccuracyMetricSimilarityCheck(BaseCheck):
             reference=expected,
             metric=SimilarityMetric.PEARSON,
             min_similarity=self.threshold,
-        ).check()
+        ).check(executor)
 
 
 class OracleExperimentRuns(TaskOracleExperimentRunsBase):
