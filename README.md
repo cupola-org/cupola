@@ -37,7 +37,7 @@ The Docker image also builds for arm64, although we have not tested Cupola on ar
 
 ### 2.2 Software
 
-* Docker 29.10.1, with the current user in the `docker` group (`sudo usermod -aG docker "$USER"`, then log out and back in), since Cupola calls `docker` without `sudo`
+* Docker 29.10.1, with the current user in the `docker` group (`sudo usermod -aG docker "$USER"`, then `newgrp docker` or reconnect over SSH), since Cupola calls `docker` without `sudo`
 * `git` 2.53.0
 * [`uv`](https://docs.astral.sh/uv/) 0.12.23, which also installs Python if needed
 * Python 3.12, which `uv` installs in step 2 of "[Getting started](README.md#3-getting-started)"
@@ -48,7 +48,7 @@ On a new Ubuntu 26.04 machine, users can install Docker by following [Docker's g
 sudo apt-get update
 sudo apt-get install -y git curl ca-certificates
 curl -LsSf https://astral.sh/uv/install.sh | sh
-source "$HOME/.local/bin/env"
+export PATH="$HOME/.local/bin:$PATH"
 ```
 Docker is needed only to build the image and to run tasks, so users can install Cupola, validate tasks, and run the checks in "[Development](README.md#7-development)" before setting it up. [docs/howtos/step_by_step.md](docs/howtos/step_by_step.md) walks through the whole installation, with a check after every step.
 

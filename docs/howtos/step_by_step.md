@@ -23,9 +23,10 @@ Install Docker with [Docker's guide for Ubuntu](https://docs.docker.com/engine/i
 
 ```bash
 sudo usermod -aG docker "$USER"
+newgrp docker
 ```
 
-Log out and back in for the group to take effect, then check that `docker run --rm hello-world` prints `Hello from Docker!`.
+The group only applies to shells started after `usermod`, so `newgrp docker` starts a shell that has it, and you continue the guide in that shell. Disconnecting and connecting again over SSH (or logging out and back in) has the same effect for every new shell, but inside `tmux` run `tmux kill-server` first, since its sessions keep the old groups. Then check that `docker run --rm hello-world` prints `Hello from Docker!`.
 
 ## 3. Install uv
 
@@ -33,10 +34,10 @@ Log out and back in for the group to take effect, then check that `docker run --
 
 ```bash
 curl -LsSf https://astral.sh/uv/install.sh | sh
-source "$HOME/.local/bin/env"
+export PATH="$HOME/.local/bin:$PATH"
 ```
 
-The installer puts `uv` in `$HOME/.local/bin` and adds that directory to your `PATH` for new shells, while the second line adds it for the current shell. Check that `uv --version` prints `uv 0.12.23` or newer.
+The installer puts `uv` in `$HOME/.local/bin`, and the second line adds that directory to your `PATH` in the current shell, which new shells do on their own. Check that `uv --version` prints `uv 0.12.23` or newer.
 
 ## 4. Clone Cupola and install its dependencies
 
@@ -157,7 +158,7 @@ Build the Docker image that agents run in:
 docker build -t agent-env:latest .
 ```
 
-The image is about 9 GB, and the first build takes several minutes. A run uses the image as it was last built, so rebuild it after every `git pull`.
+The image is about 9 GB, and the first build takes several minutes. A run uses the image as it was last built, so rebuild it after every `git pull`. If the build fails with `permission denied while trying to connect to the docker API`, your shell is not in the `docker` group yet, and step 2 shows how to fix it.
 
 ## 8. Run the task
 
