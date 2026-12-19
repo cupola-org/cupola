@@ -11,8 +11,10 @@ from pathlib import Path
 
 import pytest
 
+from models import CommandMonitorInfo
 from runtime import workspace_capture
 from runtime.monitors.cush.recorder import TRACE_META_BASENAME, write_trace_meta
+from runtime.monitors.workspace import monitor as workspace_monitor
 from runtime.workspace_capture import (
 	FINAL_DIFF_BASENAME,
 	FINAL_FILES_BASENAME,
@@ -203,6 +205,64 @@ def _archive_names(path: Path) -> set[str]:
 		path = listing
 	with tarfile.open(path) as archive:
 		return set(archive.getnames())
+
+
+def test_a_failed_diff_keeps_the_archive_and_records_the_error(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	repo, trace = _workspace(tmp_path)
+	(repo / "run.sh").write_text("echo sk-live-0123456789\n", encoding="utf-8")
+
+	def fail(*_: object) -> None:
+		raise RuntimeError("git add failed: fatal: sk-live-0123456789")
+
+	monkeypatch.setattr(workspace_capture, "_write_final_diff", fail)
+
+	info = capture_final_workspace(repo, trace, {"KEY": "sk-live-0123456789"})
+
+	assert info is not None
+	assert (info.diff_path, info.files_path) == (None, None)
+	assert info.error == "final diff failed: git add failed: fatal: [REDACTED:KEY]"
+	assert info.workspace_path is not None
+	assert "run.sh" in _archive_names(Path(info.workspace_path))
+
+
+def test_a_failed_archive_keeps_the_diff_and_records_the_error(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	repo, trace = _workspace(tmp_path)
+	(repo / "run.sh").write_text("echo faked\n", encoding="utf-8")
+
+	def fail(workspace: Path, trace_dir: Path) -> Path:
+		(trace_dir / workspace_capture.FINAL_WORKSPACE_BASENAME).write_bytes(b"partial")
+		raise OSError("disk full")
+
+	monkeypatch.setattr(workspace_capture, "_archive_workspace", fail)
+
+	info = capture_final_workspace(repo, trace)
+
+	assert info is not None
+	assert info.error == "archive failed: disk full"
+	assert info.workspace_path is None
+	assert not (trace / workspace_capture.FINAL_WORKSPACE_BASENAME).exists()
+	assert set(_entries(trace)) == {"run.sh"}
+	assert "echo faked" in (trace / FINAL_DIFF_BASENAME).read_text(encoding="utf-8")
+
+
+def test_the_monitor_reports_a_capture_that_raised(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	def fail(*_: object) -> None:
+		raise ValueError("bad tracked_files.json")
+
+	monkeypatch.setattr(workspace_monitor, "capture_final_workspace", fail)
+	monitor = workspace_monitor.WorkspaceMonitor(tmp_path, workspace=tmp_path, secrets=dict)
+
+	monitor.capture(None)
+	info = monitor.report(CommandMonitorInfo(run_token="a1b2c3d4", trace_path="commands.jsonl"))
+
+	assert info is not None and info.final_content is not None
+	assert info.final_content.error == "ValueError: bad tracked_files.json"
 
 
 def test_no_baseline_commit_writes_nothing(tmp_path: Path) -> None:

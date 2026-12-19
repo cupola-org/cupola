@@ -563,6 +563,8 @@ def _task_run(args: argparse.Namespace) -> int:
 				f"{tracked.deleted_count} deleted, {tracked.mode_changed_count} mode changed "
 				f"of {tracked.tracked} ({tracked.diff_path})"
 			)
+		if monitor.final_content is not None and monitor.final_content.error is not None:
+			print(f"Final workspace capture failed: {monitor.final_content.error}")
 		if monitor.system_files is not None:
 			system = monitor.system_files
 			print(

@@ -18,6 +18,7 @@ import tarfile
 import tempfile
 from collections.abc import Iterator, Mapping
 from pathlib import Path
+from typing import Any
 
 from models import FinalContentInfo, SystemFilesCheck, TrackedFilesCheck
 from trace_viewer.exporter import redact_secrets
@@ -143,9 +144,9 @@ def capture_final_workspace(
 ) -> FinalContentInfo | None:
 	"""Writes final.diff against the baseline commit, final_files.json and an archive.
 
-	The diff is built in a scratch repository that borrows the workspace's objects, so the
-	workspace's .git is only read. Values of secrets are replaced with [REDACTED:<NAME>] in the
-	diff.
+	The archive does not depend on the diff, so a failure of one leaves the other in place, and
+	the returned error field says what failed. Values of secrets are replaced with
+	[REDACTED:<NAME>] in the diff and the error.
 	"""
 	try:
 		recorded = json.loads((trace_dir / TRACKED_FILES_BASENAME).read_text(encoding="utf-8"))
@@ -156,6 +157,44 @@ def capture_final_workspace(
 	if not commit or not objects.is_dir():
 		return None
 
+	errors: list[str] = []
+	try:
+		info = _write_final_diff(workspace, trace_dir, recorded, objects, secrets)
+	except Exception as error:
+		logger.warning("failed to write the final diff of %s", workspace, exc_info=True)
+		info = FinalContentInfo()
+		errors.append(f"final diff failed: {error}")
+	try:
+		archive = _archive_workspace(workspace, trace_dir)
+	except Exception as error:
+		logger.warning("failed to archive the final workspace %s", workspace, exc_info=True)
+		# A partly written archive would look complete.
+		for name in (FINAL_WORKSPACE_BASENAME, FINAL_WORKSPACE_GZIP_BASENAME):
+			(trace_dir / name).unlink(missing_ok=True)
+		errors.append(f"archive failed: {error}")
+	else:
+		info = info.model_copy(update={"workspace_path": str(archive)})
+	if errors:
+		message = "; ".join(errors)
+		info = info.model_copy(
+			update={"error": redact_secrets(message, secrets) if secrets else message}
+		)
+	return info
+
+
+def _write_final_diff(
+	workspace: Path,
+	trace_dir: Path,
+	recorded: Mapping[str, Any],
+	objects: Path,
+	secrets: Mapping[str, str] | None,
+) -> FinalContentInfo:
+	"""Writes final.diff and final_files.json.
+
+	The diff is built in a scratch repository that borrows the workspace's objects, so the
+	workspace's .git is only read.
+	"""
+	commit = recorded["commit"]
 	present, omitted, nested = _final_paths(workspace)
 	before = recorded.get("files") or {}
 	# Unchanged since the baseline, even if its bytes differ from the commit's because git converts
@@ -227,16 +266,9 @@ def capture_final_workspace(
 	files_path = trace_dir / FINAL_FILES_BASENAME
 	files_path.write_text(json.dumps(entries, indent=1), encoding="utf-8")
 
-	try:
-		archive = _archive_workspace(workspace, trace_dir)
-	except (OSError, subprocess.SubprocessError, tarfile.TarError):
-		logger.warning("failed to archive the final workspace %s", workspace, exc_info=True)
-		archive = None
-
 	return FinalContentInfo(
 		diff_path=str(diff_path),
 		files_path=str(files_path),
-		workspace_path=None if archive is None else str(archive),
 		files=len(entries),
 		omitted=sum(1 for entry in entries if entry["reason_omitted"] is not None),
 		bytes=len(diff),

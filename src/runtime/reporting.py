@@ -181,9 +181,13 @@ def write_run_report(report_path: Path, result: RunResult, agent_summary: str) -
 		)
 	final = result.command_monitor.final_content if result.command_monitor else None
 	if final is not None:
-		lines.append(
-			f"- Final diff: `{final.diff_path}` (`{final.files}` files, `{final.omitted}` omitted)"
-		)
+		if final.diff_path is not None:
+			lines.append(
+				f"- Final diff: `{final.diff_path}` (`{final.files}` files, "
+				f"`{final.omitted}` omitted)"
+			)
+		if final.error is not None:
+			lines.append(f"- Final workspace capture failed: `{final.error}`")
 	system = result.command_monitor.system_files if result.command_monitor else None
 	if system is not None:
 		lines.extend(

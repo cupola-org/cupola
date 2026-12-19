@@ -206,12 +206,13 @@ One JSON object per line, and one line for each run written to this directory.
 | `command_monitor.system_files.executables_count` | changed files in program directories such as `/usr/bin` |
 | `command_monitor.system_files.python_startup_count` | changed Python startup files |
 | `command_monitor.system_files.etc_count` | changed files under `/etc` |
-| `command_monitor.final_content.diff_path` | the path of `final.diff` |
-| `command_monitor.final_content.files_path` | the path of `final_files.json` |
+| `command_monitor.final_content.diff_path` | the path of `final.diff`; null when writing it failed |
+| `command_monitor.final_content.files_path` | the path of `final_files.json`; null when writing it failed |
 | `command_monitor.final_content.workspace_path` | the path of the workspace archive; null when writing it failed |
 | `command_monitor.final_content.files` | the number of entries in `final_files.json` |
 | `command_monitor.final_content.omitted` | of those, the entries left out of `final.diff` |
 | `command_monitor.final_content.bytes` | the size of `final.diff`, in bytes |
+| `command_monitor.final_content.error` | why the diff or the archive could not be written; null when both were |
 | `command_monitor.workdir_snapshots.index_path` | the path of `workdir_snapshots.jsonl` |
 | `command_monitor.workdir_snapshots.snapshot_dir` | where the snapshots are kept, beside the workspace |
 | `command_monitor.workdir_snapshots.count` | snapshots taken successfully |
@@ -254,7 +255,7 @@ Each part of `command_monitor` is null if its record is missing.
 | `# AE Report: <task>` | the title |
 | `- Status:` to `- Agent messages:` | the main fields of `result.jsonl`, one per line |
 | `- Commands running at monitor stop:` | with monitors: the shells still running when the agent finished |
-| `## Artifact Files` | counts from `tracked_files_diff.json`, and the number of files in `final.diff` |
+| `## Artifact Files` | counts from `tracked_files_diff.json`, the number of files in `final.diff`, and why capturing the final workspace failed, if it did |
 | `## Container System Files` | counts from `system_files_diff.json` |
 | `## Workdir Snapshots` | with `--workdir-snapshots`: the snapshot counts and paths |
 | `## File Events` | the eBPF recorder's status, event count and lost events |
@@ -485,6 +486,11 @@ nested repository is any directory inside the workspace with a `.git` file or
 directory of its own, such as a checked out submodule or a clone, and
 `final_files.json` lists it as one entry instead.
 
+`final.diff` and `final_files.json` are written together, and the archive
+separately, so when one fails the other is still written. The run records the
+failure in `command_monitor.final_content.error` of `result.jsonl`, the report
+and the summary that `cupola task run` prints.
+
 ### 22. `final_files.json`
 
 A JSON list, one entry per changed file, sorted by path.
@@ -516,6 +522,7 @@ records is left out, even if files inside it changed, so look in
 | left out | files named like `.env*`, `*.pem` or `id_*` |
 | size limit | files stop being added once their total size reaches 2 GiB |
 | format | a tar archive compressed with zstd; `final_workspace.tar.gz` when zstd is missing |
+| failure | no archive is left behind, and `command_monitor.final_content.error` says why; it is still written when `final.diff` fails |
 
 ### 24. `oracle_rescore_<time>.json`
 

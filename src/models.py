@@ -351,10 +351,13 @@ class SystemFilesCheck(_Model):
 
 
 class FinalContentInfo(_Model):
-	diff_path: str
-	files_path: str
+	# None when final.diff and final_files.json could not be written.
+	diff_path: str | None = None
+	files_path: str | None = None
 	# None when the archive could not be written.
 	workspace_path: str | None = None
+	# Why a part of the capture failed. None when every part was written.
+	error: str | None = None
 	# Entries of final_files.json, and how many of them are not in the diff.
 	files: int = 0
 	omitted: int = 0
