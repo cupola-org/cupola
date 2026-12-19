@@ -352,7 +352,7 @@ the rest.
 | `monitors.timing.includes_children` | always `true`: the times cover the processes the shell started |
 | `monitors.file_snapshot.scope` | `tracked+untracked` when `tracked_files.json` exists; `workspace` otherwise |
 | `monitors.file_snapshot.created` | files the shell created; with `tracked+untracked`, files in `tracked_files.json` only |
-| `monitors.file_snapshot.modified` | files whose size, times or inode changed |
+| `monitors.file_snapshot.modified` | files whose size, modification time, inode or permissions changed, and files whose ctime alone changed if their SHA-256 differs from the last one known (from `tracked_files.json` or an earlier command), so a hard link or `chown` does not count but a same-size edit that puts the old modification time back does; a file with no known checksum is only hashed for next time, and one with a known checksum that cannot be hashed again (too large or out of time) is listed |
 | `monitors.file_snapshot.deleted` | files the shell deleted |
 | `monitors.file_snapshot.created_untracked` | created files outside `tracked_files.json` |
 | `monitors.file_snapshot.modified_untracked` | changed files outside `tracked_files.json` |
@@ -664,6 +664,11 @@ Times are monotonic nanoseconds (`ns`), and a path comes last and is kept whole
 even if it holds a tab. The recorder records opens but neither closes nor
 individual reads and writes, and it misses overlayfs's own open of the file
 beneath an overlay.
+
+The kernel hands events to bpftrace through a 64 MiB ring buffer, four times the
+largest one bpftrace picks on its own, set with `BPFTRACE_PERF_RB_PAGES` on the
+recorder container (`RING_BUFFER_BYTES` in `recorder.py`). Events that arrive
+while the buffer is full are dropped, and the `lost` line counts them.
 
 ### Modes
 
