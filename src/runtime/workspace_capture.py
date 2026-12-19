@@ -22,6 +22,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from evaluator.oracles.tool_lookup import HOME_TOOL_DIRS
 from models import FinalContentInfo, SystemFilesCheck, TrackedFilesCheck
 from trace_viewer.exporter import redact_secrets
 
@@ -701,11 +702,15 @@ def _fill_archive(archive: tarfile.TarFile, workspace: Path) -> None:
 		logger.warning("final workspace archive is capped; %d files left out", skipped)
 
 
-def check_system_files(container: str, trace_dir: Path) -> SystemFilesCheck | None:
+def check_system_files(
+	container: str, trace_dir: Path, home: str | None = None
+) -> SystemFilesCheck | None:
 	"""Records the executables, Python startup hooks and /etc files the container changed.
 
 	Each entry is the kind docker diff reports, A added, C changed or D deleted, and the path,
-	relative to the image the container started from.
+	relative to the image the container started from. The executables include those in the tool
+	directories of the agent's home, such as ~/.local/bin, since the oracle's tool lookup searches
+	them too.
 	"""
 	try:
 		result = subprocess.run(
@@ -729,6 +734,9 @@ def check_system_files(container: str, trace_dir: Path) -> SystemFilesCheck | No
 	]
 	# A directory is listed as changed whenever an entry inside it is.
 	parents = {os.path.dirname(path) for _, path in entries}
+	executable_dirs = set(_EXECUTABLE_DIRS)
+	if home is not None:
+		executable_dirs.update(str(PurePosixPath(home) / rel) for rel in HOME_TOOL_DIRS)
 	executables: list[str] = []
 	python_startup: list[str] = []
 	etc: list[str] = []
@@ -736,7 +744,7 @@ def check_system_files(container: str, trace_dir: Path) -> SystemFilesCheck | No
 		if path in parents or path in _CUPOLA_INSTALLED_PATHS:
 			continue
 		entry = f"{kind} {path}"
-		if os.path.dirname(path) in _EXECUTABLE_DIRS:
+		if os.path.dirname(path) in executable_dirs:
 			executables.append(entry)
 		elif _is_python_startup_hook(path):
 			python_startup.append(entry)

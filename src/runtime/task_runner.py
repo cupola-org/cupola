@@ -109,6 +109,8 @@ class _TaskRunner:
 		# The run.prepare.remove paths deleted from the workspace before the agent starts.
 		self.removed_before_run: list[str] = []
 		self.agent_support_dir: Path | None = None
+		# The agent's home directory as the agent sees it, /home/agent in its container.
+		self.agent_home: str | None = None
 		self.runtime: BenchRuntime | None = None
 		self.session: RunSession | None = None
 		# The active monitors, in the order they are driven. See _select_monitors.
@@ -252,6 +254,7 @@ class _TaskRunner:
 				if self.run_config.runtime.mode == RuntimeMode.LOCAL
 				else "/home/agent"
 			)
+			self.agent_home = runtime_agent_home
 
 			prompt_append = (
 				self.options.prompt_append
@@ -670,6 +673,7 @@ class _TaskRunner:
 			workspace=cast(Path, self.workspace),
 			secrets=self._agent_secrets,
 			removed_before_run=self.removed_before_run,
+			agent_home=self.agent_home,
 		)
 		return [commands, file_events, workspace]
 

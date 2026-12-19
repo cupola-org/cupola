@@ -41,9 +41,12 @@ class WorkspaceMonitor(Monitor):
 		workspace: Path,
 		secrets: Callable[[], Mapping[str, str]],
 		removed_before_run: Sequence[str] = (),
+		agent_home: str | None = None,
 	) -> None:
 		self.trace_dir = trace_dir
 		self.workspace = workspace
+		# The agent's home inside its container, whose tool directories count as program directories.
+		self.agent_home = agent_home
 		# The run.prepare.remove paths, which the agent did not delete.
 		self.removed_before_run = tuple(removed_before_run)
 		# The values redacted from final.diff, read when the workspace is captured.
@@ -79,7 +82,7 @@ class WorkspaceMonitor(Monitor):
 		if container is not None:
 			self.system_files = _attempt(
 				"check the container's system files",
-				lambda: check_system_files(container, self.trace_dir),
+				lambda: check_system_files(container, self.trace_dir, self.agent_home),
 			)
 		secrets: Mapping[str, str] = {}
 		try:

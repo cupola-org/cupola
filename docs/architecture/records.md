@@ -210,7 +210,7 @@ One JSON object per line, and one line for each run written to this directory.
 | `command_monitor.tracked_files.mode_changed_count` | of those, the files whose permissions changed |
 | `command_monitor.system_files.diff_path` | the path of `system_files_diff.json` |
 | `command_monitor.system_files.changed` | all paths the container added, changed or deleted |
-| `command_monitor.system_files.executables_count` | changed files in program directories such as `/usr/bin` |
+| `command_monitor.system_files.executables_count` | changed files in program directories such as `/usr/bin` or the agent's `~/.local/bin` |
 | `command_monitor.system_files.python_startup_count` | changed Python startup files |
 | `command_monitor.system_files.etc_count` | changed files under `/etc` |
 | `command_monitor.final_content.diff_path` | the path of `final.diff`; null when writing it failed |
@@ -468,9 +468,12 @@ could change a check's result. Each entry is `A` (added), `C` (changed) or `D`
 | Field | What it means |
 | --- | --- |
 | `changed` | the number of paths the container changed, compared with the image it started from |
-| `executables` | changes in program directories: `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, `/usr/local/sbin` |
+| `executables` | changes in program directories: `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, `/usr/local/sbin`, and the agent's `~/.local/bin`, `~/.cargo/bin` and `~/.dotnet`, which the oracle's tool lookup also searches |
 | `python_startup` | changed Python startup files: `*.pth` in a `site-packages` or `dist-packages` directory, and `sitecustomize.py` or `usercustomize.py` there or in a standard library directory such as `python3.12` |
 | `etc` | changed files under `/etc` |
+
+Programs that pip or cargo install for the agent's user land in its home
+directories, so an ordinary `pip install --user` shows up in `executables` too.
 
 The lists leave out directories that changed only through their contents, the
 shell monitor, which Cupola installs at `/bin/bash` and `/usr/bin/bash`, and

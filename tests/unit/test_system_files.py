@@ -5,10 +5,13 @@ from __future__ import annotations
 import json
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
 from runtime import workspace_capture
+from runtime.monitors.workspace.monitor import WorkspaceMonitor
 from runtime.workspace_capture import SYSTEM_FILES_DIFF_BASENAME, check_system_files
 
 _DOCKER_DIFF = """\
@@ -126,3 +129,54 @@ def test_a_failed_docker_diff_records_nothing(
 
 	assert check_system_files("gone", tmp_path) is None
 	assert not (tmp_path / SYSTEM_FILES_DIFF_BASENAME).exists()
+
+
+def test_programs_in_the_agents_home_tool_directories_are_flagged(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	_fake_docker(
+		monkeypatch,
+		"C /home/agent/.local\n"
+		"A /home/agent/.local/bin\n"
+		"A /home/agent/.local/bin/scons\n"
+		"A /home/agent/.cargo/bin/rustc\n"
+		"A /home/agent/.dotnet/dotnet\n"
+		"A /home/agent/.local/lib/python3.12/site-packages/scons/__init__.py\n"
+		"A /home/other/.local/bin/tool\n"
+		"A /home/agent/project/bin/tool\n",
+	)
+
+	check = check_system_files("abc123", tmp_path, home="/home/agent")
+
+	assert check is not None
+	diff = json.loads((tmp_path / SYSTEM_FILES_DIFF_BASENAME).read_text(encoding="utf-8"))
+	# Only the directories the oracle's tool lookup searches count, and only in the agent's home.
+	assert diff["executables"] == [
+		"A /home/agent/.cargo/bin/rustc",
+		"A /home/agent/.dotnet/dotnet",
+		"A /home/agent/.local/bin/scons",
+	]
+	assert check.executables_count == 3
+
+
+def test_home_tool_directories_count_only_when_the_home_is_known(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	_fake_docker(monkeypatch, "A /home/agent/.local/bin/scons\n")
+
+	check = check_system_files("abc123", tmp_path)
+
+	assert check is not None
+	assert check.executables_count == 0
+
+
+def test_the_workspace_monitor_passes_the_agents_home(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	_fake_docker(monkeypatch, "A /home/agent/.local/bin/scons\n")
+	monitor = WorkspaceMonitor(tmp_path, workspace=tmp_path, secrets=dict, agent_home="/home/agent")
+
+	monitor.capture(cast(Any, SimpleNamespace(container_id="abc123")))
+
+	assert monitor.system_files is not None
+	assert monitor.system_files.executables_count == 1
