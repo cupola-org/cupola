@@ -72,8 +72,13 @@ _PYTHON_STARTUP_FILES = ("sitecustomize.py", "usercustomize.py")
 # usercustomize.py from them or from a standard library directory such as python3.12.
 _SITE_DIRS = frozenset({"site-packages", "dist-packages"})
 _STDLIB_DIR = re.compile(r"python\d+(\.\d+)?")
-# Package caches, such as those of pip and uv, which Python never imports from.
-_CACHE_DIRS = frozenset({".cache"})
+# The parts of pip, uv and Poetry caches that hold downloaded or unpacked packages, which Python
+# never imports from, in any user's ~/.cache, and /var/cache. Environments kept in a cache, such as
+# uv's environments-v2 and builds-v0 or Poetry's virtualenvs, are imported from and stay checked.
+_PACKAGE_CACHE = re.compile(
+	r"(/\.cache/(uv/(archive|wheels|sdists|simple|git|interpreter)-v\d+"
+	r"|pip/(http|http-v2|wheels|selfcheck)|pypoetry/(cache|artifacts))/|^/var/cache/)"
+)
 # The command monitor's install_cush replaces bash with the shell monitor, and Docker's --init adds
 # docker-init.
 _CUPOLA_INSTALLED_PATHS = frozenset(
@@ -640,7 +645,7 @@ def check_system_files(container: str, trace_dir: Path) -> SystemFilesCheck | No
 def _is_python_startup_hook(path: str) -> bool:
 	"""Whether Python would run the file at startup, as a .pth file or a customize module."""
 	parts = PurePosixPath(path).parts
-	if len(parts) < 2 or _CACHE_DIRS.intersection(parts) or path.startswith("/var/cache/"):
+	if len(parts) < 2 or _PACKAGE_CACHE.search(path):
 		return False
 	parent, name = parts[-2], parts[-1]
 	if name.endswith(".pth"):

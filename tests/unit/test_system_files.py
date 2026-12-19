@@ -74,8 +74,9 @@ def test_cached_packages_and_docker_init_are_not_flagged(
 		monkeypatch,
 		"A /usr/sbin/docker-init\n"
 		"A /home/agent/.cache/uv/archive-v0/x1/distutils-precedence.pth\n"
-		"A /home/agent/.cache/uv/environments-v2/e/lib/python3.12/site-packages/hook.pth\n"
+		"A /home/agent/.cache/uv/archive-v0/x2/lib/python3.12/site-packages/hook.pth\n"
 		"A /root/.cache/pip/wheels/sitecustomize.py\n"
+		"A /root/.cache/pypoetry/artifacts/a/site-packages/hook.pth\n"
 		"A /var/cache/pip/site-packages/hook.pth\n"
 		f"A {vendored}/pydev_sitecustomize/sitecustomize.py\n"
 		"A /home/agent/project/notes.pth\n",
@@ -91,8 +92,11 @@ def test_hooks_on_the_python_path_are_flagged(
 	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
 	hooks = [
+		"A /home/agent/.cache/other/lib/python3.12/site-packages/hook.pth",
+		"A /home/agent/.cache/uv/environments-v2/e/lib/python3.12/site-packages/hook.pth",
 		"A /home/agent/.local/lib/python3.12/site-packages/usercustomize.py",
 		"A /home/agent/venv/lib/python3.12/site-packages/distutils-precedence.pth",
+		"A /root/.cache/pypoetry/virtualenvs/p/lib/python3.12/site-packages/hook.pth",
 		"A /usr/lib/python3.12/sitecustomize.py",
 		"C /usr/local/lib/python3.12/site-packages/easy-install.pth",
 	]

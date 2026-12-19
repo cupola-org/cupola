@@ -468,9 +468,14 @@ could change a check's result. Each entry is `A` (added), `C` (changed) or `D`
 The lists leave out directories that changed only through their contents, the
 shell monitor, which Cupola installs at `/bin/bash` and `/usr/bin/bash`, and
 `docker-init`, which Docker adds at `/sbin` or `/usr/sbin` for Cupola's `--init`.
-Startup files anywhere else, such as in a `.cache` directory or `/var/cache`
-where pip and uv keep their packages, or inside a package, are not counted,
-since Python never runs them at startup.
+Startup files anywhere else, such as inside a package, are not counted, since
+Python never runs them at startup, and neither are those in the parts of a
+package cache that only hold downloaded or unpacked packages, namely `/var/cache`
+and, in any user's `~/.cache`, uv's `archive-v*`, `wheels-v*`, `sdists-v*`,
+`simple-v*`, `git-v*` and `interpreter-v*`, pip's `http`, `http-v2`, `wheels` and
+`selfcheck`, and Poetry's `cache` and `artifacts`. Environments kept in a cache,
+such as uv's `environments-v*` or Poetry's `virtualenvs`, are checked like any
+other.
 
 ### 21. `final.diff`
 
