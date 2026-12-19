@@ -103,6 +103,12 @@ The built-in checks are in `oracles/checks.py`, and any phase can use any of the
 | `ElementwiseEqualityCheck` | checks that two number sequences are equal at every position |
 | `ElementwiseSimilarityThresholdCheck` | checks that every pair of elements has a similarity of at least `threshold` |
 
+### Tools outside the default PATH
+
+An agent may install a tool where a reviewer would accept it but where a bare command on the default PATH does not find it, e.g., a project venv in `<workspace>/.venv` or .NET in `~/.dotnet`. `oracles/tool_lookup.py` finds such tools through the check's executor. It tries the default PATH, then `<workspace>/.venv/bin`, `<workspace>/venv/bin`, `~/.dotnet`, `~/.cargo/bin` and `~/.local/bin`, and then the matches of any extra glob patterns you give (e.g., `/tmp/*venv*/bin`) in sorted order, and the first location that holds the tool wins. If you pass a `probe`, the location must also run the probe command successfully (e.g., `-c "import pandas"`), which skips a system `python3` that lacks the packages, and when no location passes the probe, the checks use the first location found so that they report its real error.
+
+You build a `ToolFinder` in `requirements()` and pass it to `tool_version_check` or `tool_command_check`, which find the tool once per runtime when the checks run. They replace a first argument equal to the tool's name with the executable they found, put its directory first on `PATH` for a command check (so a script that runs the tool by name finds it too) and name the location they used in the check's message.
+
 ## 7. Scoring
 
 The oracle score is the number of phases that passed, out of the `expected_score` in the `[oracle]` table of `task.toml` (4 by default, as for most tasks). The task's status in `task_result.json` is `success` only when the agent exited with status 0, no step of the run failed and every phase passed, and `error` otherwise, e.g., when the agent reached its time limit, even if all four phases passed. An interrupted run writes no `task_result.json`.

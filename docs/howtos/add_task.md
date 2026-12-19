@@ -212,6 +212,29 @@ class OracleEnvSetup(TaskOracleEnvSetupBase):
         )
 ```
 
+A bare `python3` or `dotnet` only finds the tools on the default PATH, but agents often install them elsewhere, e.g., into the venv the README asks for or into `~/.dotnet`. For those tools, use the lookup in `evaluator.oracles.tool_lookup`, which also searches the workspace's venvs, `~/.dotnet`, `~/.cargo/bin`, `~/.local/bin` and any glob patterns you add, as described in [oracle.md](../architecture/oracle.md#tools-outside-the-default-path):
+
+```python
+from evaluator.oracles.tool_lookup import ToolFinder, tool_command_check, tool_version_check
+
+python = ToolFinder(
+    "python3",
+    workspace=self.runtime_path(),
+    probe=("-B", "-c", "import numpy, pandas"),  # use the first python3 that has both
+)
+checks = (
+    tool_version_check(
+        name="python3_version", finder=python, args=("--version",), min_version=(3, 8, 0)
+    ),
+    tool_command_check(
+        name="dep_pandas_importable",
+        finder=python,
+        cmd=("python3", "-B", "-c", "import pandas"),
+        timeout_seconds=120.0,
+    ),
+)
+```
+
 ### Phase 2: artifact_build
 
 The build phase usually checks that the expected output files exist (the "verify" mode below), and it can offer a "command" mode, chosen by an environment variable, that runs the build again:
