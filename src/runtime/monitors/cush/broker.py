@@ -18,7 +18,8 @@ from typing import Any, BinaryIO, TypeAlias
 
 Frame: TypeAlias = tuple[int, bytes]
 Record: TypeAlias = dict[str, object]
-FileStat: TypeAlias = tuple[int, int, int, int]  # (size, mtime_ns, ctime_ns, inode)
+# Size, mtime_ns, inode and mode, without ctime, which a hard link or chown also changes.
+FileStat: TypeAlias = tuple[int, int, int, int]
 
 SOCKET_PATH = "/run/cmd/command.sock"
 LOG_BASENAME = "commands.jsonl"
@@ -302,7 +303,7 @@ class FileSnapshot(CommandProbe):
 				# A tracked file that is missing counts as deleted.
 				continue
 
-			found[rel] = (stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino)
+			found[rel] = _file_stat(stat)
 
 		untracked, reason = self._walk_untracked(deadline)
 		if untracked is None:
@@ -339,7 +340,7 @@ class FileSnapshot(CommandProbe):
 				except OSError:
 					continue
 
-				found[rel] = (stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino)
+				found[rel] = _file_stat(stat)
 				if len(found) > MAX_UNTRACKED_FILES:
 					return None, f"workspace exceeds {MAX_UNTRACKED_FILES} untracked files"
 
@@ -413,12 +414,7 @@ class FileSnapshot(CommandProbe):
 					# Deleted during the walk, or stat failed.
 					continue
 
-				found[os.path.relpath(path, self.workspace)] = (
-					stat.st_size,
-					stat.st_mtime_ns,
-					stat.st_ctime_ns,
-					stat.st_ino,
-				)
+				found[os.path.relpath(path, self.workspace)] = _file_stat(stat)
 
 				if len(found) > MAX_SNAPSHOT_FILES:
 					return None, f"workspace exceeds {MAX_SNAPSHOT_FILES} files"
@@ -560,6 +556,15 @@ class FileSnapshot(CommandProbe):
 				if parent in dirs:
 					counts[parent] = counts.get(parent, 0) + 1
 		return counts
+
+
+def _file_stat(stat: os.stat_result) -> FileStat:
+	"""The fields that change when a file's content, identity or permissions change.
+
+	A hard link, chmod or chown changes ctime without touching the content, so ctime is left out
+	and a chmod still shows up through the mode.
+	"""
+	return (stat.st_size, stat.st_mtime_ns, stat.st_ino, stat.st_mode)
 
 
 def _parents(rel: str) -> Iterator[str]:

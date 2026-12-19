@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import json
+import os
 import re
 import signal
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Mapping
+from typing import Callable, Mapping
 
 import pytest
 
@@ -279,6 +281,62 @@ def test_every_command_trace_field_is_documented() -> None:
 	assert not [key for key in (*keys, *hook_fields) if f"`{key}`" not in snapshots]
 	meta = _records_section("trace_meta.json")
 	assert "`run_token`" in meta and "`start_events`" in meta
+
+
+def _changes(tmp_path: Path, tracked: bool, change: Callable[[Path], None]) -> dict[str, object]:
+	"""Runs change between the two snapshots of a workspace holding src/main.c."""
+	workspace = tmp_path / "workspace"
+	(workspace / "src").mkdir(parents=True)
+	source = workspace / "src" / "main.c"
+	source.write_text("int main(void) { return 0; }\n", encoding="utf-8")
+	tracked_files = None
+	if tracked:
+		tracked_files = tmp_path / "tracked_files.json"
+		tracked_files.write_text(json.dumps({"files": ["src/main.c"]}), encoding="utf-8")
+	probe = broker_script.FileSnapshot(workspace, tracked_files)
+	ctx = broker_script.CommandContext({}, str(tmp_path), "run")
+	probe.before_command(ctx)
+	change(source)
+	result = probe.after_command(ctx)
+	assert result is not None and "skipped" not in result
+	return result
+
+
+def _hard_link(source: Path) -> None:
+	# SCons links sources into build/ this way.
+	(source.parent.parent / "build").mkdir()
+	os.link(source, source.parent.parent / "build" / "main.c")
+
+
+def _rewrite(source: Path) -> None:
+	source.write_text("int main(void) { return 10; }\n", encoding="utf-8")
+
+
+def _replace(source: Path) -> None:
+	fresh = source.with_name("main.c.new")
+	fresh.write_text("int main(void) { return 0; }\n", encoding="utf-8")
+	os.replace(fresh, source)
+
+
+@pytest.mark.parametrize("tracked", [True, False])
+def test_a_hard_link_to_a_file_is_not_a_modification(tmp_path: Path, tracked: bool) -> None:
+	result = _changes(tmp_path, tracked, _hard_link)
+	assert result["modified"] == []
+	created = result["created_untracked"] if tracked else result["created"]
+	assert created == ["build/main.c"]
+
+
+@pytest.mark.parametrize("tracked", [True, False])
+@pytest.mark.parametrize(
+	"change",
+	[_rewrite, _replace, lambda source: source.chmod(0o755)],
+	ids=["rewrite", "replace", "chmod"],
+)
+def test_content_replacement_and_mode_changes_are_modifications(
+	tmp_path: Path, tracked: bool, change: Callable[[Path], None]
+) -> None:
+	result = _changes(tmp_path, tracked, change)
+	assert result["modified"] == ["src/main.c"]
 
 
 class _FakeBroker:

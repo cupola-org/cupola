@@ -345,7 +345,7 @@ the rest.
 | `monitors.timing.includes_children` | always `true`: the times cover the processes the shell started |
 | `monitors.file_snapshot.scope` | `tracked+untracked` when `tracked_files.json` exists; `workspace` otherwise |
 | `monitors.file_snapshot.created` | files the shell created; with `tracked+untracked`, files in `tracked_files.json` only |
-| `monitors.file_snapshot.modified` | files whose size, times or inode changed |
+| `monitors.file_snapshot.modified` | files whose size, modification time, inode or permissions changed; a hard link or `chown` alone does not count, nor does a same-size edit that puts the old modification time back, which `file_events.raw.tsv` still records |
 | `monitors.file_snapshot.deleted` | files the shell deleted |
 | `monitors.file_snapshot.created_untracked` | created files outside `tracked_files.json` |
 | `monitors.file_snapshot.modified_untracked` | changed files outside `tracked_files.json` |
