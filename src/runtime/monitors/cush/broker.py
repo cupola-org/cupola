@@ -924,6 +924,7 @@ async def process_connection(
 		"child_pid": None,
 		"child_start_ticks": None,
 		"orphans": None,
+		"held_open": None,
 		"shim_clock": shim_clock,
 	}
 
@@ -1014,6 +1015,7 @@ async def process_connection(
 				shim_clock["exit"] = end.get("t_exit")
 				orphans = end.get("orphans")
 				record["orphans"] = orphans
+				record["held_open"] = end.get("held_open")
 				for orphan in orphans or []:
 					owner = PROCESS_TREE.add(
 						orphan.get("pid"), orphan.get("start_ticks"), command_id, "orphan"

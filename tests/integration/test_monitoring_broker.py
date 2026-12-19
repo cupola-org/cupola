@@ -466,6 +466,20 @@ def test_a_shell_started_by_an_orphan_is_linked_as_adopted(broker: BrokerProcess
 	assert later["parent_link"] == "adopted"
 
 
+def test_the_streams_a_background_job_held_open_are_recorded(broker: BrokerProcess) -> None:
+	socket_path = broker.socket_path
+	assert socket_path is not None
+	held_argv = ["/bin/bash", "-c", "nohup sleep 60 &"]
+	plain_argv = ["/bin/bash", "-c", "ls"]
+
+	_run_one_command(socket_path, held_argv, end={"held_open": ["stdout", "stderr"]})
+	_run_one_command(socket_path, plain_argv, end={"held_open": []})
+
+	assert _wait_for(lambda: broker.command_count() == 2)
+	assert _record_for(broker, held_argv)["held_open"] == ["stdout", "stderr"]
+	assert _record_for(broker, plain_argv)["held_open"] == []
+
+
 def test_an_orphaned_cush_keeps_its_own_command(broker: BrokerProcess) -> None:
 	socket_path = broker.socket_path
 	assert socket_path is not None
@@ -655,6 +669,7 @@ def test_a_record_without_an_end_has_the_same_keys(broker: BrokerProcess) -> Non
 	assert set(killed) == set(ended)
 	assert set(killed["shim_clock"]) == set(ended["shim_clock"])
 	assert killed["orphans"] is None
+	assert killed["held_open"] is None
 	assert killed["child_pid"] is None
 	assert killed["child_start_ticks"] is None
 	assert killed["shim_clock"]["exit"] is None
