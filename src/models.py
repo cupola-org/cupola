@@ -720,6 +720,9 @@ class OracleInput(BaseModel):
 
 	oracle_targets: dict[str, OracleTargetConfig]
 	oracle_phase_targets: OraclePhaseTargetsConfig
+	# The task sets artifact_requirements.docker, so its check container gets the host Docker
+	# socket, as the agent's container did.
+	host_docker: bool = False
 
 	runtime_result: RunResult | None = None
 	runtime_registry: object | None = None
