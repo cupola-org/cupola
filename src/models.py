@@ -681,6 +681,8 @@ class OracleInput(BaseModel):
 	artifact_dir: Path
 	workspace_dir: Path
 	output_dir: Path
+	# Only local and overlay tasks keep their artifact in artifact_dir.
+	artifact_mode: ArtifactMode = ArtifactMode.UPSTREAM
 
 	oracle_targets: dict[str, OracleTargetConfig]
 	oracle_phase_targets: OraclePhaseTargetsConfig
@@ -691,11 +693,36 @@ class OracleInput(BaseModel):
 	runtime_backend: object | None = None
 
 
+class OracleCheckStatus(str, Enum):
+	"""Final status of one oracle check, as the phase report gives it."""
+
+	PASSED = "passed"
+	FAILED = "failed"
+	WARNING = "warning"
+
+
+class OracleCheckResult(_Model):
+	"""Outcome of one check inside an oracle phase.
+
+	Attributes:
+		name: Check name the oracle gave it.
+		status: Final status, where a failed optional check is a warning.
+		optional: Whether the check only informs and does not decide the phase.
+		message: The check's message or error, truncated when long.
+	"""
+
+	name: str
+	status: OracleCheckStatus
+	optional: bool = False
+	message: str = ""
+
+
 class OraclePhaseResult(_Model):
 	phase: str
 	status: OracleStatus
 	summary: str = ""
 	error: str | None = None
+	checks: list[OracleCheckResult] = Field(default_factory=list)
 
 
 class OracleResult(_Model):

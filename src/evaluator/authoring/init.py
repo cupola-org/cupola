@@ -6,7 +6,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
 
-from constants import ARTIFACT_DIRNAME, DEFAULT_DOCKER_IMAGE, REFS_DIRNAME
+from constants import (
+	ARTIFACT_DIRNAME,
+	DEFAULT_DOCKER_IMAGE,
+	DEFAULT_EXPECTED_OUTPUT_PATH,
+	REFS_DIRNAME,
+)
 from models import (
 	Goal,
 	OracleConfig,
@@ -21,7 +26,6 @@ from .template import write_oracle_templates
 
 _ARCHIVE_SUFFIXES = (".tar.gz", ".tar.bz2", ".tar.xz", ".tar", ".tgz", ".zip")
 _EXPECTED_RESULT = "expected_result.txt"
-_DEFAULT_OUTPUT = "demo-output/result.txt"
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,7 +39,7 @@ class TaskInitOptions:
 	paper_title: str | None = None
 	template: bool = True
 	quick_check: bool = False
-	expected_output_path: str = _DEFAULT_OUTPUT
+	expected_output_path: str = DEFAULT_EXPECTED_OUTPUT_PATH
 	expected_output_text: str | None = None
 
 
