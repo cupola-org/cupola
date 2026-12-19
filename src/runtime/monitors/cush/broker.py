@@ -33,10 +33,12 @@ MAX_STREAM_BYTES = 16 * 1024 * 1024
 
 MAX_LISTED_PATHS = 100
 MAX_SNAPSHOT_FILES = 20000  # Applies to full-workspace snapshots only
-MAX_UNTRACKED_FILES = 100_000  # Caps memory for the untracked walk
+MAX_UNTRACKED_FILES = 300_000  # Caps memory for the untracked walk
 COLLAPSE_UNTRACKED_FILES = 2_000  # Untracked-only folders above this are summarised
 TRACKED_FILES_BASENAME = "tracked_files.json"  # List of files to track, written by the host
-SNAPSHOT_BUDGET_SECONDS = 2.0  # Snapshot time limit, never fails the command
+SNAPSHOT_BUDGET_SECONDS = 2.0  # Walk time limit, plus the time per file below
+SNAPSHOT_SECONDS_PER_FILE = 50e-6
+MAX_SNAPSHOT_BUDGET_SECONDS = 60.0
 MAX_HASH_BYTES = 64 * 1024 * 1024  # Larger changed files get a null hash
 HASH_BUDGET_SECONDS = 2.0
 _HASH_CHUNK_BYTES = 1024 * 1024
@@ -382,77 +384,90 @@ class FileSnapshot(CommandProbe):
 		self.tracked_dirs = frozenset(
 			parent for rel in self.tracked_set for parent in _parents(rel)
 		)
+		# How many files the next walk is expected to see, and the last walk's files.
+		self._expected = len(self.tracked_set)
+		self._previous: dict[str, FileStat] = {}
 		self.listings = SharedListing(self._snapshot)
+		self._diff_lock = threading.Lock()
+		self._last_diff: tuple[Listing, Listing, tuple[list[str], list[str], list[str]]] | None = (
+			None
+		)
 
 	def start(self) -> None:
 		"""Takes the first listing in the background, so the first command finds it ready."""
 		threading.Thread(target=self.listings.latest, name="first-listing", daemon=True).start()
 
 	def _snapshot(self) -> tuple[dict[str, FileStat] | None, str | None, str | None]:
-		"""Returns the file map, the reason it is None, and the reason its untracked part is unknown."""
-		if self.tracked is not None:
-			return self._snapshot_tracked()
-		found, reason = self._snapshot_walk()
-		return found, reason, None
+		"""Returns the file map, the reason it is None, and the reason its untracked part is unknown.
 
-	def _snapshot_tracked(self) -> tuple[dict[str, FileStat] | None, str | None, str | None]:
-		"""Maps each tracked file still present, then every untracked one, to its FileStat."""
-		assert self.tracked is not None
-		found: dict[str, FileStat] = {}
-		deadline = time.monotonic() + SNAPSHOT_BUDGET_SECONDS
+		The time allowed grows with the number of files the last walk saw, and doubles after a walk
+		that ran out of time, up to MAX_SNAPSHOT_BUDGET_SECONDS.
+		"""
+		budget = min(
+			MAX_SNAPSHOT_BUDGET_SECONDS,
+			SNAPSHOT_BUDGET_SECONDS + SNAPSHOT_SECONDS_PER_FILE * self._expected,
+		)
+		found, reason = self._walk(time.monotonic() + budget, f"{round(budget, 1):g}s")
+		self._expected = len(found) * (2 if reason is not None and "exceeded" in reason else 1)
+		self._previous = found
+		if self.tracked is None:
+			return (None, reason, None) if reason else (found, None, None)
 
+		# The tracked part stays exact when the walk stops early. Only the untracked part is unknown.
+		if reason is not None:
+			found = {rel: stat for rel, stat in found.items() if rel in self.tracked_set}
 		for rel in self.tracked:
-			if time.monotonic() >= deadline:
-				return None, f"snapshot exceeded {SNAPSHOT_BUDGET_SECONDS:g}s", None
-
-			try:
-				# lstat, so a tracked symlink is recorded as the link itself.
-				stat = os.lstat(self.workspace / rel)
-			except OSError:
-				# A tracked file that is missing counts as deleted.
-				continue
-
-			found[rel] = _file_stat(stat)
-
-		untracked, reason = self._walk_untracked(deadline)
-		if untracked is None:
-			# The tracked part stays exact. Only the untracked part is unknown.
-			return found, None, reason
-		found.update(untracked)
-		return found, None, None
-
-	def _walk_untracked(self, deadline: float) -> tuple[dict[str, FileStat] | None, str | None]:
-		"""Maps the files outside the tracked list to their FileStat, skipping .git."""
-		found: dict[str, FileStat] = {}
-		for directory, subdirectories, filenames in os.walk(self.workspace):
-			kept = []
-			for name in subdirectories:
-				if name == ".git":
-					continue
-				# A symlink to a directory is recorded as an entry and not entered.
-				if os.path.islink(os.path.join(directory, name)):
-					filenames.append(name)
-				else:
-					kept.append(name)
-			subdirectories[:] = kept
-
-			for filename in filenames:
-				if time.monotonic() >= deadline:
-					return None, f"untracked walk exceeded {SNAPSHOT_BUDGET_SECONDS:g}s"
-
-				path = os.path.join(directory, filename)
-				rel = os.path.relpath(path, self.workspace)
-				if rel in self.tracked_set:
-					continue
+			if rel not in found:
 				try:
-					stat = os.lstat(path)
+					# lstat, so a tracked symlink is recorded as the link itself.
+					found[rel] = _file_stat(os.lstat(os.path.join(self.workspace, rel)))
 				except OSError:
+					# A tracked file that is missing counts as deleted.
 					continue
+		return found, None, reason
 
-				found[rel] = _file_stat(stat)
-				if len(found) > MAX_UNTRACKED_FILES:
-					return None, f"workspace exceeds {MAX_UNTRACKED_FILES} untracked files"
+	def _walk(self, deadline: float, budget: str) -> tuple[dict[str, FileStat], str | None]:
+		"""Maps the files under the workspace to their FileStat, and says why it stopped early.
 
+		With a tracked list it skips .git and stops after MAX_UNTRACKED_FILES untracked files,
+		otherwise after MAX_SNAPSHOT_FILES files. A symlink to a directory is recorded as an entry and
+		not entered. A FileStat equal to the last walk's is shared with it, to save memory.
+		"""
+		found: dict[str, FileStat] = {}
+		previous = self._previous
+		limit = MAX_SNAPSHOT_FILES if self.tracked is None else MAX_UNTRACKED_FILES
+		counted = 0
+		root = os.path.join(self.workspace, "")
+		pending = [""]
+		while pending:
+			prefix = pending.pop()
+			try:
+				entries = os.scandir(root + prefix)
+			except OSError:
+				continue
+			with entries:
+				for entry in entries:
+					if time.monotonic() >= deadline:
+						kind = "snapshot" if self.tracked is None else "untracked walk"
+						return found, f"{kind} exceeded {budget}"
+					rel = prefix + entry.name
+					try:
+						if entry.is_dir(follow_symlinks=False):
+							if self.tracked is None or entry.name != ".git":
+								pending.append(rel + "/")
+							continue
+						stat = _file_stat(entry.stat(follow_symlinks=False))
+					except OSError:
+						# Deleted during the walk, or stat failed.
+						continue
+					if stat == previous.get(rel):
+						stat = previous[rel]
+					found[rel] = stat
+					if rel not in self.tracked_set:
+						counted += 1
+						if counted > limit:
+							kind = "files" if self.tracked is None else "untracked files"
+							return found, f"workspace exceeds {limit} {kind}"
 		return found, None
 
 	def _hashes(self, names: list[str]) -> tuple[dict[str, str | None], dict[str, str]]:
@@ -521,31 +536,6 @@ class FileSnapshot(CommandProbe):
 				digest.update(chunk)
 		return digest.hexdigest(), None
 
-	def _snapshot_walk(self) -> tuple[dict[str, FileStat] | None, str | None]:
-		"""Maps each file to its FileStat, or returns None and a reason on error."""
-		found: dict[str, FileStat] = {}
-		deadline = time.monotonic() + SNAPSHOT_BUDGET_SECONDS
-
-		for directory, _subdirectories, filenames in os.walk(self.workspace):
-			for filename in filenames:
-				if time.monotonic() >= deadline:
-					return None, f"snapshot exceeded {SNAPSHOT_BUDGET_SECONDS:g}s"
-
-				path = os.path.join(directory, filename)
-
-				try:
-					stat = os.stat(path)
-				except OSError:
-					# Deleted during the walk, or stat failed.
-					continue
-
-				found[os.path.relpath(path, self.workspace)] = _file_stat(stat)
-
-				if len(found) > MAX_SNAPSHOT_FILES:
-					return None, f"workspace exceeds {MAX_SNAPSHOT_FILES} files"
-
-		return found, None
-
 	def ready(self) -> bool:
 		return self.listings.ready()
 
@@ -575,20 +565,7 @@ class FileSnapshot(CommandProbe):
 			# Say why the snapshot was skipped.
 			return {"skipped": first.reason or last.reason}
 
-		created = sorted(set(after) - set(before))
-		deleted = sorted(set(before) - set(after))
-		kept = set(before) & set(after)
-		modified = [name for name in kept if before[name][:4] != after[name][:4]]
-		# A hard link or chown changes only ctime, so such a path counts only if its content changed.
-		ctime_only = sorted(
-			name
-			for name in kept
-			if before[name][:4] == after[name][:4] and before[name] != after[name]
-		)
-		modified = sorted(modified + self._content_changed(ctime_only))
-		for name in (*created, *modified):
-			# The old hash is no longer the content. A listed path is hashed again below.
-			self.known_hashes.pop(name, None)
+		created, modified, deleted = self._diff(first, last)
 		created, modified, deleted, outside = self._in_window(
 			ctx, after, created, modified, deleted
 		)
@@ -644,6 +621,40 @@ class FileSnapshot(CommandProbe):
 		result["hashes"] = hashes
 		result["hash_skipped"] = hash_skipped
 		return result
+
+	def _diff(self, first: Listing, last: Listing) -> tuple[list[str], list[str], list[str]]:
+		"""Returns the created, modified and deleted paths between two listings.
+
+		Commands that ran in the same interval share both listings, so the last result is kept and
+		reused.
+		"""
+		with self._diff_lock:
+			if self._last_diff is not None and self._last_diff[:2] == (first, last):
+				return self._last_diff[2]
+			before, after = first.files, last.files
+			assert before is not None and after is not None
+			created, modified, ctime_only = [], [], []
+			for name, stat in after.items():
+				old = before.get(name)
+				# The walk shares an unchanged FileStat with the last walk, so most checks stop here.
+				if old is stat:
+					continue
+				if old is None:
+					created.append(name)
+				elif old[:4] != stat[:4]:
+					modified.append(name)
+				elif old != stat:
+					# A hard link or chown changes only ctime, so such a path counts only if its
+					# content changed.
+					ctime_only.append(name)
+			deleted = sorted(name for name in before if name not in after)
+			modified += self._content_changed(sorted(ctime_only))
+			for name in (*created, *modified):
+				# The old hash is no longer the content. A listed path is hashed again later.
+				self.known_hashes.pop(name, None)
+			diff = sorted(created), sorted(modified), deleted
+			self._last_diff = (first, last, diff)
+			return diff
 
 	def _in_window(
 		self,
