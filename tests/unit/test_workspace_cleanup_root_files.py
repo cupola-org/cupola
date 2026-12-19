@@ -27,8 +27,17 @@ def _workspace(tmp_path: Path) -> Path:
 	return workspace
 
 
-def _root_owned_files(monkeypatch: pytest.MonkeyPatch, *, deleted_by: set[str]) -> list[list[str]]:
-	"""Makes rmtree fail until a fake command in deleted_by has run, and records the commands."""
+def _root_owned_files(
+	monkeypatch: pytest.MonkeyPatch,
+	*,
+	deleted_by: set[str],
+	swap_for_link_to: Path | None = None,
+) -> list[list[str]]:
+	"""Makes rmtree fail until a fake command in deleted_by has run, and records the commands.
+
+	With swap_for_link_to, the failing rmtree also moves the run directory away and leaves a symlink
+	to swap_for_link_to in its place, as a process left from the run could.
+	"""
 	real_rmtree = shutil.rmtree
 	root_files = [True]
 	commands: list[list[str]] = []
@@ -37,6 +46,9 @@ def _root_owned_files(monkeypatch: pytest.MonkeyPatch, *, deleted_by: set[str]) 
 		if not root_files[0]:
 			real_rmtree(path, ignore_errors=ignore_errors)
 		elif not ignore_errors:
+			if swap_for_link_to is not None and not Path(path).is_symlink():
+				Path(path).rename(Path(path).with_name("moved"))
+				Path(path).symlink_to(swap_for_link_to)
 			raise PermissionError(13, "Permission denied", str(Path(path) / "bio" / "inputs"))
 
 	def run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
@@ -65,10 +77,26 @@ def test_a_container_deletes_only_the_run_directory(
 	assert commands == [
 		[
 			*("docker", "run", "--rm", "--pull", "never", "--user", "0:0"),
-			*("--entrypoint", "find", "-v", f"{workspace.parent}:/w", _IMAGE),
-			*("/w", "-mindepth", "1", "-delete"),
+			*("--mount", f"type=bind,source={workspace.parent.resolve()},target=/w"),
+			*("--entrypoint", "find", _IMAGE, "/w", "-mindepth", "1", "-delete"),
 		]
 	]
+
+
+def test_a_run_directory_swapped_for_a_symlink_is_not_mounted(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	outside = tmp_path / "outside"
+	outside.mkdir()
+	(outside / "keep.txt").write_text("keep\n", encoding="utf-8")
+	workspace = _workspace(tmp_path / "root")
+	commands = _root_owned_files(monkeypatch, deleted_by=set(), swap_for_link_to=outside)
+
+	cleanup_workspace(workspace, keep=False, image=_IMAGE)
+
+	assert workspace.parent.is_symlink()
+	assert [command[0] for command in commands] == ["sudo"]
+	assert (outside / "keep.txt").read_text(encoding="utf-8") == "keep\n"
 
 
 def test_sudo_deletes_the_run_directory_when_the_container_fails(

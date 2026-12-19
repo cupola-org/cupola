@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 import secrets
 import shutil
@@ -132,23 +133,16 @@ def _privileged_cleanup(run_dir: Path, image: str | None) -> bool:
 	"""Deletes run_dir as root, through a container from image or with sudo -n.
 
 	The container mounts only run_dir and deletes what is inside it, so nothing outside run_dir can
-	be touched. The run directory itself belongs to the current user, so it is removed here.
+	be touched. The run directory itself belongs to the current user, so it is removed here. sudo
+	rm -rf removes a symlink in place of run_dir, not the directory it points to.
 
 	Returns:
 		Whether run_dir is gone.
 	"""
-	commands: list[list[str]] = []
-	if image and shutil.which("docker"):
-		commands.append(
-			[
-				*("docker", "run", "--rm", "--pull", "never", "--user", "0:0"),
-				*("--entrypoint", "find", "-v", f"{run_dir}:/w", image),
-				*("/w", "-mindepth", "1", "-delete"),
-			]
-		)
-	if shutil.which("sudo"):
-		commands.append(["sudo", "-n", "rm", "-rf", "--", str(run_dir)])
-	for command in commands:
+	for tool in ("docker", "sudo"):
+		command = _privileged_cleanup_command(tool, run_dir, image)
+		if command is None:
+			continue
 		try:
 			subprocess.run(
 				command, capture_output=True, timeout=_PRIVILEGED_CLEANUP_SECONDS, check=False
@@ -156,10 +150,45 @@ def _privileged_cleanup(run_dir: Path, image: str | None) -> bool:
 			shutil.rmtree(run_dir, ignore_errors=True)
 		except (OSError, subprocess.TimeoutExpired):
 			continue
-		if not run_dir.exists():
-			logger.info("deleted workspace tree %s with %s", run_dir, command[0])
+		if not os.path.lexists(run_dir):
+			logger.info("deleted workspace tree %s with %s", run_dir, tool)
 			return True
 	return False
+
+
+def _privileged_cleanup_command(tool: str, run_dir: Path, image: str | None) -> list[str] | None:
+	"""Returns the command that deletes run_dir as root with tool, or None to skip tool.
+
+	The container route is checked again right before it runs, since a process left from the run
+	could have replaced run_dir with a symlink after cleanup_workspace checked it.
+	"""
+	if tool == "sudo":
+		return ["sudo", "-n", "rm", "-rf", "--", str(run_dir)] if shutil.which("sudo") else None
+	if not image or not shutil.which("docker"):
+		return None
+	resolved = _resolved_run_dir(run_dir)
+	if resolved is None:
+		logger.info("not deleting %s in a container, it is no longer the run directory", run_dir)
+		return None
+	return [
+		*("docker", "run", "--rm", "--pull", "never", "--user", "0:0"),
+		*("--mount", f"type=bind,source={resolved},target=/w"),
+		*("--entrypoint", "find", image, "/w", "-mindepth", "1", "-delete"),
+	]
+
+
+def _resolved_run_dir(run_dir: Path) -> Path | None:
+	"""Returns run_dir resolved, if it is still a real run directory under the same root."""
+	try:
+		if run_dir.is_symlink() or not run_dir.is_dir():
+			return None
+		resolved = run_dir.resolve(strict=True)
+		root = run_dir.parent.resolve(strict=True)
+	except OSError:
+		return None
+	if resolved.parent != root or resolved.name != run_dir.name:
+		return None
+	return resolved if _RUN_DIR_NAME.match(resolved.name) else None
 
 
 # Old names, kept for call sites not yet migrated.
