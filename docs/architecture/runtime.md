@@ -36,9 +36,12 @@ through an alternates file. Commits, branches and `origin/*` refs are kept.
 `LocalRuntime` runs commands directly in the prepared workspace, with no
 process isolation, the current user's home directory and the CLI versions
 installed on the machine (Docker mode uses the versions that the Cupola image
-installs). Since the agent CLIs run without interactive permission checks,
-local mode requires `--allow-unsafe-local`, and you should use it only on a
-disposable Chameleon instance.
+installs). Its commands, like the oracle's checks on the host, get your
+environment without Cupola's own virtual environment (`VIRTUAL_ENV`, the
+variables `uv run` sets and the environment's `bin` directory in `PATH`), so
+`python3` resolves as it would in your shell. Since the agent CLIs run without
+interactive permission checks, local mode requires `--allow-unsafe-local`, and
+you should use it only on a disposable Chameleon instance.
 
 `DockerRuntime` starts a container from `agent-env:latest` with the artifact
 workspace mounted at `/repo` and the temporary support directory at

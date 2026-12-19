@@ -9,6 +9,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -90,8 +91,28 @@ class BenchRuntime(Protocol):
 	def runtime_result(self, session: RunSession) -> RuntimeInfo: ...
 
 
+# Variables that uv run and an activated virtual environment add for Cupola itself.
+_CUPOLA_INTERPRETER_VARS = ("VIRTUAL_ENV", "VIRTUAL_ENV_PROMPT", "UV", "UV_RUN_RECURSION_DEPTH")
+
+
+def host_process_env() -> dict[str, str]:
+	"""Returns the host environment for local agent and oracle processes.
+
+	Cupola runs from its own virtual environment, through uv run. This removes that environment, so
+	python3 in a local run resolves as it would in the user's shell. The variables uv and the
+	virtual environment set are dropped, and so is the virtual environment's bin directory in PATH.
+	"""
+	env = {key: value for key, value in os.environ.items() if key not in _CUPOLA_INTERPRETER_VARS}
+	if sys.prefix != sys.base_prefix and "PATH" in env:
+		venv_bin = os.path.realpath(os.path.join(sys.prefix, "bin"))
+		entries = env["PATH"].split(os.pathsep)
+		kept = [entry for entry in entries if not entry or os.path.realpath(entry) != venv_bin]
+		env["PATH"] = os.pathsep.join(kept)
+	return env
+
+
 def _merged_env(env: Mapping[str, str] | None) -> dict[str, str]:
-	merged = dict(os.environ)
+	merged = host_process_env()
 	if env:
 		merged.update(env)
 	return merged
@@ -512,7 +533,7 @@ class LocalRuntime:
 		env: Mapping[str, str] | None = None,
 	) -> str | None:
 		_ = cwd
-		return shutil.which(executable, path=None if env is None else env.get("PATH"))
+		return shutil.which(executable, path=_merged_env(env).get("PATH"))
 
 	def read_env_var(
 		self,
@@ -523,9 +544,7 @@ class LocalRuntime:
 	) -> str | None:
 		_ = cwd
 		validate_env_var_name(name)
-		if env is not None and name in env:
-			return env[name]
-		return os.environ.get(name)
+		return _merged_env(env).get(name)
 
 	def snapshot(self, session: RunSession) -> str | None:
 		_ = session
