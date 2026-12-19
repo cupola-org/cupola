@@ -175,6 +175,52 @@ def test_an_over_cap_file_is_listed_but_left_out_of_the_diff(
 	assert "data.bin" not in (trace / FINAL_DIFF_BASENAME).read_text(encoding="utf-8")
 
 
+def test_files_and_directories_that_swapped_places_show_in_the_diff(tmp_path: Path) -> None:
+	repo, trace = _workspace(tmp_path)
+	(repo / "lib").mkdir()
+	(repo / "lib" / "x.c").write_text("x\n", encoding="utf-8")
+	(repo / "data").mkdir()
+	(repo / "data" / "y.csv").write_text("y\n", encoding="utf-8")
+	_git(repo, "add", ".")
+	_git(repo, "commit", "-q", "-m", "more")
+	commit = _git(repo, "rev-parse", "HEAD")
+	write_tracked_files(repo, trace)
+	shutil.rmtree(repo / "lib")
+	(repo / "lib").symlink_to("data")
+	shutil.rmtree(repo / "data")
+	(repo / "data").write_text("now a file\n", encoding="utf-8")
+	(repo / "run.sh").unlink()
+	(repo / "run.sh").mkdir()
+	(repo / "run.sh" / "inner.sh").write_text("echo inner\n", encoding="utf-8")
+
+	info = capture_final_workspace(repo, trace)
+
+	assert info is not None and info.error is None
+	entries = _entries(trace)
+	assert {path: entry["status"] for path, entry in entries.items()} == {
+		"lib": "A",
+		"lib/x.c": "D",
+		"data": "A",
+		"data/y.csv": "D",
+		"run.sh": "D",
+		"run.sh/inner.sh": "A",
+	}
+	clean = tmp_path / "clean"
+	subprocess.run(["git", "clone", "-q", str(repo), str(clean)], check=True)
+	_git(clean, "checkout", "-q", commit)
+	_git(clean, "apply", "--binary", str(trace / FINAL_DIFF_BASENAME))
+	assert os.readlink(clean / "lib") == "data"
+	assert (clean / "data").read_text(encoding="utf-8") == "now a file\n"
+	assert (clean / "run.sh" / "inner.sh").read_text(encoding="utf-8") == "echo inner\n"
+
+
+def test_the_git_timeout_grows_with_the_staged_files_up_to_a_cap() -> None:
+	scaled = workspace_capture._scaled_timeout
+	assert scaled(0, 0) == workspace_capture._GIT_TIMEOUT_SECONDS
+	assert scaled(0, 0) < scaled(100_000, 0) < scaled(100_000, 2**30)
+	assert scaled(10**7, 2**40) == workspace_capture._MAX_GIT_TIMEOUT_SECONDS
+
+
 def test_secret_files_are_left_out_and_secret_values_redacted(tmp_path: Path) -> None:
 	repo, trace = _workspace(tmp_path)
 	(repo / ".env").write_text("OPENAI_API_KEY=sk-live-0123456789\n", encoding="utf-8")

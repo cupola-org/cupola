@@ -88,6 +88,11 @@ _CUPOLA_INSTALLED_PATHS = frozenset(
 )
 
 _GIT_TIMEOUT_SECONDS = 120.0
+# git stages about 7,000 small files or 30 MB of random bytes a second. The final diff allows its
+# git calls several times that long on top of _GIT_TIMEOUT_SECONDS, up to the cap.
+_GIT_SECONDS_PER_FILE = 0.001
+_GIT_BYTES_PER_SECOND = 8 * 1024 * 1024
+_MAX_GIT_TIMEOUT_SECONDS = 1800.0
 _DOCKER_DIFF_TIMEOUT_SECONDS = 120.0
 _HASH_CHUNK_BYTES = 1024 * 1024
 _OBJECT_ID = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?")
@@ -228,7 +233,8 @@ def _write_final_diff(
 	workspace's .git is only read.
 	"""
 	commit = recorded["commit"]
-	present, omitted, nested = _final_paths(workspace)
+	sizes, omitted, nested = _final_paths(workspace)
+	present = [rel for rel in sizes if rel not in omitted]
 	before = recorded.get("files") or {}
 	# Unchanged since the baseline, even if its bytes differ from the commit's because git converts
 	# line endings on checkout. git keeps the commit's version.
@@ -259,18 +265,32 @@ def _write_final_diff(
 		# Cupola removed them before the run.
 		missing = {
 			rel
-			for rel in baseline - set(gone) - set(present) - set(omitted)
+			for rel in baseline - set(gone) - set(sizes)
 			if not _is_under(rel, removed_before_run)
 		}
-		staged = sorted(rel for rel in set(changed) | missing if not _is_under(rel, walls))
-		if staged:
+		added = sorted(rel for rel in changed if not _is_under(rel, walls))
+		removed = sorted(rel for rel in missing if not _is_under(rel, walls))
+		git.timeout = _scaled_timeout(len(added) + len(removed), sum(sizes[rel] for rel in added))
+		# update-index takes the paths one by one. git add matches every path against every
+		# pathspec, which takes minutes for a hundred thousand paths. Removing first lets a file
+		# take the place of a deleted directory and a directory that of a deleted file.
+		if removed:
 			git(
-				"add",
-				"-f",
-				"-A",
-				"--pathspec-from-file=-",
-				"--pathspec-file-nul",
-				stdin=b"\0".join(os.fsencode(rel) for rel in staged),
+				"update-index",
+				"--force-remove",
+				"-z",
+				"--stdin",
+				stdin=b"\0".join(os.fsencode(rel) for rel in removed),
+			)
+		if added:
+			git(
+				"update-index",
+				"--add",
+				"--remove",
+				"--replace",
+				"-z",
+				"--stdin",
+				stdin=b"\0".join(os.fsencode(rel) for rel in added),
 			)
 		diff = git("diff", "--cached", "--binary", "--full-index", *_SAFE_DIFF_OPTIONS, commit)
 		names = git("diff", "--cached", "--name-status", "-z", *_SAFE_DIFF_OPTIONS, commit)
@@ -308,6 +328,12 @@ def _write_final_diff(
 		omitted=sum(1 for entry in entries if entry["reason_omitted"] is not None),
 		bytes=len(diff),
 	)
+
+
+def _scaled_timeout(files: int, size: int) -> float:
+	"""Returns the timeout of a git call that stages or diffs this many files and bytes."""
+	seconds = _GIT_TIMEOUT_SECONDS + files * _GIT_SECONDS_PER_FILE + size / _GIT_BYTES_PER_SECOND
+	return min(seconds, _MAX_GIT_TIMEOUT_SECONDS)
 
 
 def _nested_entries(
@@ -426,6 +452,7 @@ class _GitCall:
 	def __init__(self, scratch: Path, workspace: Path, objects: Path) -> None:
 		self.scratch = scratch
 		self.workspace = workspace
+		self.timeout = _GIT_TIMEOUT_SECONDS
 		self.env = {
 			"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
 			"HOME": str(scratch),
@@ -463,7 +490,7 @@ class _GitCall:
 			capture_output=True,
 			env=env,
 			cwd=self.scratch if init else self.workspace,
-			timeout=_GIT_TIMEOUT_SECONDS,
+			timeout=self.timeout,
 			check=False,
 		)
 		if result.returncode != 0:
@@ -521,21 +548,24 @@ def _walk_files(workspace: Path) -> Iterator[tuple[str, os.stat_result]]:
 				yield os.path.relpath(path, workspace), info
 
 
-def _final_paths(workspace: Path) -> tuple[list[str], dict[str, str], list[str]]:
-	"""Returns the paths to stage, {path: reason} for those left out, and nested repositories."""
-	present: list[str] = []
+def _final_paths(workspace: Path) -> tuple[dict[str, int], dict[str, str], list[str]]:
+	"""Returns the sizes of files and links, the reasons some are left out, and nested repositories.
+
+	Both mappings are keyed by the path relative to the workspace.
+	"""
+	sizes: dict[str, int] = {}
 	omitted: dict[str, str] = {}
 	nested: list[str] = []
 	for rel, info in _walk_files(workspace):
 		if stat.S_ISDIR(info.st_mode):
 			nested.append(rel)
-		elif _is_secret(rel):
+			continue
+		sizes[rel] = info.st_size
+		if _is_secret(rel):
 			omitted[rel] = "secret_pattern"
 		elif stat.S_ISREG(info.st_mode) and info.st_size > MAX_DIFF_FILE_BYTES:
 			omitted[rel] = "over_cap"
-		else:
-			present.append(rel)
-	return present, omitted, nested
+	return sizes, omitted, nested
 
 
 def _is_under(rel: str, roots: set[str]) -> bool:
