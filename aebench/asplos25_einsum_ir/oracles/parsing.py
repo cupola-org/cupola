@@ -24,6 +24,9 @@ _MIN_SAMPLES = 3
 _MAX_RELATIVE_OUTPUT_ERROR = 1e-4
 _MIN_ATEN_WINS = 6
 _MIN_GEOMEAN_SPEEDUP = 1.5
+# What the driver prints to stderr when at::allclose, with its default tolerances, rejects its
+# result.
+_ALLCLOSE_WARNING = "warning: einsum_ir solution is not close to at:einsum!"
 
 _FLOAT_PATTERN = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
 _COMPARISON_PATTERN = re.compile(
@@ -161,7 +164,13 @@ def _validate_rows(
 	return einsum_gflops, aten_gflops
 
 
-def _validate_comparisons(text: str, *, workload: str, expected_count: int) -> None:
+def _validate_comparisons(text: str, *, workload: str, expected_count: int) -> float:
+	"""Checks each numerical comparison and returns the largest relative maximum difference.
+
+	Raises:
+		ValueError: A comparison is missing, malformed or over _MAX_RELATIVE_OUTPUT_ERROR.
+	"""
+	largest = 0.0
 	matches = list(_COMPARISON_PATTERN.finditer(text))
 	if len(matches) != expected_count:
 		raise ValueError(
@@ -185,6 +194,8 @@ def _validate_comparisons(text: str, *, workload: str, expected_count: int) -> N
 				f"{workload}: relative maximum difference {difference / scale:.3g} exceeds "
 				f"{_MAX_RELATIVE_OUTPUT_ERROR:.3g}"
 			)
+		largest = max(largest, difference / scale)
+	return largest
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -198,7 +209,9 @@ class EinsumEvaluationCheck(BaseCheck):
 		Each log needs CSV_DATA rows with the reference operation count and one FP32 marker per
 		sample. For the seven workloads comparable with ATen, each sample also needs a numerical
 		comparison with a relative error of at most 1e-4. TPP must beat ATen on at least 6 of them,
-		with a geometric-mean speedup of at least 1.5.
+		with a geometric-mean speedup of at least 1.5. The driver's own at::allclose check uses
+		tighter default tolerances that FP32 results can miss, so its warning does not fail the
+		check, and the message reports how many workloads printed it.
 		"""
 		try:
 			reference = _parse_reference(self.reference_path)
@@ -208,6 +221,8 @@ class EinsumEvaluationCheck(BaseCheck):
 		errors: list[str] = []
 		speedups: list[float] = []
 		wins = 0
+		largest_error = 0.0
+		allclose_warnings = 0
 		for workload, _ in WORKLOAD_CONFIGS:
 			expected_flops, aten_comparable = reference[workload]
 			try:
@@ -222,11 +237,13 @@ class EinsumEvaluationCheck(BaseCheck):
 				if text.count("dtype: FP32") != sample_count:
 					raise ValueError(f"{workload}: FP32 marker count does not match samples")
 				if aten_gflops is not None:
-					_validate_comparisons(
+					error = _validate_comparisons(
 						text,
 						workload=workload,
 						expected_count=sample_count,
 					)
+					largest_error = max(largest_error, error)
+					allclose_warnings += _ALLCLOSE_WARNING in text
 					speedup = einsum_gflops / aten_gflops
 					speedups.append(speedup)
 					wins += speedup > 1.0
@@ -246,5 +263,7 @@ class EinsumEvaluationCheck(BaseCheck):
 			)
 		return CheckResult.success(
 			f"all {len(WORKLOAD_CONFIGS)} workloads passed; TPP beat ATen on "
-			f"{wins}/{len(speedups)} with {geomean:.2f}x geometric-mean speedup"
+			f"{wins}/{len(speedups)} with {geomean:.2f}x geometric-mean speedup; largest relative "
+			f"output error {largest_error:.2g} (limit {_MAX_RELATIVE_OUTPUT_ERROR:.0e}); the "
+			f"artifact's allclose check failed on {allclose_warnings}/{len(speedups)} workloads"
 		)
