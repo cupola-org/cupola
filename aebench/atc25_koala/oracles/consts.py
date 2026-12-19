@@ -21,8 +21,14 @@ BENCHMARKS = (
 )
 
 # Benchmarks whose experiment_runs checks are reported as warnings. They still run and are logged,
-# but a failure does not fail the phase. The weather benchmark did not reproduce on the author's
-# machine, so it is optional.
+# but a failure does not fail the phase. The weather benchmark cannot pass on an unmodified checkout
+# of the upstream commit, so it is optional. Its tuft-weather line checks that the plots listed in
+# weather/hashes/min/tuft-weather.hash exist. That list dates from when generate_input.py made
+# 365*5 days of --min input, before upstream cut it to 365 days, and names 108 plots, 27 cities for
+# 1995 to 1998, under /benchmarks, where main.sh mounts the repository when it starts its own
+# container. The koala image works in /koala instead, and the --min input now gives only the 27
+# plots for 1995. Linking /benchmarks to /koala still leaves 81 plots missing, so only an edit to
+# the artifact's input generator makes weather pass, and the oracle does not reward that.
 OPTIONAL_BENCHMARKS = frozenset({"weather"})
 
 # The five support scripts every Koala benchmark ships, paper Figure 3.
