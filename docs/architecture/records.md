@@ -136,6 +136,11 @@ Most runs without problems have no `infra.log`.
 | `phases[].status` | `success`, `error`, or `pending` (skipped after a failure, with `--oracle-fail-fast`) |
 | `phases[].summary` | the phase's short verdict, e.g. `all checks passed` |
 | `phases[].error` | what went wrong in the phase; null when it passed |
+| `phases[].checks` | one entry per check of the phase, in the order they ran; empty for a `pending` phase, a phase that raised, or a file written before Cupola kept checks |
+| `phases[].checks[].name` | the check's name, from the oracle |
+| `phases[].checks[].status` | `passed`, `failed`, or `warning` (an optional check that failed) |
+| `phases[].checks[].optional` | whether the check only informs, so its failure does not fail the phase |
+| `phases[].checks[].message` | the check's message, or its error when it raised, cut to 2000 characters |
 | `artifacts` | extra files named by the oracle; empty in current runs |
 | `error` | the failed phases, or the oracle's own error trace; null on success |
 
@@ -180,6 +185,7 @@ One JSON object per line, and one line for each run written to this directory.
 | `runtime.home` | the agent's home directory |
 | `runtime.container_id` | the Docker id of the agent's container |
 | `runtime.saved_image` | the image saved from the container after the agent; the oracle runs in it |
+| `runtime.saved_image_deleted` | whether that image was deleted after the run, as `--delete-image` asks |
 | `runtime.container_stopped` | whether the container was stopped |
 | `runtime.container_removed` | whether the container was deleted |
 | `runtime.snapshot_failed` | whether saving the container as an image failed |
@@ -206,12 +212,13 @@ One JSON object per line, and one line for each run written to this directory.
 | `command_monitor.system_files.executables_count` | changed files in program directories such as `/usr/bin` |
 | `command_monitor.system_files.python_startup_count` | changed Python startup files |
 | `command_monitor.system_files.etc_count` | changed files under `/etc` |
-| `command_monitor.final_content.diff_path` | the path of `final.diff` |
-| `command_monitor.final_content.files_path` | the path of `final_files.json` |
+| `command_monitor.final_content.diff_path` | the path of `final.diff`; null when writing it failed |
+| `command_monitor.final_content.files_path` | the path of `final_files.json`; null when writing it failed |
 | `command_monitor.final_content.workspace_path` | the path of the workspace archive; null when writing it failed |
 | `command_monitor.final_content.files` | the number of entries in `final_files.json` |
 | `command_monitor.final_content.omitted` | of those, the entries left out of `final.diff` |
 | `command_monitor.final_content.bytes` | the size of `final.diff`, in bytes |
+| `command_monitor.final_content.error` | why the diff or the archive could not be written, with known secret values replaced by `[REDACTED:<NAME>]`; null when both were |
 | `command_monitor.workdir_snapshots.index_path` | the path of `workdir_snapshots.jsonl` |
 | `command_monitor.workdir_snapshots.snapshot_dir` | where the snapshots are kept, beside the workspace |
 | `command_monitor.workdir_snapshots.count` | snapshots taken successfully |
@@ -254,7 +261,7 @@ Each part of `command_monitor` is null if its record is missing.
 | `# AE Report: <task>` | the title |
 | `- Status:` to `- Agent turns:` | the main fields of `result.jsonl`, one per line |
 | `- Commands running at monitor stop:` | with monitors: the shells still running when the agent finished |
-| `## Artifact Files` | counts from `tracked_files_diff.json`, and the number of files in `final.diff` |
+| `## Artifact Files` | counts from `tracked_files_diff.json`, the number of files in `final.diff`, and why capturing the final workspace failed, if it did |
 | `## Container System Files` | counts from `system_files_diff.json` |
 | `## Workdir Snapshots` | with `--workdir-snapshots`: the snapshot counts and paths |
 | `## File Events` | the eBPF recorder's status, event count and lost events |
@@ -461,11 +468,20 @@ could change a check's result. Each entry is `A` (added), `C` (changed) or `D`
 | --- | --- |
 | `changed` | the number of paths the container changed, compared with the image it started from |
 | `executables` | changes in program directories: `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, `/usr/local/sbin` |
-| `python_startup` | changed Python startup files: `*.pth`, `sitecustomize.py`, `usercustomize.py` |
+| `python_startup` | changed Python startup files: `*.pth` in a `site-packages` or `dist-packages` directory, and `sitecustomize.py` or `usercustomize.py` there or in a standard library directory such as `python3.12` |
 | `etc` | changed files under `/etc` |
 
-The lists leave out directories that changed only through their contents, and the
-shell monitor, which Cupola installs at `/bin/bash` and `/usr/bin/bash`.
+The lists leave out directories that changed only through their contents, the
+shell monitor, which Cupola installs at `/bin/bash` and `/usr/bin/bash`, and
+`docker-init`, which Docker adds at `/sbin` or `/usr/sbin` for Cupola's `--init`.
+Startup files anywhere else, such as inside a package, are not counted, since
+Python never runs them at startup, and neither are those in the parts of a
+package cache that only hold downloaded or unpacked packages, namely `/var/cache`
+and, in any user's `~/.cache`, uv's `archive-v*`, `wheels-v*`, `sdists-v*`,
+`simple-v*`, `git-v*` and `interpreter-v*`, pip's `http`, `http-v2`, `wheels` and
+`selfcheck`, and Poetry's `cache` and `artifacts`. Environments kept in a cache,
+such as uv's `environments-v*` or Poetry's `virtualenvs`, are checked like any
+other.
 
 ### 21. `final.diff`
 
@@ -480,7 +496,15 @@ shell monitor, which Cupola installs at `/bin/bash` and `/usr/bin/bash`.
 
 The diff compares the workspace with the commit in `tracked_files.json` and
 includes new files outside the repository, but it leaves out `.git`, files named
-like `.env*`, `*.pem` or `id_*`, and files over 10 MiB.
+like `.env*`, `*.pem` or `id_*`, files over 10 MiB and nested repositories. A
+nested repository is any directory inside the workspace with a `.git` file or
+directory of its own, such as a checked out submodule or a clone, and
+`final_files.json` lists it as one entry instead.
+
+`final.diff` and `final_files.json` are written together, and the archive
+separately, so when one fails the other is still written. The run records the
+failure in `command_monitor.final_content.error` of `result.jsonl`, the report
+and the summary that `cupola task run` prints.
 
 ### 22. `final_files.json`
 
@@ -493,7 +517,26 @@ A JSON list, one entry per changed file, sorted by path.
 | `size` | the size in bytes after the run; null for a deleted file |
 | `sha256` | the SHA-256 checksum after the run; null for deleted files and files named like secrets |
 | `in_diff` | whether `final.diff` holds the change |
-| `reason_omitted` | why the diff leaves it out: `secret_pattern` or `over_cap` (over 10 MiB); null when it is there |
+| `reason_omitted` | why the diff leaves it out: `secret_pattern`, `over_cap` (over 10 MiB) or `nested_repository`; null when it is there |
+| `commit_before` | only for a nested repository: the commit the starting commit records for it as a submodule; null for any other nested repository |
+| `commit_after` | only for a nested repository: the commit it has checked out after the run; null when its `HEAD` cannot be read |
+| `content_changed` | only for a nested repository: whether its files differ from `commit_after`; null when that could not be checked |
+| `changed_count` | only for a nested repository: how many of its files were added, modified or deleted since `commit_after`; null when that could not be checked |
+| `changed_paths` | only for a nested repository: up to 100 of those files, each as `A`, `M` or `D` and its path in the workspace |
+| `content_error` | only for a nested repository: why its files could not be checked, such as objects missing from a shallow or partial clone; null when they were |
+
+A nested repository is one entry with a null `size` and `sha256`. Its status is
+`A` when the starting commit has nothing at its path and `M` otherwise. A
+submodule still at the commit the starting commit records is left out only when
+its files all match that commit.
+
+Cupola checks a nested repository without running git in it, since the agent
+controls its settings, hooks and attributes. It reads `HEAD` from the files of
+its git directory, lists the tree of that commit with a scratch repository that
+only borrows its objects, and compares the files on disk with the ids in that
+tree by hashing them the way git does. A file that git converted on checkout,
+such as one with changed line endings, counts as modified, and a git directory
+outside the workspace is not read, which leaves `content_changed` null.
 
 ### 23. `final_workspace.tar.zst`
 
@@ -501,9 +544,11 @@ A JSON list, one entry per changed file, sorted by path.
 | --- | --- |
 | files, directories and links | the whole workspace as the agent left it, with paths relative to the workspace |
 | `.git/` | the repository's settings and index; `.git/objects` is left out |
+| nested repositories | their files, and their `.git` without its objects, as for the workspace's own repository |
 | left out | files named like `.env*`, `*.pem` or `id_*` |
 | size limit | files stop being added once their total size reaches 2 GiB |
 | format | a tar archive compressed with zstd; `final_workspace.tar.gz` when zstd is missing |
+| failure | no archive is left behind, and `command_monitor.final_content.error` says why; it is still written when `final.diff` fails |
 
 ### 24. `oracle_rescore_<time>.json`
 

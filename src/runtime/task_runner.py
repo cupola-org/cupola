@@ -276,7 +276,7 @@ class _TaskRunner:
 			)
 			write_prompt_file(self.paths.prompt_path, prompt)
 
-			image = self.run_config.runtime.image or self.context.settings.default_docker_image
+			image = self._run_image()
 			self.runtime = get_runtime(
 				self.run_config.runtime.mode,
 				image=image,
@@ -501,6 +501,7 @@ class _TaskRunner:
 				cleanup_workspace(
 					self.workspace_root,
 					keep=self.context.settings.preserve_failed_workspace,
+					image=self._run_image(),
 				)
 			raise self.interrupted
 
@@ -556,9 +557,14 @@ class _TaskRunner:
 						and self.context.settings.preserve_failed_workspace
 					)
 				),
+				image=self._run_image(),
 			)
 
 		return task_result
+
+	def _run_image(self) -> str:
+		"""Returns the image a Docker run of this task starts from, also used to clean up as root."""
+		return self.run_config.runtime.image or self.context.settings.default_docker_image
 
 	def _btrfs_workspace_root(self) -> Path:
 		"""Returns where workdir-snapshot workspaces go, $CUPOLA_BTRFS_WORKSPACE_ROOT."""

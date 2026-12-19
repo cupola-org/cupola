@@ -46,6 +46,13 @@ def snapshot_status(runtime: RuntimeInfo) -> str:
 	)
 
 
+def saved_image_status(runtime: RuntimeInfo) -> str:
+	"""The saved image's tag, and whether it was deleted after the run."""
+	if runtime.saved_image_deleted:
+		return f"`{runtime.saved_image}` (deleted after the run)"
+	return f"`{runtime.saved_image}`"
+
+
 def run_paths_for(output_dir: Path, safe_id: str) -> RunPaths:
 	return RunPaths(
 		log_path=output_dir / LOG_BASENAME_TEMPLATE.format(safe_id=safe_id),
@@ -141,10 +148,10 @@ def write_run_report(report_path: Path, result: RunResult) -> None:
 		f"- Runtime mode: `{runtime.mode.value}`",
 		f"- Runtime image: `{runtime.image}`",
 		f"- Container ID: `{runtime.container_id}`",
-		f"- Saved image: `{runtime.saved_image}`",
+		f"- Saved image: {saved_image_status(runtime)}",
 		*(
 			[f"- Saved image includes workspace at `{runtime.workspace_mount}`"]
-			if runtime.workspace_in_snapshot
+			if runtime.workspace_in_snapshot and not runtime.saved_image_deleted
 			else []
 		),
 		f"- Container stopped: `{runtime.container_stopped}`",
@@ -176,9 +183,13 @@ def write_run_report(report_path: Path, result: RunResult) -> None:
 		)
 	final = result.command_monitor.final_content if result.command_monitor else None
 	if final is not None:
-		lines.append(
-			f"- Final diff: `{final.diff_path}` (`{final.files}` files, `{final.omitted}` omitted)"
-		)
+		if final.diff_path is not None:
+			lines.append(
+				f"- Final diff: `{final.diff_path}` (`{final.files}` files, "
+				f"`{final.omitted}` omitted)"
+			)
+		if final.error is not None:
+			lines.append(f"- Final workspace capture failed: `{final.error}`")
 	system = result.command_monitor.system_files if result.command_monitor else None
 	if system is not None:
 		lines.extend(

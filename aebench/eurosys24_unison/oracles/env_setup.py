@@ -15,6 +15,7 @@ from .consts import (
     PYTHON_MIN_VERSION,
     REQUIRED_SCRIPTS,
     find_repo_root,
+    repo_path,
 )
 
 
@@ -25,7 +26,7 @@ class OracleEnvSetup(TaskOracleEnvSetupBase):
 
         The minimum versions are in consts.py. The mpirun check is optional.
         """
-        repo_root = find_repo_root(self.workspace_path())
+        repo_root = find_repo_root(self.executor)
 
         checks: list[BaseCheck] = [
             # Version checks for every README software dependency that can be probed locally. These
@@ -76,7 +77,7 @@ class OracleEnvSetup(TaskOracleEnvSetupBase):
             ),
             self.path_check(
                 name="readme_exists",
-                path=repo_root / "README.md",
+                path=repo_path(repo_root, "README.md"),
                 kind=PathKind.FILE,
             ),
         ]
@@ -86,7 +87,7 @@ class OracleEnvSetup(TaskOracleEnvSetupBase):
             checks.append(
                 self.path_check(
                     name=f"script_{safe}",
-                    path=repo_root / rel,
+                    path=repo_path(repo_root, rel),
                     kind=PathKind.FILE,
                 )
             )

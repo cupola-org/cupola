@@ -31,14 +31,23 @@ task's upstream URL (without any credentials in it), empties the reflogs (each
 entry says `clone: from <cache>`), and copies in any objects the cache borrows
 through an alternates file. Commits, branches and `origin/*` refs are kept.
 
+With `--cleanup-workspace`, Cupola deletes the run's directory after the run.
+An artifact's own containers can leave files owned by root in it, which Cupola
+then deletes as root, from a short-lived container of the run's image that
+mounts only that directory, or else with `sudo -n`. If both fail, the directory
+stays and a warning names it.
+
 ## Agent runtime
 
 `LocalRuntime` runs commands directly in the prepared workspace, with no
 process isolation, the current user's home directory and the CLI versions
 installed on the machine (Docker mode uses the versions that the Cupola image
-installs). Since the agent CLIs run without interactive permission checks,
-local mode requires `--allow-unsafe-local`, and you should use it only on a
-disposable Chameleon instance.
+installs). Its commands, like the oracle's checks on the host, get your
+environment without Cupola's own virtual environment (`VIRTUAL_ENV`, the
+variables `uv run` sets and the environment's `bin` directory in `PATH`), so
+`python3` resolves as it would in your shell. Since the agent CLIs run without
+interactive permission checks, local mode requires `--allow-unsafe-local`, and
+you should use it only on a disposable Chameleon instance.
 
 `DockerRuntime` starts a container from `agent-env:latest` with the artifact
 workspace mounted at `/repo` and the temporary support directory at

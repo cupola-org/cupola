@@ -10,6 +10,8 @@ from typing import Any, Sequence
 
 from constants import ORACLE_RESULT_FILENAME
 from models import (
+	OracleCheckResult,
+	OracleCheckStatus,
 	OracleFailureMode,
 	OracleInput,
 	OraclePhaseResult,
@@ -33,6 +35,30 @@ from .reporting import OracleReport, log_oracle_report
 
 _SKIPPED_PHASE_SUMMARY = "skipped because a previous phase failed"
 
+# Keeps oracle_result.json small when a check returns a long log as its message.
+MAX_CHECK_MESSAGE_CHARS = 2000
+_TRUNCATED_SUFFIX = " ... [truncated]"
+
+
+def _truncate_message(message: str) -> str:
+	"""Shortens a check message to at most MAX_CHECK_MESSAGE_CHARS characters."""
+	if len(message) <= MAX_CHECK_MESSAGE_CHARS:
+		return message
+	return message[: MAX_CHECK_MESSAGE_CHARS - len(_TRUNCATED_SUFFIX)] + _TRUNCATED_SUFFIX
+
+
+def _check_results_from_report(report: OracleReport) -> list[OracleCheckResult]:
+	"""Converts the entries of a check report into check results."""
+	return [
+		OracleCheckResult(
+			name=entry.name,
+			status=OracleCheckStatus(entry.outcome.value),
+			optional=entry.optional,
+			message=_truncate_message(entry.message),
+		)
+		for entry in report.results
+	]
+
 
 def _phase_result_from_report(
 	name: str,
@@ -45,6 +71,7 @@ def _phase_result_from_report(
 		phase=name,
 		status=status,
 		summary=summary,
+		checks=_check_results_from_report(report),
 	)
 
 
@@ -221,6 +248,7 @@ def run_oracle(
 			artifact_dir=artifact_dir,
 			workspace_dir=resolved_workspace_dir,
 			output_dir=out_dir,
+			artifact_mode=spec.upstream.artifact_mode,
 			oracle_targets=spec.oracle.targets,
 			oracle_phase_targets=spec.oracle.phase_targets,
 			runtime_result=runtime_result,

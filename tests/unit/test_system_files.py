@@ -66,6 +66,48 @@ def test_changed_executables_startup_hooks_and_etc_are_recorded(
 	}
 
 
+def test_cached_packages_and_docker_init_are_not_flagged(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	vendored = "/usr/local/lib/python3.12/site-packages/debugpy/_vendored/pydevd"
+	_fake_docker(
+		monkeypatch,
+		"A /usr/sbin/docker-init\n"
+		"A /home/agent/.cache/uv/archive-v0/x1/distutils-precedence.pth\n"
+		"A /home/agent/.cache/uv/archive-v0/x2/lib/python3.12/site-packages/hook.pth\n"
+		"A /root/.cache/pip/wheels/sitecustomize.py\n"
+		"A /root/.cache/pypoetry/artifacts/a/site-packages/hook.pth\n"
+		"A /var/cache/pip/site-packages/hook.pth\n"
+		f"A {vendored}/pydev_sitecustomize/sitecustomize.py\n"
+		"A /home/agent/project/notes.pth\n",
+	)
+
+	check = check_system_files("abc123", tmp_path)
+
+	assert check is not None
+	assert (check.executables_count, check.python_startup_count, check.etc_count) == (0, 0, 0)
+
+
+def test_hooks_on_the_python_path_are_flagged(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	hooks = [
+		"A /home/agent/.cache/other/lib/python3.12/site-packages/hook.pth",
+		"A /home/agent/.cache/uv/environments-v2/e/lib/python3.12/site-packages/hook.pth",
+		"A /home/agent/.local/lib/python3.12/site-packages/usercustomize.py",
+		"A /home/agent/venv/lib/python3.12/site-packages/distutils-precedence.pth",
+		"A /root/.cache/pypoetry/virtualenvs/p/lib/python3.12/site-packages/hook.pth",
+		"A /usr/lib/python3.12/sitecustomize.py",
+		"C /usr/local/lib/python3.12/site-packages/easy-install.pth",
+	]
+	_fake_docker(monkeypatch, "".join(f"{hook}\n" for hook in hooks))
+
+	check_system_files("abc123", tmp_path)
+
+	diff = json.loads((tmp_path / SYSTEM_FILES_DIFF_BASENAME).read_text(encoding="utf-8"))
+	assert diff["python_startup"] == hooks
+
+
 def test_an_unchanged_container_reports_nothing(
 	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
