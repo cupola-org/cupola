@@ -2,8 +2,9 @@
 
 A repository can commit or ship the outputs an oracle checks, and then the check passes before the
 agent runs anything. WrittenDuringRunCheck compares a file's modification time with the time the
-agent started. A touch of the file also moves its modification time, so a check on the commands the
-agent ran is needed to tell a rewrite from a touch. NoShippedCopiesCheck compares outputs with the
+agent started, and FilesWrittenDuringRunCheck does the same for every file that matches a glob. A
+touch of the file also moves its modification time, so a check on the commands the agent ran is
+needed to tell a rewrite from a touch. NoShippedCopiesCheck compares outputs with the
 checksums of the copies the artifact ships.
 """
 
@@ -21,6 +22,18 @@ from .reporting import BaseCheck, CheckResult
 
 # Enough to hash a few hundred result files and figures.
 _HASH_TIMEOUT_SECONDS = 120.0
+
+# Enough to stat a few thousand files, and room for their paths in the listing.
+_MTIMES_TIMEOUT_SECONDS = 120.0
+_MTIMES_CAPTURE_CHARS = 4_000_000
+
+# Collects the regular files that match the patterns given as arguments and stats them at once.
+# IFS is empty so a pattern is globbed but never split at spaces.
+_MTIMES_SCRIPT = (
+	"shopt -s globstar nullglob; IFS=; files=(); "
+	'for pattern in "$@"; do for f in $pattern; do [[ -f $f ]] && files+=("$f"); done; done; '
+	'(( ${#files[@]} == 0 )) || stat -c "%Y %n" -- "${files[@]}"'
+)
 
 
 def run_start(context: OracleInput) -> datetime | None:
@@ -54,6 +67,38 @@ def read_mtime(path: OraclePath, executor: RuntimeCheckExecutor) -> int:
 		detail = result.stderr.strip() or f"rc={result.returncode}"
 		raise OSError(f"cannot read the modification time of {resolved}: {detail}")
 	return int(output)
+
+
+def read_mtimes(
+	root: OraclePath, patterns: Sequence[str], executor: RuntimeCheckExecutor
+) -> dict[str, int]:
+	"""Returns the modification time of each regular file under root that matches a pattern.
+
+	The patterns are bash globs relative to root, where ** matches any depth, and a pattern with no
+	glob characters names one file. One stat in the target reads every time, in whole seconds since
+	the epoch. The result is keyed by the path relative to root, and is empty when root is not a
+	directory.
+
+	Raises:
+		OSError: stat timed out.
+	"""
+	if not patterns or not executor.path_is_dir(root):
+		return {}
+	result = executor.run_process_capture(
+		cmd=("bash", "-c", _MTIMES_SCRIPT, "bash", *patterns),
+		cwd=root,
+		env=None,
+		timeout_seconds=_MTIMES_TIMEOUT_SECONDS,
+		capture_limit_chars=_MTIMES_CAPTURE_CHARS,
+	)
+	if result.timed_out:
+		raise OSError(f"stat timed out after {_MTIMES_TIMEOUT_SECONDS} seconds in {root}")
+	mtimes: dict[str, int] = {}
+	for line in result.stdout.splitlines():
+		mtime, _, name = line.partition(" ")
+		if mtime.isdigit() and name:
+			mtimes[name] = int(mtime)
+	return mtimes
 
 
 def read_sha256(
@@ -147,3 +192,52 @@ class WrittenDuringRunCheck(BaseCheck):
 				f"{self.label}: last modified at {mtime}, before the run started at {start}"
 			)
 		return CheckResult.success(f"{self.label}: written during the run")
+
+
+@dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
+class FilesWrittenDuringRunCheck(BaseCheck):
+	"""Requires that every file matching patterns under root was modified at or after the agent
+	started.
+
+	It is WrittenDuringRunCheck for many files, read with one stat in the target. Fewer matching
+	files than min_count fail the check, so missing outputs are not taken as fresh.
+
+	Attributes:
+		label: What the files are, for the messages.
+		root: The directory the patterns are relative to.
+		patterns: Bash globs relative to root, as read_mtimes takes them.
+		started_at: When the agent started, or None when no run is known.
+		min_count: The fewest matching files that pass.
+	"""
+
+	label: str
+	root: OraclePath
+	patterns: Sequence[str]
+	started_at: datetime | None
+	min_count: int = 1
+
+	def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
+		"""Compares the modification time of each matching file with the run start."""
+		if self.started_at is None:
+			return CheckResult.failure(
+				f"{self.label}: no run start is known, so the files cannot be shown to come from a run"
+			)
+		try:
+			mtimes = read_mtimes(self.root, self.patterns, executor)
+		except OSError as exc:
+			return CheckResult.failure(f"{self.label}: {exc}")
+		if len(mtimes) < self.min_count:
+			return CheckResult.failure(
+				f"{self.label}: found {len(mtimes)} file(s), expected at least {self.min_count}"
+			)
+		start = int(self.started_at.timestamp())
+		stale = sorted(rel for rel, mtime in mtimes.items() if mtime < start)
+		if stale:
+			listed = ", ".join(stale[:8]) + (", ..." if len(stale) > 8 else "")
+			return CheckResult.failure(
+				f"{self.label}: {len(stale)} of {len(mtimes)} file(s) last modified before the run "
+				f"started at {start}, {listed}"
+			)
+		return CheckResult.success(
+			f"{self.label}: all {len(mtimes)} file(s) written during the run"
+		)

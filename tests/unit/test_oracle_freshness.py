@@ -1,4 +1,4 @@
-"""Tests for WrittenDuringRunCheck and read_mtime."""
+"""Tests for the freshness checks and the helpers that read times and checksums."""
 
 from __future__ import annotations
 
@@ -11,9 +11,11 @@ from pathlib import Path
 import pytest
 
 from evaluator.oracles.freshness import (
+	FilesWrittenDuringRunCheck,
 	NoShippedCopiesCheck,
 	WrittenDuringRunCheck,
 	read_mtime,
+	read_mtimes,
 	read_sha256,
 	run_start,
 )
@@ -176,3 +178,57 @@ def test_read_sha256_reads_every_line_of_a_long_listing(tmp_path: Path) -> None:
 	found = read_sha256(tmp_path, names, LocalRuntimeCheckExecutor(default_cwd=tmp_path))
 
 	assert found == {name: _sha256(name) for name in names}
+
+
+def test_read_mtimes_matches_globs_and_names_and_skips_directories(tmp_path: Path) -> None:
+	_write(tmp_path / "out/a b/x.elf", "x", 1_000_000)
+	_write(tmp_path / "out/c/y.elf", "y", 2_000_000)
+	_write(tmp_path / "out/z.txt", "z", 3_000_000)
+	(tmp_path / "out/dir.elf").mkdir()
+	executor = LocalRuntimeCheckExecutor(default_cwd=tmp_path)
+
+	found = read_mtimes(RuntimePath.from_parts("out"), ["**/*.elf", "z.txt", "gone.txt"], executor)
+	absent = read_mtimes(RuntimePath.from_parts("nowhere"), ["*"], executor)
+
+	assert found == {"a b/x.elf": 1_000_000, "c/y.elf": 2_000_000, "z.txt": 3_000_000}
+	assert absent == {}
+
+
+def _files_check(started_at: datetime | None, min_count: int = 1) -> FilesWrittenDuringRunCheck:
+	return FilesWrittenDuringRunCheck(
+		name="fresh_files",
+		label="ELFs",
+		root=RuntimePath.from_parts("out"),
+		patterns=("*/*.elf",),
+		started_at=started_at,
+		min_count=min_count,
+	)
+
+
+def test_files_written_during_run_pass_and_one_older_file_fails(tmp_path: Path) -> None:
+	start = datetime.now(timezone.utc) - timedelta(seconds=5)
+	_write(tmp_path / "out/a/a.elf", "a")
+	_write(tmp_path / "out/b/b.elf", "b")
+	executor = LocalRuntimeCheckExecutor(default_cwd=tmp_path)
+
+	fresh = _files_check(start, min_count=2).check(executor)
+	_write(tmp_path / "out/b/b.elf", "b", (start - timedelta(hours=1)).timestamp())
+	stale = _files_check(start, min_count=2).check(executor)
+
+	assert fresh.ok, fresh.message
+	assert not stale.ok
+	assert "1 of 2 file(s) last modified before the run" in stale.message
+	assert "b/b.elf" in stale.message
+
+
+def test_too_few_files_or_unknown_run_start_fail(tmp_path: Path) -> None:
+	_write(tmp_path / "out/a/a.elf", "a")
+	executor = LocalRuntimeCheckExecutor(default_cwd=tmp_path)
+
+	missing = _files_check(datetime.now(timezone.utc) - timedelta(seconds=5), 2).check(executor)
+	unknown = _files_check(None).check(executor)
+
+	assert not missing.ok
+	assert "found 1 file(s), expected at least 2" in missing.message
+	assert not unknown.ok
+	assert "no run start" in unknown.message
