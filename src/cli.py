@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 from config import AppState, old_variable_warnings, resolve_settings
+from constants import DEFAULT_EXPECTED_OUTPUT_PATH
 from evaluator.loader import load_task_spec
 from evaluator.registry import TaskResolutionError, list_tasks, new_task_dir, resolve_task_ref
 from log import configure_logging
@@ -114,9 +115,9 @@ def _build_parser() -> argparse.ArgumentParser:
 	task_template.add_argument("task_ref", metavar="task", help=_TASK_REF_HELP)
 	task_template.add_argument(
 		"--expected-output",
-		default="results/output.txt",
+		default=DEFAULT_EXPECTED_OUTPUT_PATH,
 		help="Path, relative to the workspace, of the output file the starter oracles compare "
-		"with refs/expected_result.txt. Default: results/output.txt.",
+		f"with refs/expected_result.txt. Default: {DEFAULT_EXPECTED_OUTPUT_PATH}.",
 	)
 
 	task_validate = _add_command(
