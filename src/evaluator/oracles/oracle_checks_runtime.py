@@ -26,7 +26,7 @@ from models import (
 	RuntimeMode,
 	TaskOracleTargetConfig,
 )
-from runtime.backend import BenchRuntime, validate_env_var_name
+from runtime.backend import BenchRuntime, host_process_env, validate_env_var_name
 
 from .process import (
 	DEFAULT_MAX_CAPTURE_CHARS,
@@ -358,8 +358,8 @@ class LocalRuntimeCheckExecutor(RuntimeCheckExecutor):
 		env: Mapping[str, str] | None = None,
 	) -> str | None:
 		"""Resolves an executable on the local host."""
-		path_value = None if env is None else env.get("PATH")
-		return shutil.which(executable, path=path_value)
+		source = env if env is not None and "PATH" in env else host_process_env()
+		return shutil.which(executable, path=source.get("PATH"))
 
 	def read_env_var(
 		self,
@@ -371,7 +371,7 @@ class LocalRuntimeCheckExecutor(RuntimeCheckExecutor):
 		if env is not None and name in env:
 			return env[name]
 
-		return os.environ.get(name)
+		return host_process_env().get(name)
 
 	def path_exists(self, path: OraclePath) -> bool:
 		"""Returns whether a local path exists."""
@@ -411,9 +411,9 @@ class LocalRuntimeCheckExecutor(RuntimeCheckExecutor):
 	) -> ProcResult:
 		"""Runs a process locally with extra environment variables.
 
-		The given variables are added to the current process environment.
+		The given variables are added to the host environment from host_process_env.
 		"""
-		run_env = os.environ.copy()
+		run_env = host_process_env()
 		if env is not None:
 			run_env.update(env)
 
@@ -1070,7 +1070,10 @@ def _build_task_runtime_check_executor(
 			f"{runtime_result.runtime.mode!r}."
 		)
 
-	image = runtime_result.runtime.saved_image or runtime_result.runtime.image
+	saved_image = (
+		None if runtime_result.runtime.saved_image_deleted else runtime_result.runtime.saved_image
+	)
+	image = saved_image or runtime_result.runtime.image
 	if not image:
 		raise RuntimeError(
 			"Cannot build oracle runtime executor: task Docker runtime has no image."
@@ -1205,8 +1208,8 @@ def resolve_check_executable(
 	if executor is not None:
 		return executor.resolve_executable(executable, env=env)
 
-	path_value = None if env is None else env.get("PATH")
-	return shutil.which(executable, path=path_value)
+	source = env if env is not None and "PATH" in env else host_process_env()
+	return shutil.which(executable, path=source.get("PATH"))
 
 
 def read_check_env_var(
@@ -1222,7 +1225,7 @@ def read_check_env_var(
 	if env is not None and name in env:
 		return env[name]
 
-	return os.environ.get(name)
+	return host_process_env().get(name)
 
 
 def get_check_path_separator(
@@ -1268,8 +1271,8 @@ def run_check_process_capture(
 ) -> ProcResult:
 	"""Runs a check process through an executor or on the local host.
 
-	Without an executor, the given environment variables are added to the current process
-	environment.
+	Without an executor, the given environment variables are added to the host environment from
+	host_process_env.
 	"""
 	if executor is not None:
 		return executor.run_process_capture(
@@ -1284,13 +1287,9 @@ def run_check_process_capture(
 			on_chunk=on_chunk,
 		)
 
-	run_env: Mapping[str, str] | None
-	if env is None:
-		run_env = None
-	else:
-		merged = os.environ.copy()
-		merged.update(env)
-		run_env = merged
+	run_env = host_process_env()
+	if env is not None:
+		run_env.update(env)
 
 	resolved_cwd = None if cwd is None else _resolve_local_check_path(cwd)
 

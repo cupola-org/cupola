@@ -1,11 +1,21 @@
 from __future__ import annotations
 import csv
+import io
 import json
 from collections.abc import Sequence
-from pathlib import Path
 
 from evaluator.oracles.reporting import BaseCheck, Check, CheckResult
 from evaluator.oracles.bases import TaskOracleExperimentRunsBase
+from evaluator.oracles.oracle_checks_runtime import (
+    RuntimeCheckExecutor,
+    RuntimePath,
+    check_read_file_text,
+)
+
+
+def _join(base: RuntimePath, *parts: str) -> RuntimePath:
+    """Returns a path below base in the target's filesystem."""
+    return RuntimePath(base.value.joinpath(*parts))
 
 
 class OracleExperimentRuns(TaskOracleExperimentRunsBase):
@@ -17,18 +27,21 @@ class OracleExperimentRuns(TaskOracleExperimentRunsBase):
             ),
         )
 
-    def _verify_performance(self) -> CheckResult:
+    def _verify_performance(self, executor: RuntimeCheckExecutor) -> CheckResult:
         """Checks the CapybaraKV performance trends against refs/results.json.
 
         It reads the startup times, the latencies, the memory and storage log and the YCSB
         throughput under osdi25/capybaraKV/evaluation. It returns a failure for the first trend that
         does not hold, and an error while reading a file fails the check with its message. The
-        comment before each step states its trend.
+        comment before each step states its trend. Workspace files are read through executor.
         """
-        eval_dir = self.workspace_path("osdi25", "capybaraKV", "evaluation")
-        results_dir = eval_dir / "results" / "artifact_evaluation_results"
+        eval_dir = self.runtime_path("osdi25", "capybaraKV", "evaluation")
+        results_dir = _join(eval_dir, "results", "artifact_evaluation_results")
+
+        def read(path: RuntimePath) -> str:
+            return check_read_file_text(path, executor=executor)
         
-        if not results_dir.is_dir():
+        if not executor.path_is_dir(results_dir):
             return CheckResult.failure(f"Missing results directory: {results_dir}")
 
         try:
@@ -50,15 +63,13 @@ class OracleExperimentRuns(TaskOracleExperimentRunsBase):
             res_startup = {kv: {"full": [], "empty": []} for kv in kvs_list}
             for kv in kvs_list:
                 for i in range(0, 5):
-                    empty_file = results_dir / "microbenchmark" / kv / "empty_setup" / f"Run{i+1}"
-                    full_file = results_dir / "microbenchmark" / kv / "full_setup" / f"Run{i}"
-                    with open(empty_file) as f:
-                        res_startup[kv]["empty"].append(int(f.read().strip()))
+                    empty_file = _join(results_dir, "microbenchmark", kv, "empty_setup", f"Run{i+1}")
+                    full_file = _join(results_dir, "microbenchmark", kv, "full_setup", f"Run{i}")
+                    res_startup[kv]["empty"].append(int(read(empty_file).strip()))
                     if kv == "redis":
                         res_startup[kv]["full"].append(0)
                     else:
-                        with open(full_file) as f:
-                            res_startup[kv]["full"].append(int(f.read().strip()))
+                        res_startup[kv]["full"].append(int(read(full_file).strip()))
             
             avg_startup = {kv: {"full": sum(res_startup[kv]["full"])/5.0, "empty": sum(res_startup[kv]["empty"])/5.0} for kv in kvs_list}
         except Exception as e:
@@ -81,8 +92,7 @@ class OracleExperimentRuns(TaskOracleExperimentRunsBase):
         # Latency trend. Sequential reads, Seq Get, must have lower latency than random reads, Rand
         # Get.
         try:
-            with open(eval_dir / "results.json") as f:
-                res_latency = json.load(f)
+            res_latency = json.loads(read(_join(eval_dir, "results.json")))
             
             for kv in ['pmemrocksdb', 'capybarakv', 'redis']:
                 seq_get = res_latency[kv]['sequential_get'][0]
@@ -93,18 +103,17 @@ class OracleExperimentRuns(TaskOracleExperimentRunsBase):
             return CheckResult.failure(f"Failed testing latency trend: {e}")
 
         try:
-            filename = results_dir / "mem_storage" / "capybarakv" / "Loada" / "Run1"
+            filename = _join(results_dir, "mem_storage", "capybarakv", "Loada", "Run1")
             pre_blocks = 0
             post_blocks = 0
             mem_gibs = []
-            with open(filename) as f:
-                for line in f:
-                    if "Mem usage" in line:
-                        mem_gibs.append(int(line.split()[2]) / (1024**3))
-                    elif "Pre-experiment storage stats" in line:
-                        pre_blocks = int(line.split()[5])
-                    elif "Post-experiment storage stats" in line:
-                        post_blocks = int(line.split()[5])
+            for line in read(filename).splitlines():
+                if "Mem usage" in line:
+                    mem_gibs.append(int(line.split()[2]) / (1024**3))
+                elif "Pre-experiment storage stats" in line:
+                    pre_blocks = int(line.split()[5])
+                elif "Post-experiment storage stats" in line:
+                    post_blocks = int(line.split()[5])
             
             if not mem_gibs or pre_blocks == 0 or post_blocks == 0:
                 return CheckResult.failure("Missing mem/storage info in capybarakv Run1 logs")
@@ -124,27 +133,26 @@ class OracleExperimentRuns(TaskOracleExperimentRunsBase):
         except Exception as e:
             return CheckResult.failure(f"Failed parsing mem/storage: {e}")
 
-        def read_ycsb(fname: Path):
+        def read_ycsb(fname: RuntimePath):
             data = {}
-            with open(fname) as f:
-                reader = list(csv.reader(f))
-                for i in range(len(reader)):
-                    if not reader[i] or not reader[i][0]: continue
-                    workload = reader[i][0]
-                    if len(reader) > i + 1:
-                        row = reader[i + 1]
-                        if len(row) >= 5 and row[0] == '':
-                            data[workload] = {
-                                'redis': float(row[1]),
-                                'pmemrocksdb': float(row[2]),
-                                'viper': float(row[3]),
-                                'capybarakv': float(row[4])
-                            }
+            reader = list(csv.reader(io.StringIO(read(fname))))
+            for i in range(len(reader)):
+                if not reader[i] or not reader[i][0]: continue
+                workload = reader[i][0]
+                if len(reader) > i + 1:
+                    row = reader[i + 1]
+                    if len(row) >= 5 and row[0] == '':
+                        data[workload] = {
+                            'redis': float(row[1]),
+                            'pmemrocksdb': float(row[2]),
+                            'viper': float(row[3]),
+                            'capybarakv': float(row[4])
+                        }
             return data
 
         try:
-            t1 = read_ycsb(eval_dir / 'ycsb_1thread.csv')
-            t16 = read_ycsb(eval_dir / 'ycsb_16thread.csv')
+            t1 = read_ycsb(_join(eval_dir, 'ycsb_1thread.csv'))
+            t16 = read_ycsb(_join(eval_dir, 'ycsb_16thread.csv'))
 
             # Scaling trend. For the read-heavy runs B, C, and D, CapybaraKV throughput at 16
             # threads must exceed the 1-thread throughput times the scaling factor.

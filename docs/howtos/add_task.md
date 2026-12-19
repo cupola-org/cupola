@@ -169,6 +169,8 @@ self.ref_path("results.ref.json")  # aebench/venue24_paperid/refs/results.ref.js
 self.output_path("oracle_out.json")  # the oracle's output directory
 ```
 
+`artifact_path()` works only for tasks with `artifact_mode = "local"` or `"overlay"` and raises an error for an upstream task, whose artifact is in the workspace, so check that one with `workspace_path()` or `runtime_path()`.
+
 ### Shared helpers: `oracles/common.py`
 
 Put code shared across phases in `common.py`, which phase modules import with `from .common import ...` and which discovery passes over, since it defines no phase class:

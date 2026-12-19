@@ -27,6 +27,8 @@ ORACLE_RESULT_FILENAME: str = "oracle_result.json"
 ARTIFACT_DIRNAME: str = "artifact"
 ORACLE_DIRNAME: str = "oracles"
 REFS_DIRNAME: str = "refs"
+# Output file, relative to the workspace, that the starter oracles of a new task compare.
+DEFAULT_EXPECTED_OUTPUT_PATH: str = "results/output.txt"
 
 DEFAULT_ORACLE_CHECK_TIMEOUT: float = 5.0
 DEFAULT_ORACLE_BUILD_TIMEOUT: float = 60.0

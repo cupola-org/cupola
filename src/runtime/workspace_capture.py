@@ -11,13 +11,16 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import stat
 import subprocess
 import tarfile
 import tempfile
+import traceback
 from collections.abc import Iterator, Mapping
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from typing import Any
 
 from models import FinalContentInfo, SystemFilesCheck, TrackedFilesCheck
 from trace_viewer.exporter import redact_secrets
@@ -39,6 +42,8 @@ FINAL_WORKSPACE_BASENAME = "final_workspace.tar.zst"
 FINAL_WORKSPACE_GZIP_BASENAME = "final_workspace.tar.gz"
 MAX_DIFF_FILE_BYTES = 10 * 1024 * 1024
 MAX_WORKSPACE_ARCHIVE_BYTES = 2 * 1024 * 1024 * 1024
+# At most this many changed files of a nested repository are listed in final_files.json.
+MAX_NESTED_CHANGED_PATHS = 100
 # Matched against basenames. Matching files are left out of the diff and archive.
 SECRET_FILE_PATTERNS = (".env*", "*.pem", "id_*")
 # The workspace's repository belongs to the agent, so none of its config, hooks or attributes may
@@ -65,12 +70,27 @@ _ARCHIVE_TIMEOUT_SECONDS = 1800.0
 SYSTEM_FILES_DIFF_BASENAME = "system_files_diff.json"
 _EXECUTABLE_DIRS = ("/bin", "/sbin", "/usr/bin", "/usr/sbin", "/usr/local/bin", "/usr/local/sbin")
 _PYTHON_STARTUP_FILES = ("sitecustomize.py", "usercustomize.py")
-# The command monitor's install_cush replaces bash with the shell monitor.
-_CUSH_INSTALLED_PATHS = frozenset({"/bin/bash", "/usr/bin/bash"})
+# Python reads .pth files only from these directories, and imports sitecustomize.py and
+# usercustomize.py from them or from a standard library directory such as python3.12.
+_SITE_DIRS = frozenset({"site-packages", "dist-packages"})
+_STDLIB_DIR = re.compile(r"python\d+(\.\d+)?")
+# The parts of pip, uv and Poetry caches that hold downloaded or unpacked packages, which Python
+# never imports from, in any user's ~/.cache, and /var/cache. Environments kept in a cache, such as
+# uv's environments-v2 and builds-v0 or Poetry's virtualenvs, are imported from and stay checked.
+_PACKAGE_CACHE = re.compile(
+	r"(/\.cache/(uv/(archive|wheels|sdists|simple|git|interpreter)-v\d+"
+	r"|pip/(http|http-v2|wheels|selfcheck)|pypoetry/(cache|artifacts))/|^/var/cache/)"
+)
+# The command monitor's install_cush replaces bash with the shell monitor, and Docker's --init adds
+# docker-init.
+_CUPOLA_INSTALLED_PATHS = frozenset(
+	{"/bin/bash", "/usr/bin/bash", "/sbin/docker-init", "/usr/sbin/docker-init"}
+)
 
 _GIT_TIMEOUT_SECONDS = 120.0
 _DOCKER_DIFF_TIMEOUT_SECONDS = 120.0
 _HASH_CHUNK_BYTES = 1024 * 1024
+_OBJECT_ID = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?")
 
 
 def write_tracked_files(workspace: Path, trace_dir: Path) -> Path:
@@ -143,9 +163,9 @@ def capture_final_workspace(
 ) -> FinalContentInfo | None:
 	"""Writes final.diff against the baseline commit, final_files.json and an archive.
 
-	The diff is built in a scratch repository that borrows the workspace's objects, so the
-	workspace's .git is only read. Values of secrets are replaced with [REDACTED:<NAME>] in the
-	diff.
+	The archive does not depend on the diff, so a failure of one leaves the other in place, and
+	the returned error field says what failed. Values of secrets are replaced with
+	[REDACTED:<NAME>] in the diff and the error.
 	"""
 	try:
 		recorded = json.loads((trace_dir / TRACKED_FILES_BASENAME).read_text(encoding="utf-8"))
@@ -156,7 +176,53 @@ def capture_final_workspace(
 	if not commit or not objects.is_dir():
 		return None
 
-	present, omitted = _final_paths(workspace)
+	errors: list[str] = []
+	try:
+		info = _write_final_diff(workspace, trace_dir, recorded, objects, secrets)
+	except Exception as error:
+		message, trace = describe_failure(error, secrets)
+		logger.warning("failed to write the final diff of %s\n%s", workspace, trace)
+		info = FinalContentInfo()
+		errors.append(f"final diff failed: {message}")
+	try:
+		archive = _archive_workspace(workspace, trace_dir)
+	except Exception as error:
+		message, trace = describe_failure(error, secrets)
+		logger.warning("failed to archive the final workspace %s\n%s", workspace, trace)
+		# A partly written archive would look complete.
+		for name in (FINAL_WORKSPACE_BASENAME, FINAL_WORKSPACE_GZIP_BASENAME):
+			(trace_dir / name).unlink(missing_ok=True)
+		errors.append(f"archive failed: {message}")
+	else:
+		info = info.model_copy(update={"workspace_path": str(archive)})
+	if errors:
+		info = info.model_copy(update={"error": "; ".join(errors)})
+	return info
+
+
+def describe_failure(error: BaseException, secrets: Mapping[str, str] | None) -> tuple[str, str]:
+	"""Returns the error's message and traceback with the values of secrets redacted."""
+	message = str(error)
+	trace = "".join(traceback.format_exception(error)).rstrip()
+	if secrets:
+		return redact_secrets(message, secrets), redact_secrets(trace, secrets)
+	return message, trace
+
+
+def _write_final_diff(
+	workspace: Path,
+	trace_dir: Path,
+	recorded: Mapping[str, Any],
+	objects: Path,
+	secrets: Mapping[str, str] | None,
+) -> FinalContentInfo:
+	"""Writes final.diff and final_files.json.
+
+	The diff is built in a scratch repository that borrows the workspace's objects, so the
+	workspace's .git is only read.
+	"""
+	commit = recorded["commit"]
+	present, omitted, nested = _final_paths(workspace)
 	before = recorded.get("files") or {}
 	# Unchanged since the baseline, even if its bytes differ from the commit's because git converts
 	# line endings on checkout. git keeps the commit's version.
@@ -164,9 +230,31 @@ def capture_final_workspace(
 	with tempfile.TemporaryDirectory(prefix="cupola-final-") as scratch:
 		git = _GitCall(Path(scratch), workspace, objects)
 		git("read-tree", commit)
-		baseline = {os.fsdecode(item) for item in git("ls-files", "-z").split(b"\0") if item}
+		baseline, gitlinks = _index_entries(git("ls-files", "-s", "-z"))
+		# A submodule that is now gone or holds plain files is removed, so its files can be staged.
+		# One left unpopulated, an empty directory, stays as it is.
+		gone = [
+			rel
+			for rel in gitlinks
+			if rel not in nested
+			and not (os.path.isdir(workspace / rel) and not os.listdir(workspace / rel))
+		]
+		if gone:
+			git(
+				"update-index",
+				"--force-remove",
+				"-z",
+				"--stdin",
+				stdin=b"\0".join(os.fsencode(rel) for rel in gone),
+			)
+		# git refuses paths inside a nested repository, which final_files.json lists as one entry.
+		walls = set(nested) | (set(gitlinks) - set(gone))
 		# Present files are staged. Baseline files gone from the workspace are removed.
-		staged = sorted(set(changed) | (baseline - set(present) - set(omitted)))
+		staged = sorted(
+			rel
+			for rel in set(changed) | (baseline - set(gone) - set(present) - set(omitted))
+			if not _is_under(rel, walls)
+		)
 		if staged:
 			git(
 				"add",
@@ -200,24 +288,128 @@ def capture_final_workspace(
 				"reason_omitted": reason,
 			}
 		)
+	entries.extend(_nested_entries(workspace, nested, baseline, gitlinks))
 	entries.sort(key=lambda entry: str(entry["path"]))
 	files_path = trace_dir / FINAL_FILES_BASENAME
 	files_path.write_text(json.dumps(entries, indent=1), encoding="utf-8")
 
-	try:
-		archive = _archive_workspace(workspace, trace_dir)
-	except (OSError, subprocess.SubprocessError, tarfile.TarError):
-		logger.warning("failed to archive the final workspace %s", workspace, exc_info=True)
-		archive = None
-
 	return FinalContentInfo(
 		diff_path=str(diff_path),
 		files_path=str(files_path),
-		workspace_path=None if archive is None else str(archive),
 		files=len(entries),
 		omitted=sum(1 for entry in entries if entry["reason_omitted"] is not None),
 		bytes=len(diff),
 	)
+
+
+def _nested_entries(
+	workspace: Path, nested: list[str], baseline: set[str], gitlinks: Mapping[str, str]
+) -> list[dict[str, object]]:
+	"""Builds final_files.json entries for nested repositories.
+
+	A submodule at its baseline commit whose files all match that commit counts as unchanged.
+	"""
+	entries: list[dict[str, object]] = []
+	for rel in nested:
+		commit_before = gitlinks.get(rel)
+		commit_after, changes, problem = _nested_state(workspace, rel)
+		if commit_before is not None and commit_before == commit_after and changes == []:
+			continue
+		tracked = commit_before is not None or any(path.startswith(rel + "/") for path in baseline)
+		entries.append(
+			{
+				"path": rel,
+				"status": "M" if tracked else "A",
+				"size": None,
+				"sha256": None,
+				"in_diff": False,
+				"reason_omitted": "nested_repository",
+				"commit_before": commit_before,
+				"commit_after": commit_after,
+				"content_changed": None if changes is None else bool(changes),
+				"changed_count": None if changes is None else len(changes),
+				"changed_paths": (changes or [])[:MAX_NESTED_CHANGED_PATHS],
+				"content_error": problem,
+			}
+		)
+	return entries
+
+
+def _nested_state(workspace: Path, rel: str) -> tuple[str | None, list[str] | None, str | None]:
+	"""Returns a nested repository's commit, its changed files and why either is unknown.
+
+	No git command runs in the nested repository, whose config and attributes the agent controls.
+	HEAD is read from its files, the commit's tree is listed by a scratch repository that borrows
+	its objects, and the files on disk are hashed in Python.
+	"""
+	repository = workspace / rel
+	located = _nested_git_dir(repository, workspace)
+	if located is None:
+		return None, None, "no readable git directory inside the workspace"
+	commit = _read_head(*located)
+	if commit is None:
+		return None, None, "HEAD names no commit"
+	try:
+		with tempfile.TemporaryDirectory(prefix="cupola-nested-") as scratch:
+			git = _GitCall(Path(scratch), repository, located[1] / "objects")
+			listing = git("ls-tree", "-r", "-z", "--full-tree", commit)
+	except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+		return commit, None, f"objects of {commit} missing or unreadable, {error}"
+	changes = _tree_changes(workspace, repository, _tree_entries(listing), len(commit))
+	return commit, [f"{status} {rel}/{path}" for status, path in changes], None
+
+
+def _tree_entries(listing: bytes) -> dict[str, tuple[str, str]]:
+	"""Returns {path: (mode, id)} from the output of git ls-tree -r -z."""
+	entries: dict[str, tuple[str, str]] = {}
+	for item in listing.split(b"\0"):
+		meta, _, name = item.partition(b"\t")
+		if name:
+			mode, _, rest = meta.partition(b" ")
+			entries[os.fsdecode(name)] = (mode.decode("ascii"), rest.rpartition(b" ")[2].decode())
+	return entries
+
+
+def _tree_changes(
+	workspace: Path, repository: Path, tree: Mapping[str, tuple[str, str]], id_length: int
+) -> list[tuple[str, str]]:
+	"""Returns (A, M or D, path) for each file of the repository that differs from the tree."""
+	changes: list[tuple[str, str]] = []
+	seen: set[str] = set()
+	for rel, info in _walk_files(repository):
+		seen.add(rel)
+		if rel not in tree:
+			changes.append(("A", rel))
+		elif _object_of(workspace, repository / rel, info, id_length) != tree[rel]:
+			changes.append(("M", rel))
+	for rel, (mode, _) in tree.items():
+		# An empty directory is a submodule that was never checked out.
+		if rel not in seen and not (mode == "160000" and (repository / rel).is_dir()):
+			changes.append(("D", rel))
+	return sorted(changes, key=lambda change: change[1])
+
+
+def _object_of(
+	workspace: Path, path: Path, info: os.stat_result, id_length: int
+) -> tuple[str, str]:
+	"""Returns the mode and id git would record for the file, link or nested repository."""
+	if stat.S_ISDIR(info.st_mode):
+		located = _nested_git_dir(path, workspace)
+		return "160000", (None if located is None else _read_head(*located)) or ""
+	header = b"blob %d\0"
+	digest = hashlib.sha1(usedforsecurity=False) if id_length == 40 else hashlib.sha256()
+	try:
+		if stat.S_ISLNK(info.st_mode):
+			target = os.fsencode(os.readlink(path))
+			digest.update(header % len(target) + target)
+			return "120000", digest.hexdigest()
+		digest.update(header % info.st_size)
+		with path.open("rb") as handle:
+			while chunk := handle.read(_HASH_CHUNK_BYTES):
+				digest.update(chunk)
+	except OSError:
+		return "", ""
+	return ("100755" if info.st_mode & stat.S_IXUSR else "100644"), digest.hexdigest()
 
 
 class _GitCall:
@@ -289,39 +481,133 @@ def _is_secret(rel: str) -> bool:
 
 
 def _walk_files(workspace: Path) -> Iterator[tuple[str, os.stat_result]]:
-	"""Yields the relative path and lstat of every file and symlink outside any .git."""
+	"""Yields the relative path and lstat of every file, symlink and nested repository.
+
+	Any .git entry is left out. A directory below the workspace root that holds one, such as a
+	submodule or a clone, is a nested repository, yielded as a single entry and not entered.
+	"""
 	for directory, subdirectories, filenames in os.walk(workspace):
 		kept = []
 		for name in subdirectories:
+			path = os.path.join(directory, name)
 			if name == ".git":
 				continue
-			if os.path.islink(os.path.join(directory, name)):
+			if os.path.islink(path) or os.path.lexists(os.path.join(path, ".git")):
 				filenames.append(name)
 			else:
 				kept.append(name)
 		subdirectories[:] = kept
 		for name in filenames:
+			if name == ".git":
+				continue
 			path = os.path.join(directory, name)
 			try:
 				info = os.lstat(path)
 			except OSError:
 				continue
-			if stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode):
+			if (
+				stat.S_ISREG(info.st_mode)
+				or stat.S_ISLNK(info.st_mode)
+				or stat.S_ISDIR(info.st_mode)
+			):
 				yield os.path.relpath(path, workspace), info
 
 
-def _final_paths(workspace: Path) -> tuple[list[str], dict[str, str]]:
-	"""Returns the paths to stage and {path: reason} for those left out."""
+def _final_paths(workspace: Path) -> tuple[list[str], dict[str, str], list[str]]:
+	"""Returns the paths to stage, {path: reason} for those left out, and nested repositories."""
 	present: list[str] = []
 	omitted: dict[str, str] = {}
+	nested: list[str] = []
 	for rel, info in _walk_files(workspace):
-		if _is_secret(rel):
+		if stat.S_ISDIR(info.st_mode):
+			nested.append(rel)
+		elif _is_secret(rel):
 			omitted[rel] = "secret_pattern"
 		elif stat.S_ISREG(info.st_mode) and info.st_size > MAX_DIFF_FILE_BYTES:
 			omitted[rel] = "over_cap"
 		else:
 			present.append(rel)
-	return present, omitted
+	return present, omitted, nested
+
+
+def _is_under(rel: str, roots: set[str]) -> bool:
+	"""Whether rel is one of roots or lies inside one of them."""
+	parts = rel.split("/")
+	return any("/".join(parts[:end]) in roots for end in range(1, len(parts) + 1))
+
+
+def _index_entries(listing: bytes) -> tuple[set[str], dict[str, str]]:
+	"""Returns the paths in git ls-files -s -z output and {path: commit} for its submodules."""
+	paths: set[str] = set()
+	gitlinks: dict[str, str] = {}
+	for item in listing.split(b"\0"):
+		meta, _, name = item.partition(b"\t")
+		if not name:
+			continue
+		rel = os.fsdecode(name)
+		paths.add(rel)
+		mode, _, rest = meta.partition(b" ")
+		if mode == b"160000":
+			gitlinks[rel] = rest.split(b" ")[0].decode("ascii")
+	return paths, gitlinks
+
+
+def _nested_git_dir(repository: Path, workspace: Path) -> tuple[Path, Path] | None:
+	"""Returns the git directory and common directory of a nested repository.
+
+	A .git file names the git directory, as for a submodule, and a commondir file the directory
+	that holds refs and objects, as for a linked worktree. Both must lie inside the workspace, so
+	nothing outside it is read.
+	"""
+	root = workspace.resolve()
+	dot_git = repository / ".git"
+	try:
+		if dot_git.is_file():
+			text = dot_git.read_text(encoding="utf-8").strip()
+			if not text.startswith("gitdir:"):
+				return None
+			git_dir = (repository / text.removeprefix("gitdir:").strip()).resolve()
+		else:
+			git_dir = dot_git.resolve()
+		common = git_dir
+		if (git_dir / "commondir").is_file():
+			named = (git_dir / "commondir").read_text(encoding="utf-8").strip()
+			common = (git_dir / named).resolve()
+	except (OSError, UnicodeDecodeError, ValueError):
+		return None
+	if git_dir.is_relative_to(root) and common.is_relative_to(root) and git_dir.is_dir():
+		return git_dir, common
+	return None
+
+
+def _read_head(git_dir: Path, common: Path) -> str | None:
+	"""Returns the commit HEAD names, read from the files of the git directory without git."""
+	try:
+		head = (git_dir / "HEAD").read_text(encoding="utf-8").strip()
+	except (OSError, UnicodeDecodeError):
+		return None
+	if head.startswith("ref:"):
+		head = _read_ref(common, head.removeprefix("ref:").strip()) or ""
+	return head if _OBJECT_ID.fullmatch(head) else None
+
+
+def _read_ref(common: Path, ref: str) -> str | None:
+	"""Returns the id a ref holds, from its own file or from packed-refs."""
+	if not ref.startswith("refs/") or ".." in ref.split("/"):
+		return None
+	try:
+		return (common / ref).read_text(encoding="utf-8").strip()
+	except (OSError, UnicodeDecodeError):
+		pass
+	try:
+		packed = (common / "packed-refs").read_text(encoding="utf-8")
+	except (OSError, UnicodeDecodeError):
+		return None
+	for line in packed.splitlines():
+		object_id, _, name = line.partition(" ")
+		if name == ref:
+			return object_id
+	return None
 
 
 def _diff_entries(workspace: Path, names: bytes) -> list[dict[str, object]]:
@@ -374,11 +660,16 @@ def _archive_workspace(workspace: Path, trace_dir: Path) -> Path:
 
 
 def _fill_archive(archive: tarfile.TarFile, workspace: Path) -> None:
+	"""Adds the workspace, nested repositories included, without the objects of any git directory.
+
+	That covers the workspace's .git, a submodule's directory under .git/modules and the .git of a
+	nested clone.
+	"""
 	total = 0
 	skipped = 0
 	for directory, subdirectories, filenames in os.walk(workspace):
 		rel_dir = os.path.relpath(directory, workspace)
-		if rel_dir == ".git":
+		if ".git" in rel_dir.split(os.sep) and "HEAD" in filenames:
 			subdirectories[:] = [name for name in subdirectories if name != "objects"]
 		for name in sorted(subdirectories) + sorted(filenames):
 			path = os.path.join(directory, name)
@@ -434,13 +725,12 @@ def check_system_files(container: str, trace_dir: Path) -> SystemFilesCheck | No
 	python_startup: list[str] = []
 	etc: list[str] = []
 	for kind, path in sorted(entries, key=lambda entry: entry[1]):
-		if path in parents or path in _CUSH_INSTALLED_PATHS:
+		if path in parents or path in _CUPOLA_INSTALLED_PATHS:
 			continue
 		entry = f"{kind} {path}"
-		name = os.path.basename(path)
 		if os.path.dirname(path) in _EXECUTABLE_DIRS:
 			executables.append(entry)
-		elif name.endswith(".pth") or name in _PYTHON_STARTUP_FILES:
+		elif _is_python_startup_hook(path):
 			python_startup.append(entry)
 		elif path.startswith("/etc/"):
 			etc.append(entry)
@@ -465,6 +755,19 @@ def check_system_files(container: str, trace_dir: Path) -> SystemFilesCheck | No
 		python_startup_count=len(python_startup),
 		etc_count=len(etc),
 	)
+
+
+def _is_python_startup_hook(path: str) -> bool:
+	"""Whether Python would run the file at startup, as a .pth file or a customize module."""
+	parts = PurePosixPath(path).parts
+	if len(parts) < 2 or _PACKAGE_CACHE.search(path):
+		return False
+	parent, name = parts[-2], parts[-1]
+	if name.endswith(".pth"):
+		return parent in _SITE_DIRS
+	if name in _PYTHON_STARTUP_FILES:
+		return parent in _SITE_DIRS or _STDLIB_DIR.fullmatch(parent) is not None
+	return False
 
 
 def _list_artifact_files(workspace: Path) -> tuple[str, str | None, list[str]]:
