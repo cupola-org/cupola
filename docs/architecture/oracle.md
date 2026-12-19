@@ -20,6 +20,7 @@ BaseCheck                        (abstract, in oracles/reporting.py)
     ├── ListSimilarityCheck
     ├── ElementwiseEqualityCheck
     ├── ElementwiseSimilarityThresholdCheck
+    ├── WrittenDuringRunCheck    (in oracles/freshness.py)
     └── ... (custom checks for specific tasks)
 
 _OraclePhaseBase                 (abstract, in oracles/bases.py)
@@ -103,6 +104,8 @@ The built-in checks are in `oracles/checks.py`, and any phase can use any of the
 | `ElementwiseEqualityCheck` | checks that two number sequences are equal at every position |
 | `ElementwiseSimilarityThresholdCheck` | checks that every pair of elements has a similarity of at least `threshold` |
 
+When the upstream repository commits the outputs that the oracle compares with `refs/`, the comparison passes before the agent runs anything. For such outputs, add a `WrittenDuringRunCheck` (in `oracles/freshness.py`), which fails if the file was last modified before the agent started (`runtime_result.started_at`). It reads the modification time in whole seconds and fails when the oracle runs without a run result, and since a `touch` of the file also passes it, it shows only that the file changed during the run.
+
 ## 7. Scoring
 
 The oracle score is the number of phases that passed, out of the `expected_score` in the `[oracle]` table of `task.toml` (4 by default, as for most tasks). The task's status in `task_result.json` is `success` only when the agent exited with status 0, no step of the run failed and every phase passed, and `error` otherwise, e.g., when the agent reached its time limit, even if all four phases passed. An interrupted run writes no `task_result.json`.
@@ -115,7 +118,7 @@ The oracle score is the number of phases that passed, out of the `expected_score
 cupola task oracle aebench/eurosys25_egwalker --workspace-dir <workspace>
 ```
 
-It checks the workspace on this machine (the task directory if you leave out `--workspace-dir`) and writes its results to `--output-dir` (the task's `output/` directory by default).
+It checks the workspace on this machine (the task directory if you leave out `--workspace-dir`) and writes its results to `--output-dir` (the task's `output/` directory by default). With no run result, a `WrittenDuringRunCheck` fails there.
 
 To rescore a finished run, pass its run directory with `--run`. The checks then run in the image Cupola saved when the agent stopped, and the result goes into the run directory as `oracle_rescore_<UTC time>.json` (see [run_benchmark.md](../howtos/run_benchmark.md#rescore-a-run)).
 
