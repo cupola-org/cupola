@@ -11,9 +11,10 @@ from .consts import BENCHMARKS, SPEC_SCRIPTS
 class OracleBenchmarkPrep(TaskOracleBenchmarkPrepBase):
 	"""Verify each selected benchmark is staged and runnable inside the koala image.
 
-	Paths are relative to app_dir, which is /koala. Koala's Dockerfile installs the dependencies but
-	does not fetch inputs, since main.sh fetches them at run time. So this checks that the benchmark
-	sources are present, and experiment_runs covers input correctness.
+	Paths are relative to the koala target's working_dir, /koala, which is the WORKDIR of the
+	Dockerfile at the upstream commit. Koala's Dockerfile installs the dependencies but does not fetch
+	inputs, since main.sh fetches them at run time. So this checks that the benchmark sources are
+	present, and experiment_runs covers input correctness.
 
 	It checks the benchmark directory and its five Koala support scripts, install.sh, fetch.sh,
 	execute.sh, validate.sh and clean.sh, which every set has. A scripts/ subdirectory is not

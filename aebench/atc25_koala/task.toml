@@ -47,7 +47,11 @@ artifact_build = "koala"
 benchmark_prep = "koala"
 experiment_runs = "local"
 
+# The oracle and refs/ follow the layout on upstream main, with the analytics, ci-cd, file-mod, ml
+# and other renamed benchmark directories and a Dockerfile with WORKDIR /koala. The atc25-ae branch
+# keeps the older names, such as log-analysis and media-conv, and WORKDIR /benchmarks, so it does not
+# match them.
 [upstream]
 source_type = "git"
 url = "https://github.com/kbensh/koala"
-ref = "a3d4972d7fff6c3ded92d3308110787679da4ead"
+ref = "5b6caaf6a96511c973f56a2c781535712d0f9337"
