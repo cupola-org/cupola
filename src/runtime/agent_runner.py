@@ -26,7 +26,7 @@ from pathlib import Path
 from models import AgentResult
 
 from .agents import AgentDefinition, ToolHookFormat, resolve_files, resolve_secrets
-from .backend import BenchRuntime, DockerRuntime, LocalRuntime
+from .backend import BenchRuntime, DockerRuntime, LocalRuntime, host_process_env
 
 _RUNTIME_ENV_KEYS = ("PATH", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LC_ALL", "TERM")
 _PRIVATE_DIRECTORY_MODE = 0o700
@@ -324,11 +324,8 @@ def _agent_env(
 	Docker passes these as docker exec -e arguments, which other host users can read. So the secrets
 	and the prompt go as files in the support directory.
 	"""
-	env = (
-		{key: os.environ[key] for key in _RUNTIME_ENV_KEYS if key in os.environ}
-		if include_host_runtime
-		else {}
-	)
+	host_env = host_process_env() if include_host_runtime else {}
+	env = {key: host_env[key] for key in _RUNTIME_ENV_KEYS if key in host_env}
 	env.update(
 		{
 			"HOME": runtime_home,

@@ -73,6 +73,8 @@ A run whose image is gone cannot be rescored, for example after `--delete-image`
 error: the saved image run-snapshots:59dc3219724e of run $HOME/.cache/cupola/task-runs/asplos25_einsum_ir/2026-12-12_09-04-06_567275 no longer exists in Docker
 ```
 
+After `--delete-image`, the error says instead that the image `was deleted after the run`.
+
 `--run` cannot be combined with `--workspace-dir` or `--output-dir`.
 
 ### Score a workspace prepared by hand
