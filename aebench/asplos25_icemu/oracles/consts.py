@@ -26,10 +26,18 @@ NACHO_CONFIGURATIONS = (
 CACHE_SHAPES = ("256-2", "256-4", "512-2", "512-4", "1024-2", "1024-4")
 POWER_ON_DURATIONS = (250000, 500000, 2500000, 5000000, 25000000)
 
-README_PATH = "README.md"
 ICEMU_SOURCE_PATH = "icemu/icemu/CMakeLists.txt"
-LLVM_SOURCE_PATH = "llvm/llvm-16.0.2/llvm/CMakeLists.txt"
-RISCV_TOOLCHAIN_PATH = "toolchains/riscv32/toolchain.cmake"
+# llvm/download.sh adds these LLVM sources to the patched tree, which the repository does not track.
+LLVM_DOWNLOADED_SOURCES = (
+	("clang_source", "llvm/llvm-16.0.2/llvm/tools/clang/CMakeLists.txt"),
+	("compiler_rt_source", "llvm/llvm-16.0.2/llvm/projects/compiler-rt/CMakeLists.txt"),
+)
+# The LLVM release binaries that download.sh fetches, which build the uninstrumented benchmarks.
+RELEASE_CLANG_PATH = "llvm/llvm-16.0.2-bin/bin/clang"
+LLVM_VERSION = "16.0.2"
+# The llvm-project commit the release clang names in its version. A clang built from the patched
+# sources names the checkout's commit or none.
+LLVM_RELEASE_REVISION = "18ddebe1a1a9bde349441631365f0472e9693520"
 
 PATCHED_CLANG_PATH = "llvm/llvm-16.0.2/install/bin/clang"
 ICEMU_BINARY_PATH = "icemu/icemu/build/ICEmu"
