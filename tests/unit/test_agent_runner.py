@@ -29,11 +29,20 @@ from runtime.agent_runner import (
 	install_workdir_snapshot_hook,
 	prepare_agent_runtime,
 	prepare_agent_support_dir,
+	read_agent_log,
 	run_agent,
 )
-from runtime.agents import BUILTIN_AGENTS_DIR, AgentConfigError, AgentDefinition, load_agent_dir
+from runtime.agents import (
+	BUILTIN_AGENTS_DIR,
+	AgentConfigError,
+	AgentDefinition,
+	TraceFormat,
+	load_agent_dir,
+)
 from runtime.backend import DockerRuntime, LocalRuntime, _run_to_file
 from runtime.monitors.cush.recorder import RUNTIME_SOCKET_DIR
+
+from .test_trace_viewer import _CLAUDE_LOG, _CODEX_LOG, _DSH_LOG, _ZCODE_LOG
 
 _PIPELINE = (
 	'bash "$AGENT_SUPPORT_DIR"/support/entry.sh </dev/null 2>&1 | '
@@ -50,6 +59,7 @@ class FakeRuntime:
 		self.env: dict[str, str] = {}
 		self.stdin_text: str | None = None
 		self.installed = set(installed)
+		self.log = '{"type":"result"}\n'
 
 	def resolve_executable(
 		self,
@@ -76,7 +86,7 @@ class FakeRuntime:
 		self.cwd = cwd
 		self.env = dict(env or {})
 		self.stdin_text = stdin_text
-		output_path.write_text('{"type":"result"}\n', encoding="utf-8")
+		output_path.write_text(self.log, encoding="utf-8")
 		return subprocess.CompletedProcess(cmd, 0, "", "")
 
 	def run_process(
@@ -715,3 +725,72 @@ def test_an_interrupt_stops_the_agent_that_timeout_runs_in_its_own_process_group
 	else:
 		os.kill(agent, signal.SIGKILL)
 		raise AssertionError("the agent outlived the interrupt")
+
+
+@pytest.mark.parametrize(
+	("trace_format", "log", "count", "summary"),
+	[
+		(TraceFormat.CLAUDE_CODE, _CLAUDE_LOG, 1, "done"),
+		(TraceFormat.CODEX, _CODEX_LOG, 1, "done"),
+		(TraceFormat.DSH, _DSH_LOG, 1, "All done."),
+		# Two replies, m1 and m2, each a turn.
+		(TraceFormat.ZCODE, _ZCODE_LOG, 2, "All done."),
+	],
+)
+def test_agent_log_gives_the_turn_count_and_last_message(
+	tmp_path: Path, trace_format: TraceFormat, log: str, count: int, summary: str
+) -> None:
+	path = tmp_path / "runner_output.log"
+	path.write_text(log, encoding="utf-8")
+
+	assert read_agent_log(path, trace_format, {}) == (count, summary)
+
+
+def test_raw_agent_log_leaves_the_count_unknown(tmp_path: Path) -> None:
+	path = tmp_path / "runner_output.log"
+	path.write_text(_CLAUDE_LOG, encoding="utf-8")
+
+	assert read_agent_log(path, TraceFormat.RAW, {}) == (None, "")
+	assert read_agent_log(tmp_path / "missing.log", TraceFormat.CLAUDE_CODE, {}) == (None, "")
+
+
+def test_claude_log_without_a_result_gives_the_last_text(tmp_path: Path) -> None:
+	"""A Claude Code run stopped by its time limit writes no result event."""
+	path = tmp_path / "runner_output.log"
+	path.write_text(_CLAUDE_LOG.rsplit('{"type":"result"', 1)[0], encoding="utf-8")
+
+	assert read_agent_log(path, TraceFormat.CLAUDE_CODE, {}) == (None, "done")
+
+
+def test_agent_log_message_is_redacted_and_cut(tmp_path: Path) -> None:
+	path = tmp_path / "runner_output.log"
+	long_text = "secret-value " + "x" * 9_000
+	path.write_text(f'{{"type":"result","num_turns":3,"result":"{long_text}"}}\n', encoding="utf-8")
+
+	count, summary = read_agent_log(path, TraceFormat.CLAUDE_CODE, {"TEST_TOKEN": "secret-value"})
+
+	assert count == 3
+	assert summary.startswith("[REDACTED:TEST_TOKEN] xxx")
+	assert len(summary) == 8_000 and summary.endswith("...")
+
+
+def test_runner_fills_the_message_count_and_summary_from_the_log(tmp_path: Path) -> None:
+	agent = _write_agent(tmp_path / "agents" / "claude", "true\n", 'trace_format = "claude_code"\n')
+	runtime = FakeRuntime()
+	runtime.log = _CLAUDE_LOG
+
+	result = run_agent(
+		agent,
+		model="model-test",
+		prompt="do the task",
+		runtime=runtime,  # type: ignore[arg-type]
+		cwd="/repo",
+		runtime_home="/home/agent",
+		host_support_dir=prepare_agent_support_dir(agent, tmp_path / "run", environ={}),
+		runtime_support_dir="/run/agent",
+		timeout_seconds=600,
+		output_path=tmp_path / "runner_output.log",
+		secrets={"TEST_TOKEN": "done"},
+	)
+
+	assert (result.message_count, result.output) == (1, "[REDACTED:TEST_TOKEN]")

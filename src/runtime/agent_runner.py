@@ -23,9 +23,11 @@ import subprocess
 from collections.abc import Mapping
 from pathlib import Path
 
+from constants import AGENT_SUMMARY_MAX_CHARS
 from models import AgentResult
+from trace_viewer.exporter import final_text, trace_reader, turn_count
 
-from .agents import AgentDefinition, ToolHookFormat, resolve_files, resolve_secrets
+from .agents import AgentDefinition, ToolHookFormat, TraceFormat, resolve_files, resolve_secrets
 from .backend import BenchRuntime, DockerRuntime, LocalRuntime, host_process_env
 
 _RUNTIME_ENV_KEYS = ("PATH", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LC_ALL", "TERM")
@@ -183,6 +185,7 @@ def run_agent(
 	output_path: Path,
 	shell_path: str = "bash",
 	tool_hook_settings: str | None = None,
+	secrets: Mapping[str, str] | None = None,
 ) -> AgentResult:
 	"""Runs the agent's entry script in the runtime and writes its timestamped output to output_path.
 
@@ -195,6 +198,11 @@ def run_agent(
 		runtime_support_dir: The same directory as the runtime sees it.
 		tool_hook_settings: The path from install_workdir_snapshot_hook, or None when the run takes
 			no workdir snapshots.
+		secrets: Values to redact from the agent's last message, by name.
+
+	Returns:
+		The agent's exit code, with its turn count and last message read from output_path by
+		read_agent_log.
 	"""
 	reasoning_effort = agent.config.reasoning_effort
 	_write_private(
@@ -226,13 +234,40 @@ def run_agent(
 				timeout_seconds + _AGENT_TERMINATION_GRACE_SECONDS + _HOST_PROCESS_GRACE_SECONDS
 			),
 		)
+		exit_code = process.returncode
 	except subprocess.TimeoutExpired:
-		return AgentResult(model=model, exit_code=124, reasoning_effort=reasoning_effort)
+		exit_code = 124
+	message_count, summary = read_agent_log(output_path, agent.config.trace_format, secrets or {})
 	return AgentResult(
 		model=model,
-		exit_code=process.returncode,
+		exit_code=exit_code,
 		reasoning_effort=reasoning_effort,
+		message_count=message_count,
+		output=summary,
 	)
+
+
+def read_agent_log(
+	path: Path, trace_format: TraceFormat, secrets: Mapping[str, str]
+) -> tuple[int | None, str]:
+	"""Reads the agent's turn count and last message from its runner_output.log.
+
+	The trace viewer's reader for trace_format parses the log and redacts secrets. The message is
+	cut to AGENT_SUMMARY_MAX_CHARS. A raw log, or a log that cannot be read, gives None and an
+	empty message.
+	"""
+	reader = trace_reader(trace_format.value)
+	if reader is None:
+		return None, ""
+	try:
+		lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+	except OSError:
+		return None, ""
+	events = list(reader(lines, secrets, {}))
+	text = final_text(events).strip()
+	if len(text) > AGENT_SUMMARY_MAX_CHARS:
+		text = text[: AGENT_SUMMARY_MAX_CHARS - 3] + "..."
+	return turn_count(trace_format.value, events), text
 
 
 def check_agent_requirements(agent: AgentDefinition, runtime: BenchRuntime) -> None:
@@ -388,5 +423,6 @@ __all__ = [
 	"install_workdir_snapshot_hook",
 	"prepare_agent_runtime",
 	"prepare_agent_support_dir",
+	"read_agent_log",
 	"run_agent",
 ]

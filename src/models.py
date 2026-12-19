@@ -325,7 +325,9 @@ class AgentResult(_Model):
 	model: str
 	exit_code: int
 	reasoning_effort: str | None = None
-	message_count: int = 0
+	# The agent's turns as its log reports them, or None when the log reports none.
+	message_count: int | None = None
+	# The agent's last message, which the report shows as its summary.
 	output: str = ""
 
 

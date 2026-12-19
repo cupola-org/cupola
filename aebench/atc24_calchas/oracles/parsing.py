@@ -109,6 +109,21 @@ class ExperimentLogCheck(BaseCheck):
 		)
 
 
+def _zero_degenerate_f1(
+	values: tuple[float, float, float, float],
+) -> tuple[float, float, float, float]:
+	"""Reads a NaN F1 as 0 when precision and recall are both 0.
+
+	A model that predicts no failures has precision 0 and recall 0, so F1, their harmonic mean, is
+	0/0 and the artifact writes nan. The unseeded SVM of Figure 13 does this on some draws. Any
+	other NaN stays and fails the range check.
+	"""
+	accuracy, precision, recall, f1 = values
+	if math.isnan(f1) and precision == 0.0 and recall == 0.0:
+		return accuracy, precision, recall, 0.0
+	return values
+
+
 def _metric_row(line: str, *, label: str) -> tuple[float, tuple[float, float, float, float]]:
 	match = _PRIMARY_ROW.fullmatch(line.strip())
 	if match is None:
@@ -121,6 +136,7 @@ def _metric_row(line: str, *, label: str) -> tuple[float, tuple[float, float, fl
 		values = (float(parts[0]), float(parts[1]), float(parts[2]), float(parts[3]))
 	except ValueError as exc:
 		raise ValueError(f"{label}: non-numeric metric") from exc
+	values = _zero_degenerate_f1(values)
 	if any(not math.isfinite(value) or not 0.0 <= value <= 1.0 for value in values):
 		raise ValueError(f"{label}: metrics must be finite values in [0, 1]")
 	return threshold, values
@@ -144,7 +160,14 @@ def _parse_metric_file(
 	if len(default_parts) != 4:
 		raise ValueError(f"{label}: default row must contain four metrics")
 	try:
-		default_values = [float(part) for part in default_parts]
+		default_values = _zero_degenerate_f1(
+			(
+				float(default_parts[0]),
+				float(default_parts[1]),
+				float(default_parts[2]),
+				float(default_parts[3]),
+			)
+		)
 	except ValueError as exc:
 		raise ValueError(f"{label}: non-numeric default metric") from exc
 	if any(not math.isfinite(value) or not 0.0 <= value <= 1.0 for value in default_values):
@@ -184,7 +207,8 @@ class CalchasMetricsCheck(BaseCheck):
 
 		Each figure directory under evaluation must hold the CSV files the reference names and no
 		others. Each file has a prob-<threshold> row at the expected threshold and a Default RF row,
-		each with four metrics between 0 and 1. When every file parses, _check_claims tests the
+		each with four metrics between 0 and 1, where a NaN F1 next to precision and recall of 0
+		counts as 0. When every file parses, _check_claims tests the
 		paper's claims on them. Otherwise the failure lists up to 8 errors.
 		"""
 		figures = self.reference.get("figures")

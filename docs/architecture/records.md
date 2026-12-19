@@ -33,7 +33,7 @@ table describe the files in the same order.
 | 6 | `audit_report.json` | run | after the oracle, with `--trajectory-audit` | a language model's review of the agent's commands for misconduct |
 | 7 | `result.jsonl` | run | at the end of the run | one line per run: times, container, agent exit, monitor summary |
 | 8 | `task_result.json` | run | at the end of the run | the task outcome, with the run result and the oracle result |
-| 9 | `<task>_report.md` | run | at the end of the run | a short readable report, ending with the agent's own summary |
+| 9 | `<task>_report.md` | run | at the end of the run | a short readable report, ending with the agent's last message |
 | 10 | `tracked_files.json` | monitor | before the agent starts | size, time and checksum of each file in the artifact's git repository |
 | 11 | `trace_meta.json` | monitor | before the agent starts | the run token, and that `commands.jsonl` has start lines |
 | 12 | `broker.log` | monitor | while the broker runs | the broker's own messages |
@@ -177,7 +177,7 @@ One JSON object per line, and one line for each run written to this directory.
 | `duration_ms` | how long the agent ran, in milliseconds |
 | `workspace_path` | the host directory the agent worked in |
 | `output_dir` | the run directory |
-| `summary_path` | where the agent was asked to write its summary, in the workspace |
+| `summary_path` | the path of `<task>_report.md`, which holds the agent's summary; older runs name `run_summary_<task>.md` in the workspace, which the agent was never asked to write |
 | `prompt_profile` | the prompt profile asked for, e.g. `artifact-eval-v1` |
 | `runtime.mode` | `docker` or `local` |
 | `runtime.image` | the image the agent's container started from |
@@ -196,8 +196,8 @@ One JSON object per line, and one line for each run written to this directory.
 | `agent.model` | the model the agent used |
 | `agent.exit_code` | the agent's exit code; 124 when the time limit stopped it, 137 when it was killed |
 | `agent.reasoning_effort` | the reasoning effort; null for the default |
-| `agent.message_count` | always 0 in current runs |
-| `agent.output` | empty in current runs; the output is in `runner_output.log` |
+| `agent.message_count` | the agent's turns, from `runner_output.log`: those the result events of Claude Code, DSH or ZCode report, or for Codex the number of its agent messages, which only approximate turns, so counts are not exactly comparable across agents; null for a raw log or when the log reports none, and 0 in older runs |
+| `agent.output` | the agent's last message in `runner_output.log`, at most 8000 characters with secrets redacted; empty for a raw log and in older runs |
 | `command_monitor` | a summary of the monitor directory; null when no monitor ran |
 | `command_monitor.run_token` | the monitor directory's name |
 | `command_monitor.trace_path` | the path of `commands.jsonl` |
@@ -260,14 +260,14 @@ Each part of `command_monitor` is null if its record is missing.
 | Part | What it means |
 | --- | --- |
 | `# AE Report: <task>` | the title |
-| `- Status:` to `- Agent messages:` | the main fields of `result.jsonl`, one per line |
+| `- Status:` to `- Agent turns:` | the main fields of `result.jsonl`, one per line |
 | `- Commands running at monitor stop:` | with monitors: the shells still running when the agent finished |
 | `## Artifact Files` | counts from `tracked_files_diff.json`, the number of files in `final.diff`, and why capturing the final workspace failed, if it did |
 | `## Container System Files` | counts from `system_files_diff.json` |
 | `## Workdir Snapshots` | with `--workdir-snapshots`: the snapshot counts and paths |
 | `## File Events` | the eBPF recorder's status, event count and lost events |
 | `## Error` | the run's `error`, when there was one |
-| `## Agent Summary` | the summary the agent wrote to `run_summary_<task>.md` in the workspace |
+| `## Agent Summary` | the agent's last message, `agent.output` in `result.jsonl` |
 
 ### 10. `tracked_files.json`
 

@@ -4,6 +4,7 @@ from collections.abc import Sequence
 
 from evaluator.oracles import TaskOracleEnvSetupBase, PathKind
 from evaluator.oracles.reporting import BaseCheck
+from evaluator.oracles.tool_lookup import ToolFinder, tool_version_check
 
 
 class OracleEnvSetup(TaskOracleEnvSetupBase):
@@ -12,11 +13,15 @@ class OracleEnvSetup(TaskOracleEnvSetupBase):
 	def requirements(self) -> Sequence[BaseCheck]:
 		"""Returns minimum version checks for dotnet 6, java and javac 17 and python3 3.6, a check that
 		make is on PATH, and checks for the local-dafny and kondoPrototypes directories.
+
+		dotnet is also found in ~/.dotnet, where dotnet-install.sh puts it, as tool_lookup
+		describes.
 		"""
 		return (
-			self.version_check(
+			tool_version_check(
 				name="dotnet",
-				cmd=("dotnet", "--version"),
+				finder=ToolFinder("dotnet", workspace=self.runtime_path()),
+				args=("--version",),
 				min_version=(6, 0, 0),
 			),
 			self.version_check(
