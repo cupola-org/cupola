@@ -353,11 +353,13 @@ the rest.
 | `monitors.timing.includes_children` | always `true`: the times cover the processes the shell started |
 | `monitors.file_snapshot.scope` | `tracked+untracked` when `tracked_files.json` exists; `workspace` otherwise |
 | `monitors.file_snapshot.created` | files the shell created; with `tracked+untracked`, files in `tracked_files.json` only |
-| `monitors.file_snapshot.modified` | files whose size, modification time, inode or permissions changed, and files whose ctime alone changed if their SHA-256 differs from the last one known (from `tracked_files.json` or an earlier command), so a hard link or `chown` does not count but a same-size edit that puts the old modification time back does; a file with no known checksum is only hashed for next time, and one with a known checksum that cannot be hashed again (too large or out of time) is listed |
+| `monitors.file_snapshot.modified` | files whose size, modification time, inode or file type changed, and files whose ctime or permissions alone changed if their SHA-256 differs from the last one known (from `tracked_files.json` or an earlier command), so a hard link or `chown` does not count but a same-size edit that puts the old modification time back does; a file with no known checksum is only hashed for next time, and one with a known checksum that cannot be hashed again (too large or out of time) is listed |
 | `monitors.file_snapshot.deleted` | files the shell deleted |
+| `monitors.file_snapshot.mode_changed` | files whose permissions alone changed, such as 0664 to 0644, and whose content is not known to have changed; with `tracked+untracked`, files in `tracked_files.json` only |
 | `monitors.file_snapshot.created_untracked` | created files outside `tracked_files.json` |
 | `monitors.file_snapshot.modified_untracked` | changed files outside `tracked_files.json` |
 | `monitors.file_snapshot.deleted_untracked` | deleted files outside `tracked_files.json` |
+| `monitors.file_snapshot.mode_changed_untracked` | files outside `tracked_files.json` whose permissions alone changed |
 | `monitors.file_snapshot.total_created` and the other `total_` fields | the full length of each list; a longer list keeps the 100 paths changed last, by ctime, in path order |
 | `monitors.file_snapshot.collapsed_untracked` | large directories outside `tracked_files.json`, each summed up as one entry |
 | `monitors.file_snapshot.untracked_skipped` | why the `_untracked` lists are missing, if they are: the listing ran out of time, which starts at 2 s and grows with the files the last listing saw, up to 60 s, or the workspace holds more than 300,000 untracked files; the tracked files are still compared |
@@ -370,6 +372,7 @@ the rest.
 | `monitors.file_snapshot.omitted_dirs` | for each list that was cut, the number of paths left out in each directory, for the 50 directories with the most |
 | `monitors.file_snapshot.sizes` | the size of each created or changed file listed |
 | `monitors.file_snapshot.hashes` | the SHA-256 checksum of each created or changed file listed |
+| `monitors.file_snapshot.modes` | the permissions before and after of each file listed in `mode_changed` or `mode_changed_untracked`, in octal |
 | `monitors.file_snapshot.hash_skipped` | files left without a checksum, and why |
 | `monitors.file_snapshot.skipped` | why listing the workspace failed, with `workspace` scope only, or `broker_shutdown`; the other fields are then absent |
 | `monitor_errors` | `end` only: measurements that failed, each with `monitor`, `phase` and `error` |
@@ -642,7 +645,7 @@ whichever shell was running when it made them, and no record names it.
 | Probe | Result |
 | --- | --- |
 | `timing` | `started_at`, `released_at` (when the broker let the shell run), `ended_at`, `duration_ms`, `snapshot_before_ms`, `snapshot_after_ms`, `includes_children`. The `start` line carries only the first two |
-| `file_snapshot` | the workspace files the command created, modified and deleted (the `_untracked` lists and `collapsed_untracked` when the artifact lists its tracked files), each list capped at the 100 paths changed last with a `total_` count and `omitted_dirs`, plus `watched`, `changed_before_start`, `changed_after_end`, `total_overlapping`, `overlapping_command_ids`, `truncated`, `sizes`, `hashes` and `hash_skipped`. `{skipped: reason}` when it could not walk a workspace without `tracked_files.json` (e.g. out of budget), or at `broker_shutdown` |
+| `file_snapshot` | the workspace files the command created, modified, deleted and changed the permissions of (`mode_changed`, with `modes`; the `_untracked` lists and `collapsed_untracked` when the artifact lists its tracked files), each list capped at the 100 paths changed last with a `total_` count and `omitted_dirs`, plus `watched`, `changed_before_start`, `changed_after_end`, `total_overlapping`, `overlapping_command_ids`, `truncated`, `sizes`, `hashes` and `hash_skipped`. `{skipped: reason}` when it could not walk a workspace without `tracked_files.json` (e.g. out of budget), or at `broker_shutdown` |
 
 ## workdir_snapshots.jsonl
 

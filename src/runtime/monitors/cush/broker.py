@@ -391,9 +391,7 @@ class FileSnapshot(CommandProbe):
 		self._previous: dict[str, FileStat] = {}
 		self.listings = SharedListing(self._snapshot)
 		self._diff_lock = threading.Lock()
-		self._last_diff: tuple[Listing, Listing, tuple[list[str], list[str], list[str]]] | None = (
-			None
-		)
+		self._last_diff: tuple[Listing, Listing, dict[str, list[str]]] | None = None
 
 	def start(self) -> None:
 		"""Takes the first listing in the background, so the first command finds it ready."""
@@ -567,26 +565,18 @@ class FileSnapshot(CommandProbe):
 			# Say why the snapshot was skipped.
 			return {"skipped": first.reason or last.reason}
 
-		created, modified, deleted = self._diff(first, last)
-		created, modified, deleted, outside = self._in_window(
-			ctx, after, created, modified, deleted
-		)
+		changes, outside = self._in_window(ctx, after, self._diff(first, last))
 
 		untracked_skipped = before_untracked or after_untracked
 		collapsed: list[Record] | None = None
 		if self.tracked is None:
 			result: Record = {"scope": "workspace"}
-			lists: dict[str, list[str] | None] = {
-				"created": created,
-				"modified": modified,
-				"deleted": deleted,
-			}
+			lists: dict[str, list[str] | None] = dict(changes)
 		else:
 			# Untracked paths go only in the *_untracked lists, so created, modified and deleted
 			# keep listing tracked files only.
 			result = {"scope": "tracked+untracked"}
 			lists = {}
-			changes = {"created": created, "modified": modified, "deleted": deleted}
 			for op, names in changes.items():
 				lists[op] = [name for name in names if name in self.tracked_set]
 			if untracked_skipped is None:
@@ -594,7 +584,10 @@ class FileSnapshot(CommandProbe):
 					op: [name for name in names if name not in self.tracked_set]
 					for op, names in changes.items()
 				}
-				collapsed = self._collapse(untracked, before, after)
+				# Only created, modified and deleted paths are summarised.
+				collapsed = self._collapse(
+					{op: untracked[op] for op in ("created", "modified", "deleted")}, before, after
+				)
 			for op in changes:
 				lists[f"{op}_untracked"] = None if untracked_skipped else untracked[op]
 
@@ -625,12 +618,23 @@ class FileSnapshot(CommandProbe):
 		result["truncated"] = bool(omitted)
 		result["omitted_dirs"] = omitted
 		result["sizes"] = {name: after[name][0] for name in changed}
+		result["modes"] = {
+			name: [
+				f"{statlib.S_IMODE(before[name][3]):04o}",
+				f"{statlib.S_IMODE(after[name][3]):04o}",
+			]
+			for op in ("mode_changed", "mode_changed_untracked")
+			for name in listed.get(op) or ()
+		}
 		result["hashes"] = hashes
 		result["hash_skipped"] = hash_skipped
 		return result
 
-	def _diff(self, first: Listing, last: Listing) -> tuple[list[str], list[str], list[str]]:
-		"""Returns the created, modified and deleted paths between two listings.
+	def _diff(self, first: Listing, last: Listing) -> dict[str, list[str]]:
+		"""Returns the created, modified, deleted and mode_changed paths between two listings.
+
+		A path whose size, mtime, inode and file type are unchanged and whose content is not known to
+		have changed counts as mode_changed when its permission bits changed.
 
 		Commands that ran in the same interval share both listings, so the last result is kept and
 		reused.
@@ -640,26 +644,36 @@ class FileSnapshot(CommandProbe):
 				return self._last_diff[2]
 			before, after = first.files, last.files
 			assert before is not None and after is not None
-			created, modified, ctime_only = [], [], []
+			created: list[str] = []
+			modified: list[str] = []
+			ctime_only: list[str] = []
+			mode_only: list[str] = []
 			for name, stat in after.items():
 				old = before.get(name)
 				# The walk shares an unchanged FileStat with the last walk, so most checks stop here.
-				if old is stat:
+				if old is stat or old == stat:
 					continue
 				if old is None:
 					created.append(name)
-				elif old[:4] != stat[:4]:
+				elif old[:3] == stat[:3] and statlib.S_IFMT(old[3]) == statlib.S_IFMT(stat[3]):
+					# Only ctime or the permission bits changed, so the content check below decides.
+					(mode_only if old[3] != stat[3] else ctime_only).append(name)
+				else:
 					modified.append(name)
-				elif old != stat:
-					# A hard link or chown changes only ctime, so such a path counts only if its
-					# content changed.
-					ctime_only.append(name)
 			deleted = sorted(name for name in before if name not in after)
-			modified += self._content_changed(sorted(ctime_only))
+			# A hard link or chown changes only ctime and chmod changes the permission bits, so such a
+			# path counts as modified only if its content changed.
+			modified += self._content_changed(sorted(ctime_only + mode_only))
+			rewritten = set(modified)
 			for name in (*created, *modified):
 				# The old hash is no longer the content. A listed path is hashed again later.
 				self.known_hashes.pop(name, None)
-			diff = sorted(created), sorted(modified), deleted
+			diff = {
+				"created": sorted(created),
+				"modified": sorted(modified),
+				"deleted": deleted,
+				"mode_changed": sorted(name for name in mode_only if name not in rewritten),
+			}
 			self._last_diff = (first, last, diff)
 			return diff
 
@@ -676,19 +690,17 @@ class FileSnapshot(CommandProbe):
 		self,
 		ctx: CommandContext,
 		after: dict[str, FileStat],
-		created: list[str],
-		modified: list[str],
-		deleted: list[str],
-	) -> tuple[list[str], list[str], list[str], tuple[int, int]]:
+		changes: dict[str, list[str]],
+	) -> tuple[dict[str, list[str]], tuple[int, int]]:
 		"""Keeps the changes made while the command ran, by the files' ctime.
 
-		Returns the created, modified and deleted paths that are kept, and how many changes were left
-		out because they happened before the command started or after it ended. A command without a
-		start and end in ctx keeps every change.
+		Returns the paths of each kind of change that are kept, and how many changes were left out
+		because they happened before the command started or after it ended. A command without a start
+		and end in ctx keeps every change.
 		"""
 		released, ended = ctx.state.get("released"), ctx.state.get("ended")
 		if released is None or ended is None:
-			return created, modified, deleted, (0, 0)
+			return changes, (0, 0)
 		start, end = _wall_ns(released[1]), _wall_ns(ended[1])
 		early = late = 0
 
@@ -707,14 +719,15 @@ class FileSnapshot(CommandProbe):
 
 		parents: dict[str, int | None] = {}
 		gone = []
-		for name in deleted:
+		for name in changes["deleted"]:
 			# A deletion leaves no file to date, so its parent directory's ctime dates it.
 			ctime = self._parent_ctime(name, parents)
 			if ctime is not None and ctime < start - _ctime_slack(ctime):
 				early += 1
 			else:
 				gone.append(name)
-		return during(created), during(modified), gone, (early, late)
+		kept = {op: during(names) for op, names in changes.items() if op != "deleted"}
+		return {**kept, "deleted": gone}, (early, late)
 
 	def _parent_ctime(self, rel: str, cache: dict[str, int | None]) -> int | None:
 		"""The ctime of the nearest directory above rel that still exists."""
