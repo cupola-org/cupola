@@ -202,7 +202,7 @@ One JSON object per line, and one line for each run written to this directory.
 | `command_monitor.run_token` | the monitor directory's name |
 | `command_monitor.trace_path` | the path of `commands.jsonl` |
 | `command_monitor.command_count` | the number of shells the agent started |
-| `command_monitor.in_flight_at_stop` | shells still running when the agent finished |
+| `command_monitor.in_flight_at_stop` | shells still running when the agent finished, not counting a shell whose child never started (`child_pid` null) |
 | `command_monitor.tracked_files.diff_path` | the path of `tracked_files_diff.json` |
 | `command_monitor.tracked_files.tracked` | the number of files in `tracked_files.json` |
 | `command_monitor.tracked_files.modified_count` | of those, the files whose content changed |
