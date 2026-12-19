@@ -175,6 +175,46 @@ def test_an_over_cap_file_is_listed_but_left_out_of_the_diff(
 	assert "data.bin" not in (trace / FINAL_DIFF_BASENAME).read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize(
+	("cap", "value"), [("MAX_DIRECTORY_FILES", 3), ("MAX_DIRECTORY_BYTES", 30)]
+)
+def test_a_large_untracked_directory_is_one_entry(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cap: str, value: int
+) -> None:
+	monkeypatch.setattr(workspace_capture, cap, value)
+	monkeypatch.setattr(workspace_capture, "MAX_DIFF_FILE_BYTES", 1024)
+	repo, trace = _workspace(tmp_path)
+	(repo / "run.sh").write_text("echo faked\n", encoding="utf-8")
+	(repo / "results").mkdir()
+	(repo / "results" / "a.csv").write_text("1\n", encoding="utf-8")
+	build = repo / "build" / "lib"
+	build.mkdir(parents=True)
+	for name in ("a.o", "b.o", "c.o", "d.o"):
+		(build / name).write_bytes(b"\0" * 10)
+	(build / "big.a").write_bytes(b"\1" * 2048)
+	(build / "id_rsa").write_text("private\n", encoding="utf-8")
+
+	info = capture_final_workspace(repo, trace)
+
+	assert info is not None and info.omitted == 2
+	entries = _entries(trace)
+	assert set(entries) == {"run.sh", "results/a.csv", "build", "build/lib/id_rsa"}
+	assert entries["build"] == {
+		"path": "build",
+		"status": "A",
+		"size": 4 * 10 + 2048 + 8,
+		"sha256": None,
+		"in_diff": False,
+		"reason_omitted": "large_directory",
+		"file_count": 6,
+	}
+	assert entries["build/lib/id_rsa"]["reason_omitted"] == "secret_pattern"
+	diff = (trace / FINAL_DIFF_BASENAME).read_text(encoding="utf-8")
+	assert "results/a.csv" in diff and "build/" not in diff
+	assert info.workspace_path is not None
+	assert "build/lib/a.o" in _archive_names(Path(info.workspace_path))
+
+
 def test_files_and_directories_that_swapped_places_show_in_the_diff(tmp_path: Path) -> None:
 	repo, trace = _workspace(tmp_path)
 	(repo / "lib").mkdir()

@@ -497,10 +497,14 @@ other.
 
 The diff compares the workspace with the commit in `tracked_files.json` and
 includes new files outside the repository, but it leaves out `.git`, files named
-like `.env*`, `*.pem` or `id_*`, files over 10 MiB and nested repositories. A
-nested repository is any directory inside the workspace with a `.git` file or
-directory of its own, such as a checked out submodule or a clone, and
-`final_files.json` lists it as one entry instead.
+like `.env*`, `*.pem` or `id_*`, files over 10 MiB, nested repositories and
+large untracked directories. A nested repository is any directory inside the
+workspace with a `.git` file or directory of its own, such as a checked out
+submodule or a clone, and `final_files.json` lists it as one entry instead. So
+does a large untracked directory, one that holds no file of the starting commit
+but would add more than 10,000 files or 512 MiB to the diff, which is usually a
+build tree, a virtual environment or a download. Its files are still in
+`final_workspace.tar.zst`.
 
 The paths in `removed_before_run` of `run_metadata.json` are missing from
 `tracked_files.json`, since it is written after Cupola deletes them, and their
@@ -524,7 +528,8 @@ A JSON list, one entry per changed file, sorted by path.
 | `size` | the size in bytes after the run; null for a deleted file |
 | `sha256` | the SHA-256 checksum after the run; null for deleted files and files named like secrets |
 | `in_diff` | whether `final.diff` holds the change |
-| `reason_omitted` | why the diff leaves it out: `secret_pattern`, `over_cap` (over 10 MiB) or `nested_repository`; null when it is there |
+| `reason_omitted` | why the diff leaves it out: `secret_pattern`, `over_cap` (over 10 MiB), `nested_repository` or `large_directory`; null when it is there |
+| `file_count` | only for a large directory: how many files and links it holds |
 | `commit_before` | only for a nested repository: the commit the starting commit records for it as a submodule; null for any other nested repository |
 | `commit_after` | only for a nested repository: the commit it has checked out after the run; null when its `HEAD` cannot be read |
 | `content_changed` | only for a nested repository: whether its files differ from `commit_after`; null when that could not be checked |
@@ -532,8 +537,11 @@ A JSON list, one entry per changed file, sorted by path.
 | `changed_paths` | only for a nested repository: up to 100 of those files, each as `A`, `M` or `D` and its path in the workspace |
 | `content_error` | only for a nested repository: why its files could not be checked, such as objects missing from a shallow or partial clone; null when they were |
 
-A nested repository is one entry with a null `size` and `sha256`. Its status is
-`A` when the starting commit has nothing at its path and `M` otherwise. A
+A large directory is one entry with status `A`, the total size of its files in
+`size` and a null `sha256`, and a file inside it named like a secret keeps an
+entry of its own. A nested repository is one entry with a null `size` and
+`sha256`. Its status is `A` when the starting commit has nothing at its path
+and `M` otherwise. A
 submodule still at the commit the starting commit records is left out only when
 its files all match that commit.
 
