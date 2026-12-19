@@ -17,6 +17,7 @@ import stat
 import subprocess
 import tarfile
 import tempfile
+import traceback
 from collections.abc import Iterator, Mapping
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -171,25 +172,33 @@ def capture_final_workspace(
 	try:
 		info = _write_final_diff(workspace, trace_dir, recorded, objects, secrets)
 	except Exception as error:
-		logger.warning("failed to write the final diff of %s", workspace, exc_info=True)
+		message, trace = describe_failure(error, secrets)
+		logger.warning("failed to write the final diff of %s\n%s", workspace, trace)
 		info = FinalContentInfo()
-		errors.append(f"final diff failed: {error}")
+		errors.append(f"final diff failed: {message}")
 	try:
 		archive = _archive_workspace(workspace, trace_dir)
 	except Exception as error:
-		logger.warning("failed to archive the final workspace %s", workspace, exc_info=True)
+		message, trace = describe_failure(error, secrets)
+		logger.warning("failed to archive the final workspace %s\n%s", workspace, trace)
 		# A partly written archive would look complete.
 		for name in (FINAL_WORKSPACE_BASENAME, FINAL_WORKSPACE_GZIP_BASENAME):
 			(trace_dir / name).unlink(missing_ok=True)
-		errors.append(f"archive failed: {error}")
+		errors.append(f"archive failed: {message}")
 	else:
 		info = info.model_copy(update={"workspace_path": str(archive)})
 	if errors:
-		message = "; ".join(errors)
-		info = info.model_copy(
-			update={"error": redact_secrets(message, secrets) if secrets else message}
-		)
+		info = info.model_copy(update={"error": "; ".join(errors)})
 	return info
+
+
+def describe_failure(error: BaseException, secrets: Mapping[str, str] | None) -> tuple[str, str]:
+	"""Returns the error's message and traceback with the values of secrets redacted."""
+	message = str(error)
+	trace = "".join(traceback.format_exception(error)).rstrip()
+	if secrets:
+		return redact_secrets(message, secrets), redact_secrets(trace, secrets)
+	return message, trace
 
 
 def _write_final_diff(

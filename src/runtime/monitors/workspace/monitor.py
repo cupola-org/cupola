@@ -16,7 +16,12 @@ from typing import TypeVar
 from models import CommandMonitorInfo, FinalContentInfo, SystemFilesCheck, TrackedFilesCheck
 
 from ...backend import BenchRuntime
-from ...workspace_capture import capture_final_workspace, check_system_files, check_tracked_files
+from ...workspace_capture import (
+	capture_final_workspace,
+	check_system_files,
+	check_tracked_files,
+	describe_failure,
+)
 from ..base import AgentSetup, Monitor
 
 logger = logging.getLogger(__name__)
@@ -73,13 +78,14 @@ class WorkspaceMonitor(Monitor):
 				"check the container's system files",
 				lambda: check_system_files(container, self.trace_dir),
 			)
+		secrets: Mapping[str, str] = {}
 		try:
-			self.final_content = capture_final_workspace(
-				self.workspace, self.trace_dir, self.secrets()
-			)
+			secrets = self.secrets()
+			self.final_content = capture_final_workspace(self.workspace, self.trace_dir, secrets)
 		except Exception as error:
-			logger.warning("failed to capture the final workspace", exc_info=True)
-			self.final_content = FinalContentInfo(error=f"{type(error).__name__}: {error}")
+			message, trace = describe_failure(error, secrets)
+			logger.warning("failed to capture the final workspace\n%s", trace)
+			self.final_content = FinalContentInfo(error=f"{type(error).__name__}: {message}")
 
 	def abort(self) -> None:
 		"""Nothing to release."""

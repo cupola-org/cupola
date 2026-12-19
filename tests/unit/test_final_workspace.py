@@ -208,7 +208,7 @@ def _archive_names(path: Path) -> set[str]:
 
 
 def test_a_failed_diff_keeps_the_archive_and_records_the_error(
-	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
 	repo, trace = _workspace(tmp_path)
 	(repo / "run.sh").write_text("echo sk-live-0123456789\n", encoding="utf-8")
@@ -225,6 +225,8 @@ def test_a_failed_diff_keeps_the_archive_and_records_the_error(
 	assert info.error == "final diff failed: git add failed: fatal: [REDACTED:KEY]"
 	assert info.workspace_path is not None
 	assert "run.sh" in _archive_names(Path(info.workspace_path))
+	assert "[REDACTED:KEY]" in caplog.text
+	assert "sk-live-0123456789" not in caplog.text
 
 
 def test_a_failed_archive_keeps_the_diff_and_records_the_error(
@@ -249,20 +251,24 @@ def test_a_failed_archive_keeps_the_diff_and_records_the_error(
 	assert "echo faked" in (trace / FINAL_DIFF_BASENAME).read_text(encoding="utf-8")
 
 
-def test_the_monitor_reports_a_capture_that_raised(
-	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_the_monitor_reports_a_capture_that_raised_with_secrets_redacted(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
 	def fail(*_: object) -> None:
-		raise ValueError("bad tracked_files.json")
+		raise ValueError("bad tracked_files.json near sk-live-0123456789")
 
 	monkeypatch.setattr(workspace_monitor, "capture_final_workspace", fail)
-	monitor = workspace_monitor.WorkspaceMonitor(tmp_path, workspace=tmp_path, secrets=dict)
+	monitor = workspace_monitor.WorkspaceMonitor(
+		tmp_path, workspace=tmp_path, secrets=lambda: {"KEY": "sk-live-0123456789"}
+	)
 
 	monitor.capture(None)
 	info = monitor.report(CommandMonitorInfo(run_token="a1b2c3d4", trace_path="commands.jsonl"))
 
 	assert info is not None and info.final_content is not None
-	assert info.final_content.error == "ValueError: bad tracked_files.json"
+	assert info.final_content.error == "ValueError: bad tracked_files.json near [REDACTED:KEY]"
+	assert "ValueError" in caplog.text
+	assert "sk-live-0123456789" not in caplog.text
 
 
 def test_no_baseline_commit_writes_nothing(tmp_path: Path) -> None:

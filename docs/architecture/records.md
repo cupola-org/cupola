@@ -212,7 +212,7 @@ One JSON object per line, and one line for each run written to this directory.
 | `command_monitor.final_content.files` | the number of entries in `final_files.json` |
 | `command_monitor.final_content.omitted` | of those, the entries left out of `final.diff` |
 | `command_monitor.final_content.bytes` | the size of `final.diff`, in bytes |
-| `command_monitor.final_content.error` | why the diff or the archive could not be written; null when both were |
+| `command_monitor.final_content.error` | why the diff or the archive could not be written, with known secret values replaced by `[REDACTED:<NAME>]`; null when both were |
 | `command_monitor.workdir_snapshots.index_path` | the path of `workdir_snapshots.jsonl` |
 | `command_monitor.workdir_snapshots.snapshot_dir` | where the snapshots are kept, beside the workspace |
 | `command_monitor.workdir_snapshots.count` | snapshots taken successfully |
