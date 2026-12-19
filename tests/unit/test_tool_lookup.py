@@ -2,20 +2,36 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from collections.abc import Callable, Mapping, Sequence
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
-from evaluator.oracles.oracle_checks_runtime import LocalRuntimeCheckExecutor, RuntimePath
+import pytest
+
+from evaluator.oracles import tool_lookup
+from evaluator.oracles.oracle_checks_runtime import (
+	LocalRuntimeCheckExecutor,
+	OraclePath,
+	RuntimePath,
+)
 from evaluator.oracles.process import ProcResult
 from evaluator.oracles.tool_lookup import (
 	ToolFinder,
 	find_tool,
 	path_env,
+	python_probe,
 	tool_command_check,
 	tool_search_dirs,
 	tool_version_check,
 )
+
+
+@pytest.fixture(autouse=True)
+def _private_tmp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	"""Searches tmp_path/tmp instead of the real /tmp for venvs."""
+	monkeypatch.setattr(tool_lookup, "_TMP", PurePosixPath(tmp_path / "tmp"))
 
 
 class _FakeExecutor(LocalRuntimeCheckExecutor):
@@ -28,6 +44,11 @@ class _FakeExecutor(LocalRuntimeCheckExecutor):
 		self.passing: set[str] = set()
 		self.stdout = ""
 		self.calls: list[dict[str, Any]] = []
+		# Runtime paths that count as files without existing, such as /usr/local/dotnet/dotnet.
+		self.extra_files: set[str] = set()
+
+	def path_is_file(self, path: OraclePath) -> bool:
+		return str(path) in self.extra_files or super().path_is_file(path)
 
 	def resolve_executable(
 		self, executable: str, *, env: Mapping[str, str] | None = None
@@ -68,24 +89,36 @@ def _touch(path: Path) -> str:
 
 def test_search_dirs_follow_the_documented_order(tmp_path: Path) -> None:
 	executor = _FakeExecutor(tmp_path)
-	for name in ("venv-b", "venv-a", "other"):
-		(tmp_path / "tmp" / name / "bin").mkdir(parents=True)
+	ws, home, tmp = tmp_path / "ws", tmp_path / "home", tmp_path / "tmp"
+	for venv in (ws / ".venv", ws / ".venv-ppipe", ws / "b-env", home / "gaia", tmp / "nbenv"):
+		_touch(venv / "pyvenv.cfg")
+	(ws / "src" / "bin").mkdir(parents=True)
+	(tmp / "not-a-venv" / "bin").mkdir(parents=True)
+	for name in ("tools-b", "tools-a"):
+		(tmp_path / "extra" / name / "bin").mkdir(parents=True)
 
 	dirs = tool_search_dirs(
 		executor,
 		workspace=RuntimePath.from_parts("."),
-		extra_patterns=(f"{tmp_path}/tmp/*venv*/bin", "~/opt/bin"),
+		extra_patterns=(f"{tmp_path}/extra/tools-*/bin", "~/opt/bin"),
 	)
 
-	ws, home, tmp = tmp_path / "ws", tmp_path / "home", tmp_path / "tmp"
 	assert [str(d) for d in dirs] == [
 		f"{ws}/.venv/bin",
 		f"{ws}/venv/bin",
+		f"{ws}/.venv-ppipe/bin",
+		f"{ws}/b-env/bin",
 		f"{home}/.dotnet",
 		f"{home}/.cargo/bin",
 		f"{home}/.local/bin",
-		f"{tmp}/venv-a/bin",
-		f"{tmp}/venv-b/bin",
+		"/usr/local/dotnet",
+		"/usr/share/dotnet",
+		"/usr/local/share/dotnet",
+		"/opt/dotnet",
+		f"{home}/gaia/bin",
+		f"{tmp}/nbenv/bin",
+		f"{tmp_path}/extra/tools-a/bin",
+		f"{tmp_path}/extra/tools-b/bin",
 		f"{home}/opt/bin",
 	]
 
@@ -140,17 +173,111 @@ def test_probe_failing_everywhere_falls_back_to_the_first_location(tmp_path: Pat
 
 
 def test_extra_patterns_take_the_first_sorted_match(tmp_path: Path) -> None:
-	first = _touch(tmp_path / "tmp" / "calchas-venv-1" / "bin" / "python3")
-	second = _touch(tmp_path / "tmp" / "venv38" / "bin" / "python3")
+	first = _touch(tmp_path / "extra" / "tools-1" / "bin" / "tool")
+	second = _touch(tmp_path / "extra" / "tools-2" / "bin" / "tool")
 	executor = _FakeExecutor(tmp_path)
 	executor.passing = {first, second}
 
 	location = find_tool(
-		executor, "python3", extra_patterns=(f"{tmp_path}/tmp/*venv*/bin",), probe=("-V",)
+		executor, "tool", extra_patterns=(f"{tmp_path}/extra/tools-*/bin",), probe=("-V",)
 	)
 
 	assert location is not None
 	assert location.executable == first
+
+
+def test_venvs_are_found_by_pyvenv_cfg_in_workspace_home_then_tmp(tmp_path: Path) -> None:
+	pythons = [
+		_touch(tmp_path / "ws" / "env311" / "bin" / "python3"),
+		_touch(tmp_path / "home" / "calchas-venv" / "bin" / "python3"),
+		_touch(tmp_path / "tmp" / "venv38" / "bin" / "python3"),
+	]
+	for python in pythons:
+		_touch(Path(python).parent.parent / "pyvenv.cfg")
+	_touch(tmp_path / "tmp" / "aaa" / "bin" / "python3")
+	executor = _FakeExecutor(tmp_path, on_path={"python3": "/usr/bin/python3"})
+	workspace = RuntimePath.from_parts(".")
+
+	found = []
+	for python in reversed(pythons):
+		executor.passing = {python}
+		location = find_tool(executor, "python3", workspace=workspace, probe=("-V",))
+		assert location is not None
+		found.append(location.executable)
+		executor.calls.clear()
+	executor.passing = set(pythons)
+	location = find_tool(executor, "python3", workspace=workspace, probe=("-V",))
+
+	assert found == list(reversed(pythons))
+	assert location is not None
+	assert location.executable == pythons[0]
+	assert [call["cmd"][0] for call in executor.calls] == ["/usr/bin/python3", pythons[0]]
+
+
+def test_dotnet_is_found_in_a_system_directory(tmp_path: Path) -> None:
+	executor = _FakeExecutor(tmp_path)
+	executor.extra_files = {"/usr/local/dotnet/dotnet", "/opt/dotnet/dotnet"}
+
+	location = find_tool(executor, "dotnet")
+
+	assert location is not None
+	assert (location.executable, location.directory) == (
+		"/usr/local/dotnet/dotnet",
+		"/usr/local/dotnet",
+	)
+
+
+class _OptExecutor(_FakeExecutor):
+	"""Shows a venv under /opt to every glob and records the glob roots."""
+
+	def __init__(self, root: Path) -> None:
+		super().__init__(root)
+		self.env["HOME"] = "/opt/artevalbench"
+		self.extra_files = {"/opt/artevalbench/.venv/bin/python3"}
+		self.glob_roots: list[str] = []
+
+	def glob(self, path: OraclePath, pattern: str) -> list[Path]:
+		self.glob_roots.append(str(self.resolve_path(path)))
+		if pattern.endswith("pyvenv.cfg"):
+			return [Path("/opt/artevalbench/.venv/pyvenv.cfg")]
+		return [Path("/opt/artevalbench/.venv/bin")]
+
+
+def test_a_venv_under_opt_is_never_found(tmp_path: Path) -> None:
+	executor = _OptExecutor(tmp_path)
+	patterns = ("/opt/*/.venv/bin", "/*/*/.venv/bin", "~/*/bin")
+
+	location = find_tool(
+		executor, "python3", workspace=RuntimePath.from_parts("."), extra_patterns=patterns
+	)
+	dirs = tool_search_dirs(executor, extra_patterns=patterns)
+
+	assert location is None
+	assert not any(root == "/opt" or root.startswith("/opt/") for root in executor.glob_roots)
+	assert "/opt/artevalbench/.venv/bin" not in [str(d) for d in dirs]
+
+
+@pytest.mark.parametrize(
+	("modules", "min_version", "max_version", "passes"),
+	[
+		(("json",), None, None, True),
+		(("no_such_module_xyz",), None, None, False),
+		(("json",), sys.version_info[:2], sys.version_info[:2], True),
+		(("json",), (sys.version_info[0], sys.version_info[1] + 1), None, False),
+		((), None, (sys.version_info[0], sys.version_info[1] - 1), False),
+	],
+)
+def test_python_probe_checks_imports_and_version(
+	modules: tuple[str, ...],
+	min_version: tuple[int, int] | None,
+	max_version: tuple[int, int] | None,
+	passes: bool,
+) -> None:
+	probe = python_probe(modules, min_version=min_version, max_version=max_version)
+
+	result = subprocess.run([sys.executable, *probe], check=False, capture_output=True)
+
+	assert (result.returncode == 0) == passes
 
 
 def test_missing_tool_reports_the_searched_dirs(tmp_path: Path) -> None:

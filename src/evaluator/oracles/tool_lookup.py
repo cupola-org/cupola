@@ -5,13 +5,22 @@ command on the default PATH does not find it, for example a project venv in <wor
 .NET in ~/.dotnet. The lookup tries these places in a fixed order and the checks it builds report
 the location they used.
 
-The search order is the default PATH, <workspace>/.venv/bin, <workspace>/venv/bin, ~/.dotnet,
-~/.cargo/bin, ~/.local/bin, then the matches of each extra glob pattern a task gives, in sorted
-order. An absolute pattern is searched from its first directory without wildcards, a pattern that
-starts with ~/ from HOME, and any other pattern from the workspace. The first location that holds
-the tool wins. With a probe, the first location where the probe command also exits with 0 wins,
-and when no location passes the probe the first location that holds the tool is used, so the
-check reports the real error.
+The search order is
+1. the default PATH,
+2. <workspace>/.venv/bin and <workspace>/venv/bin,
+3. the bin directory of every venv one level under the workspace, found by its pyvenv.cfg,
+4. ~/.dotnet, ~/.cargo/bin and ~/.local/bin,
+5. /usr/local/dotnet, /usr/share/dotnet, /usr/local/share/dotnet and /opt/dotnet,
+6. the venvs one level under HOME, then the venvs one level under /tmp, found the same way,
+7. the matches of each extra glob pattern a task gives.
+
+Glob matches are sorted. An absolute pattern is searched from its first directory without
+wildcards, a pattern that starts with ~/ from HOME, and any other pattern from the workspace. The
+lookup never globs under /opt, where the evaluator may keep its own venv, so only the named /opt
+paths above and patterns without wildcards reach it. The first location that holds the tool wins.
+With a probe, the first location where the probe command also exits with 0 wins, and when no
+location passes the probe the first location that holds the tool is used, so the check reports the
+real error.
 """
 
 from __future__ import annotations
@@ -28,6 +37,17 @@ from .reporting import BaseCheck, CheckResult
 
 WORKSPACE_TOOL_DIRS = (".venv/bin", "venv/bin")
 HOME_TOOL_DIRS = (".dotnet", ".cargo/bin", ".local/bin")
+SYSTEM_TOOL_DIRS = (
+	"/usr/local/dotnet",
+	"/usr/share/dotnet",
+	"/usr/local/share/dotnet",
+	"/opt/dotnet",
+)
+# The bash glob in Docker skips hidden names for *, so hidden venvs such as .venv-x need their own
+# pattern.
+_VENV_MARKER_PATTERNS = ("*/pyvenv.cfg", ".[!.]*/pyvenv.cfg")
+_NO_GLOB_ROOT = PurePosixPath("/opt")
+_TMP = PurePosixPath("/tmp")
 # The usual default of a Debian or Ubuntu image, used when the runtime does not report PATH.
 DEFAULT_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 _PROBE_TIMEOUT_SECONDS = 120.0
@@ -67,6 +87,30 @@ def _home(executor: RuntimeCheckExecutor) -> PurePosixPath | None:
 	return PurePosixPath(home) if home.startswith("/") else None
 
 
+def _under_no_glob_root(path: PurePosixPath) -> bool:
+	return path == _NO_GLOB_ROOT or _NO_GLOB_ROOT in path.parents
+
+
+def _glob(executor: RuntimeCheckExecutor, root: PurePosixPath, pattern: str) -> list[PurePosixPath]:
+	"""Returns the sorted matches of pattern under root, and never a path under /opt."""
+	if _under_no_glob_root(root):
+		return []
+	try:
+		matches = executor.glob(RuntimePath(root), pattern)
+	except (OSError, NotImplementedError):
+		return []
+	found = (PurePosixPath(str(match)) for match in matches)
+	return sorted(path for path in found if not _under_no_glob_root(path))
+
+
+def _venv_bin_dirs(executor: RuntimeCheckExecutor, root: PurePosixPath) -> list[PurePosixPath]:
+	"""Returns the bin directories of the venvs one level under root, sorted by venv path."""
+	markers: set[PurePosixPath] = set()
+	for pattern in _VENV_MARKER_PATTERNS:
+		markers.update(_glob(executor, root, pattern))
+	return [marker.parent / "bin" for marker in sorted(markers)]
+
+
 def _pattern_dirs(
 	executor: RuntimeCheckExecutor, workspace: PurePosixPath | None, pattern: str
 ) -> list[PurePosixPath]:
@@ -87,11 +131,7 @@ def _pattern_dirs(
 	root = PurePosixPath(*parts[:split])
 	if split == len(parts):
 		return [root]
-	try:
-		matches = executor.glob(RuntimePath(root), "/".join(parts[split:]))
-	except (OSError, NotImplementedError):
-		return []
-	return sorted(PurePosixPath(str(match)) for match in matches)
+	return _glob(executor, root, "/".join(parts[split:]))
 
 
 def tool_search_dirs(
@@ -105,13 +145,40 @@ def tool_search_dirs(
 	dirs: list[PurePosixPath] = []
 	if root is not None:
 		dirs.extend(root / rel for rel in WORKSPACE_TOOL_DIRS)
+		dirs.extend(_venv_bin_dirs(executor, root))
 	home = _home(executor)
 	if home is not None:
 		dirs.extend(home / rel for rel in HOME_TOOL_DIRS)
+	dirs.extend(PurePosixPath(path) for path in SYSTEM_TOOL_DIRS)
+	if home is not None:
+		dirs.extend(_venv_bin_dirs(executor, home))
+	dirs.extend(_venv_bin_dirs(executor, _TMP))
 	for pattern in extra_patterns:
 		dirs.extend(_pattern_dirs(executor, root, pattern))
 	unique: dict[PurePosixPath, None] = dict.fromkeys(dirs)
 	return list(unique)
+
+
+def python_probe(
+	modules: Sequence[str],
+	*,
+	min_version: tuple[int, int] | None = None,
+	max_version: tuple[int, int] | None = None,
+) -> tuple[str, ...]:
+	"""Returns probe arguments that pass when a Python imports modules and fits the versions.
+
+	The versions are major and minor numbers, both bounds included. A task that declares them
+	keeps the lookup away from a venv with the right packages on the wrong Python, such as one an
+	agent made for a side check and then abandoned.
+	"""
+	lines: list[str] = []
+	if min_version is not None or max_version is not None:
+		low = "" if min_version is None else f"{min_version!r} <= "
+		high = "" if max_version is None else f" <= {max_version!r}"
+		lines.append(f"import sys\nif not ({low}sys.version_info[:2]{high}):\n\tsys.exit(1)")
+	if modules:
+		lines.append("import " + ", ".join(modules))
+	return ("-B", "-c", "\n".join(lines) or "pass")
 
 
 def _probe_passes(executor: RuntimeCheckExecutor, executable: str, probe: Sequence[str]) -> bool:
