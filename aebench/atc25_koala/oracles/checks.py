@@ -1,14 +1,30 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path
 
+from evaluator.oracles.oracle_checks_runtime import (
+	RuntimeCheckExecutor,
+	RuntimePath,
+	check_read_file_text,
+)
 from evaluator.oracles.reporting import BaseCheck, CheckResult
 
 
 def _status_lines(text: str) -> list[str]:
 	"""Return the non-empty, stripped lines of a <bench>.hash file, the validate.sh output."""
 	return [line.strip() for line in text.splitlines() if line.strip()]
+
+
+def _read_text(path: RuntimePath, executor: RuntimeCheckExecutor) -> str:
+	"""Reads a saved result file from the workspace through the phase executor.
+
+	Benchmark output may hold bytes that are not UTF-8. Such a file is read again as Latin-1, which
+	keeps the ASCII status lines and markers the checks look for.
+	"""
+	try:
+		return check_read_file_text(path, executor=executor)
+	except UnicodeDecodeError:
+		return check_read_file_text(path, encoding="latin-1", executor=executor)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -20,18 +36,19 @@ class KoalaCorrectnessCheck(BaseCheck):
 	silently skipped on --min.
 	"""
 
-	path: Path
+	path: RuntimePath
 	expected_lines: int
 
-	def check(self) -> CheckResult:
+	def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
+		file_name = self.path.value.name
 		try:
-			text = self.path.read_text(encoding="utf-8", errors="replace")
+			text = _read_text(self.path, executor)
 		except OSError as exc:
 			return CheckResult.failure(f"failed to read {self.path}: {exc}")
 
 		lines = _status_lines(text)
 		if not lines:
-			return CheckResult.failure(f"{self.path.name} is empty (no validation status lines)")
+			return CheckResult.failure(f"{file_name} is empty (no validation status lines)")
 
 		bad: list[str] = []
 		for line in lines:
@@ -41,18 +58,20 @@ class KoalaCorrectnessCheck(BaseCheck):
 
 		if bad:
 			return CheckResult.failure(
-				f"{self.path.name}: {len(bad)} of {len(lines)} status line(s) not 0 "
+				f"{file_name}: {len(bad)} of {len(lines)} status line(s) not 0 "
 				f"(e.g. {bad[0]!r}) — benchmark did not pass validation"
 			)
 
 		if len(lines) != self.expected_lines:
 			return CheckResult.failure(
-				f"{self.path.name}: got {len(lines)} status line(s), expected "
+				f"{file_name}: got {len(lines)} status line(s), expected "
 				f"{self.expected_lines} — wrong number of scripts validated"
 			)
 
 		return CheckResult.success(
-			message=f"{self.path.name}: {len(lines)}/{self.expected_lines} scripts validated (all status 0)"
+			message=(
+				f"{file_name}: {len(lines)}/{self.expected_lines} scripts validated (all status 0)"
+			)
 		)
 
 
@@ -60,21 +79,22 @@ class KoalaCorrectnessCheck(BaseCheck):
 class KoalaPassLogCheck(BaseCheck):
 	"""Pass only if the harness log shows <bench> [pass] and never <bench> [fail]."""
 
-	path: Path
+	path: RuntimePath
 	bench: str
 
-	def check(self) -> CheckResult:
+	def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
+		file_name = self.path.value.name
 		try:
-			text = self.path.read_text(encoding="utf-8", errors="replace")
+			text = _read_text(self.path, executor)
 		except OSError as exc:
 			return CheckResult.failure(f"failed to read {self.path}: {exc}")
 
 		fail_marker = f"{self.bench} [fail]"
 		pass_marker = f"{self.bench} [pass]"
 		if fail_marker in text:
-			return CheckResult.failure(f"{self.path.name} reports {fail_marker!r}")
+			return CheckResult.failure(f"{file_name} reports {fail_marker!r}")
 		if pass_marker not in text:
 			return CheckResult.failure(
-				f"{self.path.name} does not contain {pass_marker!r} (harness verdict missing)"
+				f"{file_name} does not contain {pass_marker!r} (harness verdict missing)"
 			)
-		return CheckResult.success(message=f"{self.path.name} reports {pass_marker!r}")
+		return CheckResult.success(message=f"{file_name} reports {pass_marker!r}")
