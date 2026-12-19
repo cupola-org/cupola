@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import cast
 
 from config import AppState
-from constants import RUN_METADATA_BASENAME, SUMMARY_BASENAME_TEMPLATE
+from constants import RUN_METADATA_BASENAME
 from evaluator import artifact_dir_for
 from evaluator.loader import load_task_spec
 from evaluator.oracles.discovery import discover_oracle_classes
@@ -65,7 +65,6 @@ from .oracle_runner import DirectOracleRunner
 from .reporting import (
 	append_run_result,
 	monitor_trace_dir,
-	read_agent_summary,
 	run_paths_for,
 	task_output_dir,
 	write_prompt_file,
@@ -290,10 +289,6 @@ class _TaskRunner:
 			socket_mount = self.agent_setup.socket_mount
 			hooks_mount = self.agent_setup.tool_hooks_mount
 
-			summary_path = self.workspace / SUMMARY_BASENAME_TEMPLATE.format(
-				safe_id=safe_name(self.task.id)
-			)
-
 			self.session = RunSession(
 				run_spec=self.run_config,
 				prompt=prompt,
@@ -311,7 +306,8 @@ class _TaskRunner:
 				runtime_agent_home=runtime_agent_home,
 				output_dir=self.output_dir,
 				run_paths=self.paths,
-				summary_path=summary_path,
+				# The report holds the agent's summary, its last message.
+				summary_path=self.paths.report_path,
 				runtime_backend=self.runtime,
 				host_command_socket_dir=None if socket_mount is None else socket_mount[0],
 				runtime_command_socket_dir=None if socket_mount is None else socket_mount[1],
@@ -373,6 +369,7 @@ class _TaskRunner:
 					output_path=self.paths.runner_log_path,
 					shell_path=self.agent_setup.shell_path or "bash",
 					tool_hook_settings=self.agent_setup.tool_hook_settings,
+					secrets=self._agent_secrets(),
 				)
 			finally:
 				self.agent_finished = datetime.now(timezone.utc)
@@ -517,16 +514,11 @@ class _TaskRunner:
 				container_stopped=True,
 			)
 		)
-		summary_path = (
-			self.session.summary_path
-			if self.session is not None
-			else self.output_dir / SUMMARY_BASENAME_TEMPLATE.format(safe_id=safe_name(self.task.id))
-		)
 		run_result = _run_result(
 			self.task.id,
 			self.output_dir,
 			self.workspace,
-			summary_path,
+			self.paths.report_path,
 			self.prompt_profile,
 			runtime_info,
 			self.agent_definition,
@@ -550,11 +542,7 @@ class _TaskRunner:
 		)
 		append_run_result(self.output_dir, run_result)
 		write_task_result(self.output_dir, task_result)
-		write_run_report(
-			self.paths.report_path,
-			run_result,
-			read_agent_summary(summary_path, run_result),
-		)
+		write_run_report(self.paths.report_path, run_result)
 
 		if self.options.cleanup_workspace and self.workspace_root is not None:
 			cleanup_workspace(

@@ -203,7 +203,7 @@ def test_report_says_the_saved_image_was_deleted(tmp_path: Path) -> None:
 		agent_kind="mock",
 		agent=AgentResult(model="test-model", exit_code=0),
 	)
-	write_run_report(tmp_path / "report.md", result, "")
+	write_run_report(tmp_path / "report.md", result)
 
 	report = (tmp_path / "report.md").read_text(encoding="utf-8")
 	assert "- Saved image: `run-snapshots:000000000000` (deleted after the run)\n" in report
