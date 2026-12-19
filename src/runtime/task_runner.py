@@ -281,6 +281,9 @@ class _TaskRunner:
 				)
 			)
 			write_prompt_file(self.paths.prompt_path, prompt)
+			# The profile the prompt was built from, such as artifact-eval-docker-v1 for a docker run
+			# that asked for artifact-eval-v1, so the run records what the agent was given.
+			self.prompt_profile = prompt.profile
 
 			image = self._run_image()
 			self.runtime = get_runtime(

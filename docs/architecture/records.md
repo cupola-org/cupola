@@ -178,7 +178,7 @@ One JSON object per line, and one line for each run written to this directory.
 | `workspace_path` | the host directory the agent worked in |
 | `output_dir` | the run directory |
 | `summary_path` | the path of `<task>_report.md`, which holds the agent's summary; older runs name `run_summary_<task>.md` in the workspace, which the agent was never asked to write |
-| `prompt_profile` | the prompt profile asked for, e.g. `artifact-eval-v1` |
+| `prompt_profile` | the prompt profile the agent's prompt was built from, e.g. `artifact-eval-docker-v1` for a Docker run that asks for `artifact-eval-v1`; older runs record the profile asked for |
 | `runtime.mode` | `docker` or `local` |
 | `runtime.image` | the image the agent's container started from |
 | `runtime.workspace_mount` | where the workspace appears inside the container, e.g. `/repo` |
