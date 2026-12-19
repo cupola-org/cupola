@@ -88,6 +88,7 @@ def test_the_check_reports_modified_and_deleted_tracked_files(tmp_path: Path) ->
 		"modified": ["scripts/aggregate.py"],
 		"deleted": ["src.c"],
 		"mode_changed": [],
+		"removed_before_run": {},
 	}
 
 

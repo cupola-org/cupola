@@ -76,7 +76,7 @@ class WorkspaceMonitor(Monitor):
 		self._captured = True
 		self.tracked_files = _attempt(
 			"check the tracked artifact files",
-			lambda: check_tracked_files(self.workspace, self.trace_dir),
+			lambda: check_tracked_files(self.workspace, self.trace_dir, self.removed_before_run),
 		)
 		container = getattr(runtime, "container_id", None)
 		if container is not None:

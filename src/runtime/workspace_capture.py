@@ -18,6 +18,7 @@ import subprocess
 import tarfile
 import tempfile
 import traceback
+from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -124,10 +125,13 @@ def write_tracked_files(workspace: Path, trace_dir: Path) -> Path:
 	return target
 
 
-def check_tracked_files(workspace: Path, trace_dir: Path) -> TrackedFilesCheck | None:
+def check_tracked_files(
+	workspace: Path, trace_dir: Path, removed_before_run: Sequence[str] = ()
+) -> TrackedFilesCheck | None:
 	"""Compares every tracked file against its recorded checksum and permission bits.
 
-	A file whose content and mode both changed appears in both lists.
+	A file whose content and mode both changed appears in both lists. The files Cupola removed
+	before the run are missing from the recorded list, so each is compared with the commit instead.
 	"""
 	try:
 		recorded = json.loads((trace_dir / TRACKED_FILES_BASENAME).read_text(encoding="utf-8"))
@@ -147,6 +151,7 @@ def check_tracked_files(workspace: Path, trace_dir: Path) -> TrackedFilesCheck |
 		# A list written before modes were recorded has none to compare.
 		if "mode" in before and after["mode"] != before["mode"]:
 			mode_changed.append(rel)
+	removed = _removed_states(workspace, recorded.get("commit"), removed_before_run)
 
 	diff_path = trace_dir / TRACKED_FILES_DIFF_BASENAME
 	diff_path.write_text(
@@ -156,6 +161,7 @@ def check_tracked_files(workspace: Path, trace_dir: Path) -> TrackedFilesCheck |
 				"modified": modified,
 				"deleted": deleted,
 				"mode_changed": mode_changed,
+				"removed_before_run": removed,
 			},
 			indent=1,
 		),
@@ -167,7 +173,47 @@ def check_tracked_files(workspace: Path, trace_dir: Path) -> TrackedFilesCheck |
 		modified_count=len(modified),
 		deleted_count=len(deleted),
 		mode_changed_count=len(mode_changed),
+		removed_before_run=dict(sorted(Counter(removed.values()).items())),
 	)
+
+
+def _removed_states(
+	workspace: Path, commit: str | None, removed_before_run: Sequence[str]
+) -> dict[str, str]:
+	"""Returns the final state of each file Cupola removed before the run, keyed by its path.
+
+	Each of the commit's files at or under a removed path is absent, same_as_commit or
+	differs_from_commit. A removed path the commit holds no file at, or any removed path when the
+	commit cannot be read, is absent or present.
+	"""
+	if not removed_before_run:
+		return {}
+	tree: dict[str, tuple[str, str]] = {}
+	objects = workspace / ".git" / "objects"
+	if commit and objects.is_dir():
+		try:
+			with tempfile.TemporaryDirectory(prefix="cupola-removed-") as scratch:
+				git = _GitCall(Path(scratch), workspace, objects)
+				tree = _tree_entries(git("ls-tree", "-r", "-z", "--full-tree", commit))
+		except (OSError, RuntimeError, subprocess.SubprocessError):
+			logger.warning("failed to list commit %s of %s", commit, workspace, exc_info=True)
+	states: dict[str, str] = {}
+	for root in removed_before_run:
+		inside = [rel for rel in tree if rel == root or rel.startswith(root + "/")]
+		for rel in inside or [root]:
+			path = workspace / rel
+			try:
+				info = os.lstat(path)
+			except OSError:
+				states[rel] = "absent"
+				continue
+			if rel not in tree or commit is None:
+				states[rel] = "present"
+			elif _object_of(workspace, path, info, len(commit))[1] == tree[rel][1]:
+				states[rel] = "same_as_commit"
+			else:
+				states[rel] = "differs_from_commit"
+	return dict(sorted(states.items()))
 
 
 def capture_final_workspace(
