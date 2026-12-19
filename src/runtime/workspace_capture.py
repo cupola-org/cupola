@@ -48,8 +48,18 @@ MAX_NESTED_CHANGED_PATHS = 100
 # Repositories nested in a nested repository have their files checked down to this many levels below
 # the workspace. Deeper ones are compared by their HEAD only.
 MAX_NESTED_DEPTH = 5
-# Matched against basenames. Matching files are left out of the diff and archive.
-SECRET_FILE_PATTERNS = (".env*", "*.pem", "id_*")
+# The default names of SSH keys, private ones and the .pub that goes with each.
+_SSH_KEY_NAMES = ("id_rsa", "id_dsa", "id_ecdsa", "id_ecdsa_sk", "id_ed25519", "id_ed25519_sk")
+# Matched against basenames. Matching files are left out of the diff and archive, except a .pem file
+# that holds only certificates, such as the CA bundle pip and certifi ship, which is public.
+SECRET_FILE_PATTERNS = (
+	".env*",
+	"*.pem",
+	*_SSH_KEY_NAMES,
+	*(f"{name}.pub" for name in _SSH_KEY_NAMES),
+)
+_PEM_LABEL = re.compile(rb"-----BEGIN ([A-Z0-9 ]+)-----")
+_PUBLIC_PEM_LABELS = frozenset({b"CERTIFICATE", b"TRUSTED CERTIFICATE", b"X509 CRL"})
 # The workspace's repository belongs to the agent, so none of its config, hooks or attributes may
 # run anything on the host.
 _SAFE_GIT_OPTIONS = (
@@ -531,9 +541,27 @@ def _unchanged(path: Path, baseline: Mapping[str, object] | None) -> bool:
 	)
 
 
-def _is_secret(rel: str) -> bool:
-	name = os.path.basename(rel)
-	return any(fnmatch.fnmatchcase(name, pattern) for pattern in SECRET_FILE_PATTERNS)
+def _is_secret(path: Path) -> bool:
+	"""Whether the file is named like a secret and is not a .pem file of certificates only."""
+	name = path.name
+	if not any(fnmatch.fnmatchcase(name, pattern) for pattern in SECRET_FILE_PATTERNS):
+		return False
+	return not (name.endswith(".pem") and _holds_only_certificates(path))
+
+
+def _holds_only_certificates(path: Path) -> bool:
+	"""Whether the file is a regular file of PEM blocks that are all certificates or CRLs.
+
+	A file over the diff's size cap, or one that cannot be read, counts as holding more.
+	"""
+	try:
+		info = os.lstat(path)
+		if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_DIFF_FILE_BYTES:
+			return False
+		labels = set(_PEM_LABEL.findall(path.read_bytes()))
+	except OSError:
+		return False
+	return bool(labels) and labels <= _PUBLIC_PEM_LABELS
 
 
 def _walk_files(workspace: Path) -> Iterator[tuple[str, os.stat_result]]:
@@ -577,7 +605,7 @@ def _final_paths(workspace: Path) -> tuple[list[str], dict[str, str], list[str]]
 	for rel, info in _walk_files(workspace):
 		if stat.S_ISDIR(info.st_mode):
 			nested.append(rel)
-		elif _is_secret(rel):
+		elif _is_secret(workspace / rel):
 			omitted[rel] = "secret_pattern"
 		elif stat.S_ISREG(info.st_mode) and info.st_size > MAX_DIFF_FILE_BYTES:
 			omitted[rel] = "over_cap"
@@ -730,7 +758,7 @@ def _fill_archive(archive: tarfile.TarFile, workspace: Path) -> None:
 		for name in sorted(subdirectories) + sorted(filenames):
 			path = os.path.join(directory, name)
 			rel = os.path.normpath(os.path.join(rel_dir, name))
-			if _is_secret(rel):
+			if _is_secret(Path(path)):
 				continue
 			try:
 				info = os.lstat(path)

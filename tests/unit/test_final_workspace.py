@@ -587,3 +587,45 @@ def test_a_submodule_at_its_baseline_commit_is_listed_when_its_own_submodule_is_
 	assert entry["commit_before"] == entry["commit_after"]
 	assert (entry["content_changed"], entry["changed_paths"]) == (False, [])
 	assert str(entry["content_error"]).startswith("data/dataset/sub, objects of ")
+
+
+def _pem(*labels: str) -> str:
+	return "".join(f"-----BEGIN {label}-----\nAAAA\n-----END {label}-----\n" for label in labels)
+
+
+def test_only_files_that_may_hold_secrets_are_left_out(tmp_path: Path) -> None:
+	repo, trace = _workspace(tmp_path)
+	files = {
+		"certifi/cacert.pem": "# Issuer: CN=Root\n" + _pem("CERTIFICATE", "CERTIFICATE"),
+		"crl.pem": _pem("X509 CRL"),
+		"babel/id_ID.dat": "locale\n",
+		"id_card.txt": "notes\n",
+		"tls/server.pem": _pem("CERTIFICATE", "PRIVATE KEY"),
+		"tls/key.pem": _pem("RSA PRIVATE KEY"),
+		"empty.pem": "",
+		"ssh/id_ed25519": _pem("OPENSSH PRIVATE KEY"),
+		"ssh/id_ed25519.pub": "ssh-ed25519 AAAA t@t\n",
+		"ssh/id_ecdsa_sk": "key\n",
+	}
+	for rel, text in files.items():
+		(repo / rel).parent.mkdir(parents=True, exist_ok=True)
+		(repo / rel).write_text(text, encoding="utf-8")
+
+	info = capture_final_workspace(repo, trace)
+
+	assert info is not None
+	entries = _entries(trace)
+	secret = {rel for rel, entry in entries.items() if entry["reason_omitted"] == "secret_pattern"}
+	assert secret == {
+		"tls/server.pem",
+		"tls/key.pem",
+		"empty.pem",
+		"ssh/id_ed25519",
+		"ssh/id_ed25519.pub",
+		"ssh/id_ecdsa_sk",
+	}
+	assert all(entries[rel]["in_diff"] for rel in set(files) - secret)
+	assert info.workspace_path is not None
+	archived = _archive_names(Path(info.workspace_path))
+	assert set(files) - secret <= archived
+	assert not secret & archived

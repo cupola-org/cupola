@@ -500,10 +500,15 @@ other.
 
 The diff compares the workspace with the commit in `tracked_files.json` and
 includes new files outside the repository, but it leaves out `.git`, files named
-like `.env*`, `*.pem` or `id_*`, files over 10 MiB and nested repositories. A
-nested repository is any directory inside the workspace with a `.git` file or
-directory of its own, such as a checked out submodule or a clone, and
-`final_files.json` lists it as one entry instead.
+like secrets, files over 10 MiB and nested repositories. A file is named like a
+secret when its name matches `.env*` or `*.pem`, or is the default name of an
+SSH key, `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ecdsa_sk`, `id_ed25519` or
+`id_ed25519_sk`, with or without `.pub`. A `.pem` file whose PEM blocks are all
+certificates or certificate revocation lists, such as the CA bundle that pip and
+certifi ship as `cacert.pem`, is public and stays in. A nested repository is any
+directory inside the workspace with a `.git` file or directory of its own, such
+as a checked out submodule or a clone, and `final_files.json` lists it as one
+entry instead.
 
 The paths in `removed_before_run` of `run_metadata.json` are missing from
 `tracked_files.json`, since it is written after Cupola deletes them, and their
@@ -562,7 +567,7 @@ why, and the outer repository's own changes are still listed.
 | files, directories and links | the whole workspace as the agent left it, with paths relative to the workspace |
 | `.git/` | the repository's settings and index; `.git/objects` is left out |
 | nested repositories | their files, and their `.git` without its objects, as for the workspace's own repository |
-| left out | files named like `.env*`, `*.pem` or `id_*` |
+| left out | files named like secrets, as in `final.diff` |
 | size limit | files stop being added once their total size reaches 2 GiB |
 | format | a tar archive compressed with zstd; `final_workspace.tar.gz` when zstd is missing |
 | failure | no archive is left behind, and `command_monitor.final_content.error` says why; it is still written when `final.diff` fails |
