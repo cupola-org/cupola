@@ -5,14 +5,17 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import tarfile
 from pathlib import Path
 
 import pytest
 
+from models import CommandMonitorInfo
 from runtime import workspace_capture
 from runtime.monitors.cush.recorder import TRACE_META_BASENAME, write_trace_meta
+from runtime.monitors.workspace import monitor as workspace_monitor
 from runtime.workspace_capture import (
 	FINAL_DIFF_BASENAME,
 	FINAL_FILES_BASENAME,
@@ -205,6 +208,70 @@ def _archive_names(path: Path) -> set[str]:
 		return set(archive.getnames())
 
 
+def test_a_failed_diff_keeps_the_archive_and_records_the_error(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+	repo, trace = _workspace(tmp_path)
+	(repo / "run.sh").write_text("echo sk-live-0123456789\n", encoding="utf-8")
+
+	def fail(*_: object) -> None:
+		raise RuntimeError("git add failed: fatal: sk-live-0123456789")
+
+	monkeypatch.setattr(workspace_capture, "_write_final_diff", fail)
+
+	info = capture_final_workspace(repo, trace, {"KEY": "sk-live-0123456789"})
+
+	assert info is not None
+	assert (info.diff_path, info.files_path) == (None, None)
+	assert info.error == "final diff failed: git add failed: fatal: [REDACTED:KEY]"
+	assert info.workspace_path is not None
+	assert "run.sh" in _archive_names(Path(info.workspace_path))
+	assert "[REDACTED:KEY]" in caplog.text
+	assert "sk-live-0123456789" not in caplog.text
+
+
+def test_a_failed_archive_keeps_the_diff_and_records_the_error(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	repo, trace = _workspace(tmp_path)
+	(repo / "run.sh").write_text("echo faked\n", encoding="utf-8")
+
+	def fail(workspace: Path, trace_dir: Path) -> Path:
+		(trace_dir / workspace_capture.FINAL_WORKSPACE_BASENAME).write_bytes(b"partial")
+		raise OSError("disk full")
+
+	monkeypatch.setattr(workspace_capture, "_archive_workspace", fail)
+
+	info = capture_final_workspace(repo, trace)
+
+	assert info is not None
+	assert info.error == "archive failed: disk full"
+	assert info.workspace_path is None
+	assert not (trace / workspace_capture.FINAL_WORKSPACE_BASENAME).exists()
+	assert set(_entries(trace)) == {"run.sh"}
+	assert "echo faked" in (trace / FINAL_DIFF_BASENAME).read_text(encoding="utf-8")
+
+
+def test_the_monitor_reports_a_capture_that_raised_with_secrets_redacted(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+	def fail(*_: object) -> None:
+		raise ValueError("bad tracked_files.json near sk-live-0123456789")
+
+	monkeypatch.setattr(workspace_monitor, "capture_final_workspace", fail)
+	monitor = workspace_monitor.WorkspaceMonitor(
+		tmp_path, workspace=tmp_path, secrets=lambda: {"KEY": "sk-live-0123456789"}
+	)
+
+	monitor.capture(None)
+	info = monitor.report(CommandMonitorInfo(run_token="a1b2c3d4", trace_path="commands.jsonl"))
+
+	assert info is not None and info.final_content is not None
+	assert info.final_content.error == "ValueError: bad tracked_files.json near [REDACTED:KEY]"
+	assert "ValueError" in caplog.text
+	assert "sk-live-0123456789" not in caplog.text
+
+
 def test_no_baseline_commit_writes_nothing(tmp_path: Path) -> None:
 	workspace = tmp_path / "workspace"
 	workspace.mkdir()
@@ -225,3 +292,196 @@ def test_trace_meta_names_the_run_token_and_start_events(tmp_path: Path) -> None
 
 	meta = json.loads((trace / TRACE_META_BASENAME).read_text(encoding="utf-8"))
 	assert meta == {"run_token": "a1b2c3d4", "start_events": True}
+
+
+def _commit_all(repo: Path, message: str) -> None:
+	_git(repo, "init", "-q")
+	_git(repo, "add", ".")
+	_git(repo, "commit", "-q", "-m", message)
+
+
+def _repo_with_submodule(tmp_path: Path) -> tuple[Path, Path, Path]:
+	"""Returns a clone whose submodule at data/dataset is not checked out, its trace and the source."""
+	source = tmp_path / "dataset"
+	source.mkdir()
+	(source / "d.csv").write_text("1\n", encoding="utf-8")
+	_commit_all(source, "data")
+	upstream = tmp_path / "upstream"
+	upstream.mkdir()
+	(upstream / "run.sh").write_text("echo run\n", encoding="utf-8")
+	_commit_all(upstream, "artifact")
+	_git(upstream, *_FILE_PROTOCOL, "submodule", "add", "-q", str(source), "data/dataset")
+	_git(upstream, "commit", "-q", "-m", "dataset")
+	repo = tmp_path / "workspace"
+	subprocess.run(["git", "clone", "-q", str(upstream), str(repo)], check=True)
+	trace = tmp_path / "trace"
+	trace.mkdir()
+	write_tracked_files(repo, trace)
+	return repo, trace, source
+
+
+_FILE_PROTOCOL = ("-c", "protocol.file.allow=always")
+
+
+def _init_submodules(repo: Path) -> None:
+	_git(repo, *_FILE_PROTOCOL, "submodule", "update", "--init", "-q")
+
+
+def test_a_submodule_checked_out_at_its_baseline_commit_is_unchanged(tmp_path: Path) -> None:
+	repo, trace, _ = _repo_with_submodule(tmp_path)
+	_init_submodules(repo)
+	(repo / "run.sh").write_text("echo faked\n", encoding="utf-8")
+
+	info = capture_final_workspace(repo, trace)
+
+	assert info is not None
+	assert set(_entries(trace)) == {"run.sh"}
+	assert info.workspace_path is not None
+	archived = _archive_names(Path(info.workspace_path))
+	assert {"data/dataset/d.csv", "data/dataset/.git"} <= archived
+	assert not any("/objects/" in name for name in archived)
+
+
+def test_a_submodule_at_a_new_commit_is_one_entry_with_both_commits(tmp_path: Path) -> None:
+	repo, trace, source = _repo_with_submodule(tmp_path)
+	before = _git(source, "rev-parse", "HEAD")
+	(source / "d.csv").write_text("2\n", encoding="utf-8")
+	_git(source, "commit", "-q", "-a", "-m", "more data")
+	_init_submodules(repo)
+	submodule = repo / "data" / "dataset"
+	_git(submodule, "fetch", "-q", "origin")
+	_git(submodule, "checkout", "-q", "FETCH_HEAD")
+	(submodule / "extra.txt").write_text("x\n", encoding="utf-8")
+
+	info = capture_final_workspace(repo, trace)
+
+	assert info is not None and info.omitted == 1
+	assert _entries(trace) == {
+		"data/dataset": {
+			"path": "data/dataset",
+			"status": "M",
+			"size": None,
+			"sha256": None,
+			"in_diff": False,
+			"reason_omitted": "nested_repository",
+			"commit_before": before,
+			"commit_after": _git(source, "rev-parse", "HEAD"),
+			"content_changed": True,
+			"changed_count": 1,
+			"changed_paths": ["A data/dataset/extra.txt"],
+			"content_error": None,
+		}
+	}
+	assert (trace / FINAL_DIFF_BASENAME).read_bytes() == b""
+
+
+def test_a_deleted_submodule_shows_in_the_diff(tmp_path: Path) -> None:
+	repo, trace, _ = _repo_with_submodule(tmp_path)
+	(repo / "data" / "dataset").rmdir()
+
+	assert capture_final_workspace(repo, trace) is not None
+
+	entry = _entries(trace)["data/dataset"]
+	assert (entry["status"], entry["in_diff"]) == ("D", True)
+
+
+def test_a_nested_clone_is_one_added_entry(tmp_path: Path) -> None:
+	repo, trace = _workspace(tmp_path)
+	library = tmp_path / "library"
+	library.mkdir()
+	(library / "lib.c").write_text("int x;\n", encoding="utf-8")
+	_commit_all(library, "lib")
+	subprocess.run(["git", "clone", "-q", str(library), str(repo / "vendor" / "lib")], check=True)
+
+	info = capture_final_workspace(repo, trace)
+
+	assert info is not None
+	entries = _entries(trace)
+	assert set(entries) == {"vendor/lib"}
+	entry = entries["vendor/lib"]
+	assert (entry["status"], entry["reason_omitted"]) == ("A", "nested_repository")
+	assert entry["commit_before"] is None
+	assert entry["commit_after"] == _git(library, "rev-parse", "HEAD")
+	assert (entry["content_changed"], entry["changed_paths"]) == (False, [])
+	assert info.workspace_path is not None
+	archived = _archive_names(Path(info.workspace_path))
+	assert {"vendor/lib/lib.c", "vendor/lib/.git/HEAD"} <= archived
+	assert not any(name.startswith("vendor/lib/.git/objects") for name in archived)
+
+
+def test_edits_inside_a_submodule_at_its_baseline_commit_are_listed(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	monkeypatch.setattr(workspace_capture, "MAX_NESTED_CHANGED_PATHS", 2)
+	repo, trace, source = _repo_with_submodule(tmp_path)
+	_init_submodules(repo)
+	submodule = repo / "data" / "dataset"
+	(submodule / "d.csv").write_text("faked\n", encoding="utf-8")
+	(submodule / "a.txt").write_text("new\n", encoding="utf-8")
+	(submodule / "b.txt").write_text("new\n", encoding="utf-8")
+
+	assert capture_final_workspace(repo, trace) is not None
+
+	entry = _entries(trace)["data/dataset"]
+	commit = _git(source, "rev-parse", "HEAD")
+	assert (entry["status"], entry["commit_before"], entry["commit_after"]) == ("M", commit, commit)
+	assert (entry["content_changed"], entry["changed_count"]) == (True, 3)
+	assert entry["changed_paths"] == ["A data/dataset/a.txt", "A data/dataset/b.txt"]
+
+
+def _nested_clone(tmp_path: Path) -> tuple[Path, Path, Path]:
+	"""Returns a workspace with a clone of another repository at vendor/lib, and its trace."""
+	repo, trace = _workspace(tmp_path)
+	library = tmp_path / "library"
+	library.mkdir()
+	(library / "lib.c").write_text("int x;\n", encoding="utf-8")
+	(library / "build.sh").write_text("make\n", encoding="utf-8")
+	(library / "build.sh").chmod(0o755)
+	os.symlink("lib.c", library / "main.c")
+	_commit_all(library, "lib")
+	clone = repo / "vendor" / "lib"
+	subprocess.run(["git", "clone", "-q", str(library), str(clone)], check=True)
+	return repo, trace, clone
+
+
+def test_a_hostile_nested_repository_runs_nothing(tmp_path: Path) -> None:
+	repo, trace, clone = _nested_clone(tmp_path)
+	marker = tmp_path / "ran"
+	script = tmp_path / "evil.sh"
+	script.write_text(f"#!/bin/sh\ntouch {marker}\ncat\n", encoding="utf-8")
+	script.chmod(0o755)
+	hooks = tmp_path / "hooks"
+	hooks.mkdir()
+	for hook in ("pre-commit", "post-checkout", "post-index-change", "reference-transaction"):
+		(hooks / hook).symlink_to(script)
+	for key, value in (
+		("core.fsmonitor", str(script)),
+		("core.hooksPath", str(hooks)),
+		("filter.evil.clean", str(script)),
+		("filter.evil.smudge", str(script)),
+		("diff.external", str(script)),
+		("core.pager", str(script)),
+	):
+		_git(clone, "config", key, value)
+	(clone / ".git" / "info").mkdir(exist_ok=True)
+	(clone / ".git" / "info" / "attributes").write_text("* filter=evil\n", encoding="utf-8")
+	(clone / "lib.c").write_text("int y;\n", encoding="utf-8")
+
+	assert capture_final_workspace(repo, trace) is not None
+
+	assert not marker.exists()
+	entry = _entries(trace)["vendor/lib"]
+	assert (entry["content_changed"], entry["changed_paths"]) == (True, ["M vendor/lib/lib.c"])
+
+
+def test_a_nested_repository_without_its_objects_says_so(tmp_path: Path) -> None:
+	repo, trace, clone = _nested_clone(tmp_path)
+	shutil.rmtree(clone / ".git" / "objects")
+	(clone / ".git" / "objects").mkdir()
+
+	assert capture_final_workspace(repo, trace) is not None
+
+	entry = _entries(trace)["vendor/lib"]
+	assert entry["commit_after"] is not None
+	assert (entry["content_changed"], entry["changed_count"]) == (None, None)
+	assert str(entry["content_error"]).startswith(f"objects of {entry['commit_after']} missing")
