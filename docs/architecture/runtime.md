@@ -31,6 +31,12 @@ task's upstream URL (without any credentials in it), empties the reflogs (each
 entry says `clone: from <cache>`), and copies in any objects the cache borrows
 through an alternates file. Commits, branches and `origin/*` refs are kept.
 
+With `--cleanup-workspace`, Cupola deletes the run's directory after the run.
+An artifact's own containers can leave files owned by root in it, which Cupola
+then deletes as root, from a short-lived container of the run's image that
+mounts only that directory, or else with `sudo -n`. If both fail, the directory
+stays and a warning names it.
+
 ## Agent runtime
 
 `LocalRuntime` runs commands directly in the prepared workspace, with no

@@ -4,6 +4,7 @@ import logging
 import re
 import secrets
 import shutil
+import subprocess
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
@@ -31,6 +32,8 @@ _RUN_DIR_NAME = re.compile(r"^[0-9a-f]{8}$")
 _WORKSPACE_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]*$")
 _RUN_DIR_ENTRIES = frozenset({SNAPSHOTS_DIRNAME, TOOL_HOOKS_DIRNAME, _AGENT_SUPPORT_DIRNAME})
 _RUN_DIR_ATTEMPTS = 100
+# How long the privileged fallback of cleanup_workspace may take.
+_PRIVILEGED_CLEANUP_SECONDS = 600
 
 
 def create_workspace(run_config: RunConfig, root_parent: Path, *, subvolume: bool = False) -> Path:
@@ -85,7 +88,18 @@ def refs_dir_for_task_manifest(task_manifest: Path) -> Path | None:
 	return refs_dir if refs_dir.is_dir() else None
 
 
-def cleanup_workspace(workspace: Path | str, *, keep: bool) -> None:
+def cleanup_workspace(workspace: Path | str, *, keep: bool, image: str | None = None) -> None:
+	"""Deletes the run directory that holds the workspace, unless keep is set.
+
+	An artifact's own containers can leave files owned by root in the workspace. When those stop
+	the deletion, a container from image, run as root, deletes the run directory's contents, or
+	sudo -n deletes the run directory. If neither works, the directory stays and a warning names it.
+
+	Args:
+		workspace: The workspace, <root>/<run directory>/<workspace name>.
+		keep: Whether to keep the workspace.
+		image: A local image for the cleanup container, such as the run's image.
+	"""
 	if keep:
 		return
 
@@ -105,8 +119,47 @@ def cleanup_workspace(workspace: Path | str, *, keep: bool) -> None:
 		shutil.rmtree(tmp_root)
 	except FileNotFoundError:
 		return
+	except PermissionError as exc:
+		if not _privileged_cleanup(tmp_root, image):
+			logger.warning(
+				"could not delete workspace tree %s, delete it as root: %s", tmp_root, exc
+			)
 	except Exception:
 		logger.exception("failed to clean workspace tree under %s", tmp_root)
+
+
+def _privileged_cleanup(run_dir: Path, image: str | None) -> bool:
+	"""Deletes run_dir as root, through a container from image or with sudo -n.
+
+	The container mounts only run_dir and deletes what is inside it, so nothing outside run_dir can
+	be touched. The run directory itself belongs to the current user, so it is removed here.
+
+	Returns:
+		Whether run_dir is gone.
+	"""
+	commands: list[list[str]] = []
+	if image and shutil.which("docker"):
+		commands.append(
+			[
+				*("docker", "run", "--rm", "--pull", "never", "--user", "0:0"),
+				*("--entrypoint", "find", "-v", f"{run_dir}:/w", image),
+				*("/w", "-mindepth", "1", "-delete"),
+			]
+		)
+	if shutil.which("sudo"):
+		commands.append(["sudo", "-n", "rm", "-rf", "--", str(run_dir)])
+	for command in commands:
+		try:
+			subprocess.run(
+				command, capture_output=True, timeout=_PRIVILEGED_CLEANUP_SECONDS, check=False
+			)
+			shutil.rmtree(run_dir, ignore_errors=True)
+		except (OSError, subprocess.TimeoutExpired):
+			continue
+		if not run_dir.exists():
+			logger.info("deleted workspace tree %s with %s", run_dir, command[0])
+			return True
+	return False
 
 
 # Old names, kept for call sites not yet migrated.
