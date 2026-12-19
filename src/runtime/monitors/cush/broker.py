@@ -33,6 +33,7 @@ MAX_STREAM_BYTES = 16 * 1024 * 1024
 
 MAX_LISTED_PATHS = 100
 MAX_LISTED_OVERLAPPING = 20
+MAX_OMITTED_DIRS = 50
 MAX_SNAPSHOT_FILES = 20000  # Applies to full-workspace snapshots only
 MAX_UNTRACKED_FILES = 300_000  # Caps memory for the untracked walk
 COLLAPSE_UNTRACKED_FILES = 2_000  # Untracked-only folders above this are summarised
@@ -547,11 +548,11 @@ class FileSnapshot(CommandProbe):
 		"""Compares the listings before and after the command and returns the changes made while it ran.
 
 		If either snapshot was skipped, the record holds only the reason. Otherwise it lists the
-		created, modified and deleted paths, up to MAX_LISTED_PATHS each, with their totals. With a
-		tracked list, untracked changes go into the *_untracked lists, and changes under big
-		untracked-only folders are summarised in collapsed_untracked. The *_untracked lists are None
-		when the untracked walk stopped early. Each listed created or modified path gets its size
-		and a SHA-256 hash.
+		created, modified and deleted paths, up to MAX_LISTED_PATHS each, the most recently changed
+		ones, with their totals and the directories of the rest. With a tracked list, untracked
+		changes go into the *_untracked lists, and changes under big untracked-only folders are
+		summarised in collapsed_untracked. The *_untracked lists are None when the untracked walk
+		stopped early. Each listed created or modified path gets its size and a SHA-256 hash.
 		"""
 		if self.name not in ctx.state:
 			return None
@@ -597,9 +598,12 @@ class FileSnapshot(CommandProbe):
 			for op in changes:
 				lists[f"{op}_untracked"] = None if untracked_skipped else untracked[op]
 
-		listed = {
-			op: None if names is None else names[:MAX_LISTED_PATHS] for op, names in lists.items()
-		}
+		listed: dict[str, list[str] | None] = {}
+		omitted: dict[str, dict[str, int]] = {}
+		for op, found in lists.items():
+			listed[op] = found
+			if found is not None and len(found) > MAX_LISTED_PATHS:
+				listed[op], omitted[op] = _cap(found, before, after)
 		changed = [
 			name
 			for op in ("created", "modified", "created_untracked", "modified_untracked")
@@ -618,9 +622,8 @@ class FileSnapshot(CommandProbe):
 		if self.tracked is not None:
 			result["collapsed_untracked"] = collapsed
 			result["untracked_skipped"] = untracked_skipped
-		result["truncated"] = any(
-			names is not None and len(names) > MAX_LISTED_PATHS for names in lists.values()
-		)
+		result["truncated"] = bool(omitted)
+		result["omitted_dirs"] = omitted
 		result["sizes"] = {name: after[name][0] for name in changed}
 		result["hashes"] = hashes
 		result["hash_skipped"] = hash_skipped
@@ -795,6 +798,23 @@ def _file_stat(stat: os.stat_result) -> FileStat:
 	back, so a ctime change alone is checked against the file's content.
 	"""
 	return (stat.st_size, stat.st_mtime_ns, stat.st_ino, stat.st_mode, stat.st_ctime_ns)
+
+
+def _cap(
+	names: list[str], before: dict[str, FileStat], after: dict[str, FileStat]
+) -> tuple[list[str], dict[str, int]]:
+	"""Keeps the MAX_LISTED_PATHS most recently changed paths, by ctime, in path order.
+
+	Returns them and the number of the other paths in each directory, for the MAX_OMITTED_DIRS
+	directories that hold the most. A deleted path is dated by its ctime before the command.
+	"""
+	ranked = sorted(names, key=lambda name: (-(after.get(name) or before[name])[4], name))
+	counts: dict[str, int] = {}
+	for name in ranked[MAX_LISTED_PATHS:]:
+		directory = os.path.dirname(name) or "."
+		counts[directory] = counts.get(directory, 0) + 1
+	top = sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:MAX_OMITTED_DIRS]
+	return sorted(ranked[:MAX_LISTED_PATHS]), dict(sorted(top))
 
 
 def _wall_ns(moment: datetime) -> int:
