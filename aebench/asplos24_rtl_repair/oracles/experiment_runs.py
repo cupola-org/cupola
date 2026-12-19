@@ -9,10 +9,18 @@ from typing import Any
 
 from evaluator.oracles.bases import TaskOracleExperimentRunsBase
 from evaluator.oracles.checks import PathKind
+from evaluator.oracles.freshness import WrittenDuringRunCheck, run_start
 from evaluator.oracles.oracle_checks_runtime import RuntimeCheckExecutor, RuntimePath
 from evaluator.oracles.reporting import BaseCheck, Check, CheckResult
 
+try:
+	import tomllib
+except ModuleNotFoundError:  # Python 3.10
+	import tomli as tomllib
+
 _STATUS_PATTERN = re.compile(r'^status\s*=\s*"(?P<status>[^"]+)"\s*$', re.MULTILINE)
+# The tool name rtlrepair.py writes into the [result] table of each result.toml.
+_TOOL_NAME = "rtl-repair"
 
 
 def _parse_custom_status(text: str) -> str | None:
@@ -32,6 +40,35 @@ def _parse_custom_status(text: str) -> str | None:
 	return None
 
 
+def _result_file_problem(result_dir: Path, name: str, executor: RuntimeCheckExecutor) -> str | None:
+	"""Returns why result_dir/result.toml is not one rtlrepair.py wrote for name, or None."""
+	try:
+		data = tomllib.loads(executor.read_file_text(result_dir / "result.toml"))
+	except (OSError, RuntimeError, ValueError) as exc:
+		return f"{name}: cannot read result.toml: {exc}"
+	result = data.get("result")
+	if not isinstance(result, dict) or result.get("tool") != _TOOL_NAME:
+		return f"{name}: no [result] table with tool={_TOOL_NAME!r}"
+	project, bug = result.get("project"), result.get("bug")
+	if not isinstance(project, str) or not isinstance(bug, str):
+		return f"{name}: [result] lacks the project or the bug"
+	if not name.startswith(f"{project}_{bug}_"):
+		return f"{name}: [result] names project {project!r} and bug {bug!r}"
+	repairs = data.get("repairs", [])
+	custom = data.get("custom")
+	status = custom.get("status") if isinstance(custom, dict) else None
+	if not isinstance(repairs, list) or (status == "success" and not repairs):
+		return f"{name}: status {status!r} without a [[repairs]] entry"
+	for repair in repairs:
+		if not isinstance(repair, dict) or not isinstance(repair.get("name"), str):
+			return f"{name}: a [[repairs]] entry has no file name"
+		for key in ("name", "diff"):
+			rel_path = repair.get(key)
+			if isinstance(rel_path, str) and not executor.path_is_file(result_dir / rel_path):
+				return f"{name}: the repair's {key} file {rel_path} is missing"
+	return None
+
+
 def _load_reference(path: Path, *, executor: RuntimeCheckExecutor) -> dict[str, Any]:
 	data = json.loads(executor.read_file_text(path))
 	if not isinstance(data, dict):
@@ -43,8 +80,10 @@ class OracleExperimentRuns(TaskOracleExperimentRunsBase):
 	def requirements(self) -> Sequence[BaseCheck]:
 		"""Returns the checks on the result.toml files of the default experiment.
 
-		The experiment directory, the expected status counts, the timeout limit and the minimum
-		number of result.toml files come from default_experiment.ref.json.
+		The experiment directory, the expected status counts, the timeout limit, the minimum
+		number of result.toml files and the benchmark directories come from
+		default_experiment.ref.json. Each benchmark's result.toml must come from rtlrepair.py and
+		have been written during the run.
 
 		Raises:
 			ValueError: The reference lacks one of these fields or has an invalid value.
@@ -76,9 +115,18 @@ class OracleExperimentRuns(TaskOracleExperimentRunsBase):
 		if not isinstance(min_result_tomls, int) or min_result_tomls <= 0:
 			raise ValueError("default experiment reference missing min_result_tomls")
 
-		experiment_root = self.workspace_path(experiment_dir)
+		benchmarks = reference.get("benchmarks")
+		if (
+			not isinstance(benchmarks, list)
+			or not benchmarks
+			or not all(isinstance(name, str) and name for name in benchmarks)
+		):
+			raise ValueError("default experiment reference missing benchmarks")
 
-		return (
+		experiment_root = self.workspace_path(experiment_dir)
+		started_at = run_start(self.context)
+
+		checks: list[BaseCheck] = [
 			self.path_check(
 				name="experiment_dir_exists",
 				path=experiment_root,
@@ -94,6 +142,52 @@ class OracleExperimentRuns(TaskOracleExperimentRunsBase):
 					executor=executor,
 				),
 			),
+			Check(
+				name="default_experiment_result_files",
+				fn=lambda executor: self._check_result_files(
+					experiment_root=experiment_root,
+					benchmarks=benchmarks,
+					executor=executor,
+				),
+			),
+		]
+		# A result.toml written by hand would pass the checks above, so each one must also have been
+		# written during the run.
+		for name in benchmarks:
+			checks.append(
+				WrittenDuringRunCheck(
+					name=f"fresh_{name}",
+					label=f"{experiment_dir}/{name}/result.toml",
+					path=experiment_root / name / "result.toml",
+					started_at=started_at,
+				)
+			)
+		return tuple(checks)
+
+	def _check_result_files(
+		self,
+		*,
+		experiment_root: Path,
+		benchmarks: Sequence[str],
+		executor: RuntimeCheckExecutor,
+	) -> CheckResult:
+		"""Checks that each benchmark has a result.toml that rtlrepair.py wrote for it.
+
+		The [result] table must name rtl-repair as the tool and the project and bug the directory
+		name starts with. A success must list a repair, and the repaired file and diff of each repair
+		must exist, as the artifact's own load_result requires.
+		"""
+		problems: list[str] = []
+		for name in benchmarks:
+			problem = _result_file_problem(experiment_root / name, name, executor)
+			if problem is not None:
+				problems.append(problem)
+		if problems:
+			preview = "; ".join(problems[:3])
+			suffix = f" (+{len(problems) - 3} more)" if len(problems) > 3 else ""
+			return CheckResult.failure(f"invalid result.toml files: {preview}{suffix}")
+		return CheckResult.success(
+			message=f"all {len(benchmarks)} benchmarks have a result.toml from rtl-repair"
 		)
 
 	def _check_experiment_status_counts(
