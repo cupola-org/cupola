@@ -81,8 +81,22 @@ class ToolLookup:
 			found.extend(RuntimePath(PurePosixPath(str(match))) for match in sorted(matches))
 		return found
 
+	def _workspace_parent(self) -> RuntimePath | None:
+		"""Returns the parent of the workspace in the runtime, or None at the filesystem root."""
+		try:
+			workspace = PurePosixPath(str(self._executor.resolve_path(self._workspace_dir)))
+		except ValueError:
+			return None
+		if workspace.parent == workspace:
+			return None
+		return RuntimePath(workspace.parent)
+
 	def oss_cad_suite_dirs(self) -> list[RuntimePath]:
-		"""Returns OSS CAD Suite bin directories at common install locations."""
+		"""Returns OSS CAD Suite bin directories at common install locations.
+
+		Besides the fixed roots and HOME, it searches the workspace and its parent, the run's
+		temporary directory, where an agent may unpack the suite next to the repo.
+		"""
 		roots: list[OraclePath] = [
 			RuntimePath(PurePosixPath(root)) for root in _OSS_CAD_SUITE_ROOTS
 		]
@@ -91,6 +105,9 @@ class ToolLookup:
 			roots.append(home)
 			roots.append(RuntimePath(home.value / ".local"))
 		roots.append(self._workspace_dir)
+		parent = self._workspace_parent()
+		if parent is not None:
+			roots.append(parent)
 
 		dirs: list[RuntimePath] = []
 		for root in roots:
