@@ -39,6 +39,7 @@ class _FakeExecutor(LocalRuntimeCheckExecutor):
 
 	def __init__(self, root: Path, *, on_path: Mapping[str, str] | None = None) -> None:
 		super().__init__(default_cwd=root / "ws")
+		self.root = root
 		self.on_path = dict(on_path or {})
 		self.env = {"HOME": str(root / "home"), "PATH": "/usr/bin:/bin"}
 		self.passing: set[str] = set()
@@ -48,13 +49,20 @@ class _FakeExecutor(LocalRuntimeCheckExecutor):
 		self.extra_files: set[str] = set()
 
 	def path_is_file(self, path: OraclePath) -> bool:
-		return str(path) in self.extra_files or super().path_is_file(path)
+		# Only files under root are real, so tools installed on the test machine never count.
+		return str(path) in self.extra_files or (
+			self._under_root(path) and super().path_is_file(path)
+		)
+
+	def _under_root(self, path: OraclePath) -> bool:
+		return Path(str(path)).is_relative_to(self.root)
 
 	def resolve_executable(
 		self, executable: str, *, env: Mapping[str, str] | None = None
 	) -> str | None:
 		if executable.startswith("/"):
-			return executable if Path(executable).is_file() else None
+			real = self._under_root(executable) and Path(executable).is_file()
+			return executable if real or executable in self.extra_files else None
 		return self.on_path.get(executable)
 
 	def read_env_var(self, name: str, *, env: Mapping[str, str] | None = None) -> str | None:
