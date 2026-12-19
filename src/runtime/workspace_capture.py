@@ -156,7 +156,7 @@ def capture_final_workspace(
 	if not commit or not objects.is_dir():
 		return None
 
-	present, omitted = _final_paths(workspace)
+	present, omitted, nested = _final_paths(workspace)
 	before = recorded.get("files") or {}
 	# Unchanged since the baseline, even if its bytes differ from the commit's because git converts
 	# line endings on checkout. git keeps the commit's version.
@@ -164,9 +164,31 @@ def capture_final_workspace(
 	with tempfile.TemporaryDirectory(prefix="cupola-final-") as scratch:
 		git = _GitCall(Path(scratch), workspace, objects)
 		git("read-tree", commit)
-		baseline = {os.fsdecode(item) for item in git("ls-files", "-z").split(b"\0") if item}
+		baseline, gitlinks = _index_entries(git("ls-files", "-s", "-z"))
+		# A submodule that is now gone or holds plain files is removed, so its files can be staged.
+		# One left unpopulated, an empty directory, stays as it is.
+		gone = [
+			rel
+			for rel in gitlinks
+			if rel not in nested
+			and not (os.path.isdir(workspace / rel) and not os.listdir(workspace / rel))
+		]
+		if gone:
+			git(
+				"update-index",
+				"--force-remove",
+				"-z",
+				"--stdin",
+				stdin=b"\0".join(os.fsencode(rel) for rel in gone),
+			)
+		# git refuses paths inside a nested repository, which final_files.json lists as one entry.
+		walls = set(nested) | (set(gitlinks) - set(gone))
 		# Present files are staged. Baseline files gone from the workspace are removed.
-		staged = sorted(set(changed) | (baseline - set(present) - set(omitted)))
+		staged = sorted(
+			rel
+			for rel in set(changed) | (baseline - set(gone) - set(present) - set(omitted))
+			if not _is_under(rel, walls)
+		)
 		if staged:
 			git(
 				"add",
@@ -200,6 +222,7 @@ def capture_final_workspace(
 				"reason_omitted": reason,
 			}
 		)
+	entries.extend(_nested_entries(workspace, nested, baseline, gitlinks))
 	entries.sort(key=lambda entry: str(entry["path"]))
 	files_path = trace_dir / FINAL_FILES_BASENAME
 	files_path.write_text(json.dumps(entries, indent=1), encoding="utf-8")
@@ -218,6 +241,35 @@ def capture_final_workspace(
 		omitted=sum(1 for entry in entries if entry["reason_omitted"] is not None),
 		bytes=len(diff),
 	)
+
+
+def _nested_entries(
+	workspace: Path, nested: list[str], baseline: set[str], gitlinks: Mapping[str, str]
+) -> list[dict[str, object]]:
+	"""Builds final_files.json entries for nested repositories.
+
+	A submodule still at its baseline commit counts as unchanged, since its files are not read.
+	"""
+	entries: list[dict[str, object]] = []
+	for rel in nested:
+		commit_before = gitlinks.get(rel)
+		commit_after = _repository_head(workspace / rel)
+		if commit_before is not None and commit_before == commit_after:
+			continue
+		tracked = commit_before is not None or any(path.startswith(rel + "/") for path in baseline)
+		entries.append(
+			{
+				"path": rel,
+				"status": "M" if tracked else "A",
+				"size": None,
+				"sha256": None,
+				"in_diff": False,
+				"reason_omitted": "nested_repository",
+				"commit_before": commit_before,
+				"commit_after": commit_after,
+			}
+		)
+	return entries
 
 
 class _GitCall:
@@ -289,39 +341,102 @@ def _is_secret(rel: str) -> bool:
 
 
 def _walk_files(workspace: Path) -> Iterator[tuple[str, os.stat_result]]:
-	"""Yields the relative path and lstat of every file and symlink outside any .git."""
+	"""Yields the relative path and lstat of every file, symlink and nested repository.
+
+	Any .git entry is left out. A directory below the workspace root that holds one, such as a
+	submodule or a clone, is a nested repository, yielded as a single entry and not entered.
+	"""
 	for directory, subdirectories, filenames in os.walk(workspace):
 		kept = []
 		for name in subdirectories:
+			path = os.path.join(directory, name)
 			if name == ".git":
 				continue
-			if os.path.islink(os.path.join(directory, name)):
+			if os.path.islink(path) or os.path.lexists(os.path.join(path, ".git")):
 				filenames.append(name)
 			else:
 				kept.append(name)
 		subdirectories[:] = kept
 		for name in filenames:
+			if name == ".git":
+				continue
 			path = os.path.join(directory, name)
 			try:
 				info = os.lstat(path)
 			except OSError:
 				continue
-			if stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode):
+			if (
+				stat.S_ISREG(info.st_mode)
+				or stat.S_ISLNK(info.st_mode)
+				or stat.S_ISDIR(info.st_mode)
+			):
 				yield os.path.relpath(path, workspace), info
 
 
-def _final_paths(workspace: Path) -> tuple[list[str], dict[str, str]]:
-	"""Returns the paths to stage and {path: reason} for those left out."""
+def _final_paths(workspace: Path) -> tuple[list[str], dict[str, str], list[str]]:
+	"""Returns the paths to stage, {path: reason} for those left out, and nested repositories."""
 	present: list[str] = []
 	omitted: dict[str, str] = {}
+	nested: list[str] = []
 	for rel, info in _walk_files(workspace):
-		if _is_secret(rel):
+		if stat.S_ISDIR(info.st_mode):
+			nested.append(rel)
+		elif _is_secret(rel):
 			omitted[rel] = "secret_pattern"
 		elif stat.S_ISREG(info.st_mode) and info.st_size > MAX_DIFF_FILE_BYTES:
 			omitted[rel] = "over_cap"
 		else:
 			present.append(rel)
-	return present, omitted
+	return present, omitted, nested
+
+
+def _is_under(rel: str, roots: set[str]) -> bool:
+	"""Whether rel is one of roots or lies inside one of them."""
+	parts = rel.split("/")
+	return any("/".join(parts[:end]) in roots for end in range(1, len(parts) + 1))
+
+
+def _index_entries(listing: bytes) -> tuple[set[str], dict[str, str]]:
+	"""Returns the paths in git ls-files -s -z output and {path: commit} for its submodules."""
+	paths: set[str] = set()
+	gitlinks: dict[str, str] = {}
+	for item in listing.split(b"\0"):
+		meta, _, name = item.partition(b"\t")
+		if not name:
+			continue
+		rel = os.fsdecode(name)
+		paths.add(rel)
+		mode, _, rest = meta.partition(b" ")
+		if mode == b"160000":
+			gitlinks[rel] = rest.split(b" ")[0].decode("ascii")
+	return paths, gitlinks
+
+
+def _repository_head(repository: Path) -> str | None:
+	"""Returns the commit a nested repository has checked out, or None when git cannot tell."""
+	env = {
+		"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+		"HOME": os.devnull,
+		"GIT_CONFIG_NOSYSTEM": "1",
+		"GIT_CONFIG_GLOBAL": os.devnull,
+		# Set explicitly, so a broken .git never makes git fall back to the workspace's repository.
+		"GIT_DIR": str(repository / ".git"),
+		"GIT_TERMINAL_PROMPT": "0",
+		"LC_ALL": "C",
+	}
+	try:
+		result = subprocess.run(
+			["git", "--no-pager", *_SAFE_GIT_OPTIONS, "rev-parse", "--verify", "-q", "HEAD"],
+			capture_output=True,
+			env=env,
+			cwd=repository,
+			timeout=_GIT_TIMEOUT_SECONDS,
+			check=False,
+		)
+	except (OSError, subprocess.TimeoutExpired):
+		return None
+	head = os.fsdecode(result.stdout).strip()
+	return head if result.returncode == 0 and head else None
 
 
 def _diff_entries(workspace: Path, names: bytes) -> list[dict[str, object]]:
@@ -374,11 +489,16 @@ def _archive_workspace(workspace: Path, trace_dir: Path) -> Path:
 
 
 def _fill_archive(archive: tarfile.TarFile, workspace: Path) -> None:
+	"""Adds the workspace, nested repositories included, without the objects of any git directory.
+
+	That covers the workspace's .git, a submodule's directory under .git/modules and the .git of a
+	nested clone.
+	"""
 	total = 0
 	skipped = 0
 	for directory, subdirectories, filenames in os.walk(workspace):
 		rel_dir = os.path.relpath(directory, workspace)
-		if rel_dir == ".git":
+		if ".git" in rel_dir.split(os.sep) and "HEAD" in filenames:
 			subdirectories[:] = [name for name in subdirectories if name != "objects"]
 		for name in sorted(subdirectories) + sorted(filenames):
 			path = os.path.join(directory, name)

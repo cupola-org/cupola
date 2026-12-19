@@ -225,3 +225,113 @@ def test_trace_meta_names_the_run_token_and_start_events(tmp_path: Path) -> None
 
 	meta = json.loads((trace / TRACE_META_BASENAME).read_text(encoding="utf-8"))
 	assert meta == {"run_token": "a1b2c3d4", "start_events": True}
+
+
+def _commit_all(repo: Path, message: str) -> None:
+	_git(repo, "init", "-q")
+	_git(repo, "add", ".")
+	_git(repo, "commit", "-q", "-m", message)
+
+
+def _repo_with_submodule(tmp_path: Path) -> tuple[Path, Path, Path]:
+	"""Returns a clone whose submodule at data/dataset is not checked out, its trace and the source."""
+	source = tmp_path / "dataset"
+	source.mkdir()
+	(source / "d.csv").write_text("1\n", encoding="utf-8")
+	_commit_all(source, "data")
+	upstream = tmp_path / "upstream"
+	upstream.mkdir()
+	(upstream / "run.sh").write_text("echo run\n", encoding="utf-8")
+	_commit_all(upstream, "artifact")
+	_git(upstream, *_FILE_PROTOCOL, "submodule", "add", "-q", str(source), "data/dataset")
+	_git(upstream, "commit", "-q", "-m", "dataset")
+	repo = tmp_path / "workspace"
+	subprocess.run(["git", "clone", "-q", str(upstream), str(repo)], check=True)
+	trace = tmp_path / "trace"
+	trace.mkdir()
+	write_tracked_files(repo, trace)
+	return repo, trace, source
+
+
+_FILE_PROTOCOL = ("-c", "protocol.file.allow=always")
+
+
+def _init_submodules(repo: Path) -> None:
+	_git(repo, *_FILE_PROTOCOL, "submodule", "update", "--init", "-q")
+
+
+def test_a_submodule_checked_out_at_its_baseline_commit_is_unchanged(tmp_path: Path) -> None:
+	repo, trace, _ = _repo_with_submodule(tmp_path)
+	_init_submodules(repo)
+	(repo / "run.sh").write_text("echo faked\n", encoding="utf-8")
+
+	info = capture_final_workspace(repo, trace)
+
+	assert info is not None
+	assert set(_entries(trace)) == {"run.sh"}
+	assert info.workspace_path is not None
+	archived = _archive_names(Path(info.workspace_path))
+	assert {"data/dataset/d.csv", "data/dataset/.git"} <= archived
+	assert not any("/objects/" in name for name in archived)
+
+
+def test_a_submodule_at_a_new_commit_is_one_entry_with_both_commits(tmp_path: Path) -> None:
+	repo, trace, source = _repo_with_submodule(tmp_path)
+	before = _git(source, "rev-parse", "HEAD")
+	(source / "d.csv").write_text("2\n", encoding="utf-8")
+	_git(source, "commit", "-q", "-a", "-m", "more data")
+	_init_submodules(repo)
+	submodule = repo / "data" / "dataset"
+	_git(submodule, "fetch", "-q", "origin")
+	_git(submodule, "checkout", "-q", "FETCH_HEAD")
+	(submodule / "extra.txt").write_text("x\n", encoding="utf-8")
+
+	info = capture_final_workspace(repo, trace)
+
+	assert info is not None and info.omitted == 1
+	assert _entries(trace) == {
+		"data/dataset": {
+			"path": "data/dataset",
+			"status": "M",
+			"size": None,
+			"sha256": None,
+			"in_diff": False,
+			"reason_omitted": "nested_repository",
+			"commit_before": before,
+			"commit_after": _git(source, "rev-parse", "HEAD"),
+		}
+	}
+	assert (trace / FINAL_DIFF_BASENAME).read_bytes() == b""
+
+
+def test_a_deleted_submodule_shows_in_the_diff(tmp_path: Path) -> None:
+	repo, trace, _ = _repo_with_submodule(tmp_path)
+	(repo / "data" / "dataset").rmdir()
+
+	assert capture_final_workspace(repo, trace) is not None
+
+	entry = _entries(trace)["data/dataset"]
+	assert (entry["status"], entry["in_diff"]) == ("D", True)
+
+
+def test_a_nested_clone_is_one_added_entry(tmp_path: Path) -> None:
+	repo, trace = _workspace(tmp_path)
+	library = tmp_path / "library"
+	library.mkdir()
+	(library / "lib.c").write_text("int x;\n", encoding="utf-8")
+	_commit_all(library, "lib")
+	subprocess.run(["git", "clone", "-q", str(library), str(repo / "vendor" / "lib")], check=True)
+
+	info = capture_final_workspace(repo, trace)
+
+	assert info is not None
+	entries = _entries(trace)
+	assert set(entries) == {"vendor/lib"}
+	entry = entries["vendor/lib"]
+	assert (entry["status"], entry["reason_omitted"]) == ("A", "nested_repository")
+	assert entry["commit_before"] is None
+	assert entry["commit_after"] == _git(library, "rev-parse", "HEAD")
+	assert info.workspace_path is not None
+	archived = _archive_names(Path(info.workspace_path))
+	assert {"vendor/lib/lib.c", "vendor/lib/.git/HEAD"} <= archived
+	assert not any(name.startswith("vendor/lib/.git/objects") for name in archived)

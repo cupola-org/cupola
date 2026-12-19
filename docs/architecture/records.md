@@ -480,7 +480,10 @@ shell monitor, which Cupola installs at `/bin/bash` and `/usr/bin/bash`.
 
 The diff compares the workspace with the commit in `tracked_files.json` and
 includes new files outside the repository, but it leaves out `.git`, files named
-like `.env*`, `*.pem` or `id_*`, and files over 10 MiB.
+like `.env*`, `*.pem` or `id_*`, files over 10 MiB and nested repositories. A
+nested repository is any directory inside the workspace with a `.git` file or
+directory of its own, such as a checked out submodule or a clone, and
+`final_files.json` lists it as one entry instead.
 
 ### 22. `final_files.json`
 
@@ -493,7 +496,15 @@ A JSON list, one entry per changed file, sorted by path.
 | `size` | the size in bytes after the run; null for a deleted file |
 | `sha256` | the SHA-256 checksum after the run; null for deleted files and files named like secrets |
 | `in_diff` | whether `final.diff` holds the change |
-| `reason_omitted` | why the diff leaves it out: `secret_pattern` or `over_cap` (over 10 MiB); null when it is there |
+| `reason_omitted` | why the diff leaves it out: `secret_pattern`, `over_cap` (over 10 MiB) or `nested_repository`; null when it is there |
+| `commit_before` | only for a nested repository: the commit the starting commit records for it as a submodule; null for any other nested repository |
+| `commit_after` | only for a nested repository: the commit it has checked out after the run; null when git cannot tell |
+
+A nested repository is one entry with a null `size` and `sha256`, and its files
+are not listed. Its status is `A` when the starting commit has nothing at its
+path and `M` otherwise. A submodule still at the commit the starting commit
+records is left out, even if files inside it changed, so look in
+`final_workspace.tar.zst` for those.
 
 ### 23. `final_workspace.tar.zst`
 
@@ -501,6 +512,7 @@ A JSON list, one entry per changed file, sorted by path.
 | --- | --- |
 | files, directories and links | the whole workspace as the agent left it, with paths relative to the workspace |
 | `.git/` | the repository's settings and index; `.git/objects` is left out |
+| nested repositories | their files, and their `.git` without its objects, as for the workspace's own repository |
 | left out | files named like `.env*`, `*.pem` or `id_*` |
 | size limit | files stop being added once their total size reaches 2 GiB |
 | format | a tar archive compressed with zstd; `final_workspace.tar.gz` when zstd is missing |
