@@ -682,7 +682,7 @@ class OracleInput(BaseModel):
 	workspace_dir: Path
 	output_dir: Path
 	# Only local and overlay tasks keep their artifact in artifact_dir.
-	artifact_mode: ArtifactMode = ArtifactMode.LOCAL
+	artifact_mode: ArtifactMode = ArtifactMode.UPSTREAM
 
 	oracle_targets: dict[str, OracleTargetConfig]
 	oracle_phase_targets: OraclePhaseTargetsConfig

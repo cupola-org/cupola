@@ -44,6 +44,7 @@ Each phase class is instantiated with an `OracleInput` (in `src/models.py`) that
 - `artifact_dir`: the task's vendored artifact directory (`task_dir/artifact/`)
 - `workspace_dir`: where the agent worked (the temporary workspace)
 - `output_dir`: where the run's outputs go
+- `artifact_mode`: the task's `artifact_mode` from the `[upstream]` table of `task.toml`, `upstream` when left out, as in `task.toml`
 - `oracle_targets`, `oracle_phase_targets`: the targets that checks can run in and each phase's default target, from the `[oracle]` table of `task.toml`
 - `runtime_result`: the result of the agent run (`None` when the oracle runs on its own)
 

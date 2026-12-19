@@ -11,7 +11,7 @@ from evaluator.oracles import checks
 from evaluator.oracles.bases import TaskOracleEnvSetupBase
 from evaluator.oracles.process import ProcResult
 from evaluator.oracles.reporting import Check, CheckResult, build_oracle_report
-from models import ArtifactMode
+from models import ArtifactMode, OracleConfig, OracleInput
 
 
 @dataclass
@@ -203,3 +203,21 @@ def test_artifact_path_raises_for_upstream_artifact(tmp_path: Path) -> None:
 	with pytest.raises(RuntimeError, match=r"artifact_mode = \"upstream\".*workspace_path\(\)"):
 		oracle.artifact_path("README.md")
 	assert oracle.workspace_path("README.md") == (tmp_path / "workspace" / "README.md").resolve()
+
+
+def test_artifact_path_raises_when_oracle_input_leaves_out_artifact_mode(tmp_path: Path) -> None:
+	config = OracleConfig()
+	context = OracleInput(
+		task_dir=tmp_path / "task",
+		artifact_dir=tmp_path / "task" / "artifact",
+		workspace_dir=tmp_path / "workspace",
+		output_dir=tmp_path / "output",
+		oracle_targets=config.targets,
+		oracle_phase_targets=config.phase_targets,
+		runtime_registry=_FakeRegistry({}),
+	)
+	oracle = _TestOracle(context=context, logger=logging.getLogger(__name__))
+
+	assert context.artifact_mode == ArtifactMode.UPSTREAM
+	with pytest.raises(RuntimeError, match="workspace_path"):
+		oracle.artifact_path()
