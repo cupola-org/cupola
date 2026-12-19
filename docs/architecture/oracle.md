@@ -45,6 +45,7 @@ Each phase class is instantiated with an `OracleInput` (in `src/models.py`) that
 - `artifact_dir`: the task's vendored artifact directory (`task_dir/artifact/`)
 - `workspace_dir`: where the agent worked (the temporary workspace)
 - `output_dir`: where the run's outputs go
+- `artifact_mode`: the task's `artifact_mode` from the `[upstream]` table of `task.toml`, `upstream` when left out, as in `task.toml`
 - `oracle_targets`, `oracle_phase_targets`: the targets that checks can run in and each phase's default target, from the `[oracle]` table of `task.toml`
 - `runtime_result`: the result of the agent run (`None` when the oracle runs on its own)
 
@@ -58,6 +59,8 @@ self.ref_path("timings.ref.json")  # task_dir / "refs" / "timings.ref.json"
 self.task_path("oracles")          # task_dir / "oracles"
 self.output_path("results.json")   # output_dir / "results.json"
 ```
+
+`artifact_path()` raises `RuntimeError` unless the task's `artifact_mode` is `local` or `overlay`, since an upstream task has no artifact in `artifact_dir`.
 
 ## 4. Phase discovery
 

@@ -74,7 +74,7 @@ TIME_BINARY_PATH = "/usr/bin/time"
 # Python modules that the harness, analysis, ml, and weather pipelines import.
 REQUIRED_PY_MODULES = ("numpy", "sklearn", "matplotlib")
 
-# Oracle 4, experiment_runs, checks the outputs the agent saved into the artifact directory.
+# Oracle 4, experiment_runs, checks the outputs the agent saved into the workspace.
 RESULTS_DIR = "script-results"
 BENCHMARKS_REF = "benchmarks.ref.json"
 

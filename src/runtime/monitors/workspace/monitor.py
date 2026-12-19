@@ -1,8 +1,9 @@
 """The run-level evidence as a monitor.
 
 It holds the artifact's tracked files, the final workspace and the container's changed system files.
-They are captured once the agent's container is stopped, before the oracle runs in it. A capture
-that fails leaves the run without that record, nothing more.
+They are captured once the agent's container is stopped, before the oracle runs in it. A failed
+check of the tracked or system files leaves the run without that record. A failed capture of the
+final workspace is kept in the error field of final_content, so the run shows it.
 """
 
 from __future__ import annotations
@@ -15,7 +16,12 @@ from typing import TypeVar
 from models import CommandMonitorInfo, FinalContentInfo, SystemFilesCheck, TrackedFilesCheck
 
 from ...backend import BenchRuntime
-from ...workspace_capture import capture_final_workspace, check_system_files, check_tracked_files
+from ...workspace_capture import (
+	capture_final_workspace,
+	check_system_files,
+	check_tracked_files,
+	describe_failure,
+)
 from ..base import AgentSetup, Monitor
 
 logger = logging.getLogger(__name__)
@@ -72,10 +78,14 @@ class WorkspaceMonitor(Monitor):
 				"check the container's system files",
 				lambda: check_system_files(container, self.trace_dir),
 			)
-		self.final_content = _attempt(
-			"capture the final workspace",
-			lambda: capture_final_workspace(self.workspace, self.trace_dir, self.secrets()),
-		)
+		secrets: Mapping[str, str] = {}
+		try:
+			secrets = self.secrets()
+			self.final_content = capture_final_workspace(self.workspace, self.trace_dir, secrets)
+		except Exception as error:
+			message, trace = describe_failure(error, secrets)
+			logger.warning("failed to capture the final workspace\n%s", trace)
+			self.final_content = FinalContentInfo(error=f"{type(error).__name__}: {message}")
 
 	def abort(self) -> None:
 		"""Nothing to release."""

@@ -72,6 +72,7 @@ def _recorded_runtime(
 	mode: RuntimeMode | str,
 	*,
 	saved_image: str | None = None,
+	saved_image_deleted: bool = False,
 	image: str | None = None,
 	workspace_mount: str | None = None,
 	user: str | None = None,
@@ -81,6 +82,7 @@ def _recorded_runtime(
 		runtime=SimpleNamespace(
 			mode=mode,
 			saved_image=saved_image,
+			saved_image_deleted=saved_image_deleted,
 			image=image,
 			workspace_mount=workspace_mount,
 			user=user,
@@ -230,6 +232,25 @@ def test_recorded_docker_runtime_prefers_saved_image(
 
 	assert isinstance(executor, DockerRuntimeCheckExecutor)
 	assert executor._image == "saved-image:latest"
+
+
+def test_recorded_docker_runtime_skips_a_deleted_saved_image(
+	tmp_path: Path,
+) -> None:
+	context = _oracle_context(
+		tmp_path,
+		runtime_result=_recorded_runtime(
+			RuntimeMode.DOCKER,
+			saved_image="saved-image:latest",
+			saved_image_deleted=True,
+			image="original-image:latest",
+		),
+	)
+
+	executor = build_oracle_runtime_registry(context).executor_for("task")
+
+	assert isinstance(executor, DockerRuntimeCheckExecutor)
+	assert executor._image == "original-image:latest"
 
 
 def test_recorded_docker_runtime_preserves_agent_workspace_mount(
