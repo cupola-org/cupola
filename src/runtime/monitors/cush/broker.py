@@ -8,9 +8,10 @@ import socket as socketlib
 import stat as statlib
 import struct
 import sys
+import threading
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -41,6 +42,10 @@ HASH_BUDGET_SECONDS = 2.0
 _HASH_CHUNK_BYTES = 1024 * 1024
 SUBREAPER = True  # Shell monitors adopt and report leftover processes
 SHUTDOWN_GRACE_SECONDS = 5.0  # On SIGTERM, time an ended command gets to snapshot
+# A file's ctime comes from a coarse kernel clock, which can lag the broker's clock by a tick.
+CTIME_SLACK_NS = 20_000_000
+# A filesystem with whole-second timestamps rounds ctime down by up to a second.
+COARSE_CTIME_SLACK_NS = 1_000_000_000
 
 COMMAND_INFO = 0
 STDOUT = 1
@@ -175,6 +180,13 @@ class CommandProbe:
 
 	name = "probe"
 
+	def start(self) -> None:
+		"""Runs once when the broker starts, before any command."""
+
+	def ready(self) -> bool:
+		"""Whether before_command can run without waiting."""
+		return True
+
 	def before_command(self, ctx: CommandContext) -> None:
 		"""Runs before the command starts, so pre-command state can be read."""
 
@@ -262,8 +274,88 @@ class CommandTiming(CommandProbe):
 		}
 
 
+class Listing:
+	"""One walk of the workspace.
+
+	Attributes:
+		files: Each path mapped to its FileStat, or None when the walk failed.
+		reason: Why files is None.
+		untracked_reason: Why the untracked part of files is unknown.
+		started: When the walk started, on the monotonic clock.
+	"""
+
+	def __init__(
+		self,
+		files: dict[str, FileStat] | None,
+		reason: str | None,
+		untracked_reason: str | None,
+		started: float,
+	) -> None:
+		self.files = files
+		self.reason = reason
+		self.untracked_reason = untracked_reason
+		self.started = started
+
+
+class SharedListing:
+	"""Walks the workspace one walk at a time and shares each walk among the commands that wait.
+
+	Commands that end while a walk is running all wait for the next walk, so a burst of parallel
+	commands costs two walks.
+	"""
+
+	def __init__(
+		self, walk: Callable[[], tuple[dict[str, FileStat] | None, str | None, str | None]]
+	):
+		self._walk = walk
+		self._ready = threading.Condition()
+		self._latest: Listing | None = None
+		self._walking = False
+
+	def ready(self) -> bool:
+		"""Whether a walk has finished."""
+		return self._latest is not None
+
+	def latest(self) -> Listing:
+		"""Returns the newest finished walk, and waits for a walk only when none has finished."""
+		with self._ready:
+			if self._latest is not None:
+				return self._latest
+		return self.since(0.0)
+
+	def since(self, moment: float) -> Listing:
+		"""Returns a walk that started at or after moment, on the monotonic clock."""
+		with self._ready:
+			while self._latest is None or self._latest.started < moment:
+				if not self._walking:
+					self._walking = True
+					break
+				self._ready.wait()
+			else:
+				return self._latest
+
+		listing = None
+		try:
+			started = time.monotonic()
+			listing = Listing(*self._walk(), started)
+			return listing
+		finally:
+			with self._ready:
+				self._walking = False
+				if listing is not None:
+					self._latest = listing
+				self._ready.notify_all()
+
+
 class FileSnapshot(CommandProbe):
-	"""Records what a command changes in the tracked files or the whole workspace."""
+	"""Records what a command changes in the tracked files or the whole workspace.
+
+	The broker lets a shell start without walking the workspace. The listing before a command is the
+	newest walk that finished before it started, and the listing after it is a walk that started
+	after it ended. A change between the listings counts only if the file's ctime falls between the
+	command's start and end, and a deletion only if the nearest remaining parent directory changed
+	after the start, so the agent's own edits between two commands go to neither.
+	"""
 
 	name = "file_snapshot"
 
@@ -290,6 +382,11 @@ class FileSnapshot(CommandProbe):
 		self.tracked_dirs = frozenset(
 			parent for rel in self.tracked_set for parent in _parents(rel)
 		)
+		self.listings = SharedListing(self._snapshot)
+
+	def start(self) -> None:
+		"""Takes the first listing in the background, so the first command finds it ready."""
+		threading.Thread(target=self.listings.latest, name="first-listing", daemon=True).start()
 
 	def _snapshot(self) -> tuple[dict[str, FileStat] | None, str | None, str | None]:
 		"""Returns the file map, the reason it is None, and the reason its untracked part is unknown."""
@@ -449,11 +546,14 @@ class FileSnapshot(CommandProbe):
 
 		return found, None
 
+	def ready(self) -> bool:
+		return self.listings.ready()
+
 	def before_command(self, ctx: CommandContext) -> None:
-		ctx.state[self.name] = self._snapshot()
+		ctx.state[self.name] = self.listings.latest()
 
 	def after_command(self, ctx: CommandContext) -> Record | None:
-		"""Compares the workspace with the snapshot taken before the command and returns the changes.
+		"""Compares the listings before and after the command and returns the changes made while it ran.
 
 		If either snapshot was skipped, the record holds only the reason. Otherwise it lists the
 		created, modified and deleted paths, up to MAX_LISTED_PATHS each, with their totals. With a
@@ -465,12 +565,15 @@ class FileSnapshot(CommandProbe):
 		if self.name not in ctx.state:
 			return None
 
-		before, before_reason, before_untracked = ctx.state[self.name]
-		after, after_reason, after_untracked = self._snapshot()
+		first: Listing = ctx.state[self.name]
+		ended = ctx.state.get("ended")
+		last = self.listings.since(ended[0] if ended else time.monotonic())
+		before, after = first.files, last.files
+		before_untracked, after_untracked = first.untracked_reason, last.untracked_reason
 
 		if before is None or after is None:
 			# Say why the snapshot was skipped.
-			return {"skipped": before_reason or after_reason}
+			return {"skipped": first.reason or last.reason}
 
 		created = sorted(set(after) - set(before))
 		deleted = sorted(set(before) - set(after))
@@ -483,6 +586,12 @@ class FileSnapshot(CommandProbe):
 			if before[name][:4] == after[name][:4] and before[name] != after[name]
 		)
 		modified = sorted(modified + self._content_changed(ctime_only))
+		for name in (*created, *modified):
+			# The old hash is no longer the content. A listed path is hashed again below.
+			self.known_hashes.pop(name, None)
+		created, modified, deleted, outside = self._in_window(
+			ctx, after, created, modified, deleted
+		)
 
 		untracked_skipped = before_untracked or after_untracked
 		collapsed: list[Record] | None = None
@@ -519,12 +628,9 @@ class FileSnapshot(CommandProbe):
 			for name in listed.get(op) or ()
 		]
 		hashes, hash_skipped = self._hashes(changed)
-		for name in (*created, *modified):
-			# A change past the listed paths is not hashed, so its old hash is no longer the content.
-			if name not in hashes:
-				self.known_hashes.pop(name, None)
 
 		result["watched"] = len(after)
+		result["changed_before_start"], result["changed_after_end"] = outside
 		for op, paths in lists.items():
 			result[f"total_{op}"] = None if paths is None else len(paths)
 		result.update(listed)
@@ -538,6 +644,66 @@ class FileSnapshot(CommandProbe):
 		result["hashes"] = hashes
 		result["hash_skipped"] = hash_skipped
 		return result
+
+	def _in_window(
+		self,
+		ctx: CommandContext,
+		after: dict[str, FileStat],
+		created: list[str],
+		modified: list[str],
+		deleted: list[str],
+	) -> tuple[list[str], list[str], list[str], tuple[int, int]]:
+		"""Keeps the changes made while the command ran, by the files' ctime.
+
+		Returns the created, modified and deleted paths that are kept, and how many changes were left
+		out because they happened before the command started or after it ended. A command without a
+		start and end in ctx keeps every change.
+		"""
+		released, ended = ctx.state.get("released"), ctx.state.get("ended")
+		if released is None or ended is None:
+			return created, modified, deleted, (0, 0)
+		start, end = _wall_ns(released[1]), _wall_ns(ended[1])
+		early = late = 0
+
+		def during(names: list[str]) -> list[str]:
+			nonlocal early, late
+			kept = []
+			for name in names:
+				ctime = after[name][4]
+				if ctime < start - _ctime_slack(ctime):
+					early += 1
+				elif ctime > end:
+					late += 1
+				else:
+					kept.append(name)
+			return kept
+
+		parents: dict[str, int | None] = {}
+		gone = []
+		for name in deleted:
+			# A deletion leaves no file to date, so its parent directory's ctime dates it.
+			ctime = self._parent_ctime(name, parents)
+			if ctime is not None and ctime < start - _ctime_slack(ctime):
+				early += 1
+			else:
+				gone.append(name)
+		return during(created), during(modified), gone, (early, late)
+
+	def _parent_ctime(self, rel: str, cache: dict[str, int | None]) -> int | None:
+		"""The ctime of the nearest directory above rel that still exists."""
+		parent = os.path.dirname(rel)
+		if parent not in cache:
+			cache[parent] = None
+			current = parent
+			while True:
+				try:
+					cache[parent] = os.lstat(os.path.join(self.workspace, current)).st_ctime_ns
+					break
+				except OSError:
+					if not current:
+						break
+					current = os.path.dirname(current)
+		return cache[parent]
 
 	def _collapse(
 		self,
@@ -605,6 +771,15 @@ def _file_stat(stat: os.stat_result) -> FileStat:
 	back, so a ctime change alone is checked against the file's content.
 	"""
 	return (stat.st_size, stat.st_mtime_ns, stat.st_ino, stat.st_mode, stat.st_ctime_ns)
+
+
+def _wall_ns(moment: datetime) -> int:
+	return round(moment.timestamp() * 1_000_000) * 1000
+
+
+def _ctime_slack(ctime: int) -> int:
+	"""How far before a command's start a change it made can be dated."""
+	return COARSE_CTIME_SLACK_NS if ctime % 1_000_000_000 == 0 else CTIME_SLACK_NS
 
 
 def _parents(rel: str) -> Iterator[str]:
@@ -959,8 +1134,12 @@ async def process_connection(
 			record[key] = command_info.get(key)
 		PROCESS_TREE.link(record, command_info.get("ancestry"))
 
-		# Record the state before the command, off the loop, since probes touch no broker state.
-		await asyncio.to_thread(run_before_command, context)
+		# The probes read state they already hold, so the shell starts at once. Only a shell that
+		# starts before the first workspace listing is done waits for it, off the loop.
+		if all(probe.ready() for probe in PROBES):
+			run_before_command(context)
+		else:
+			await asyncio.to_thread(run_before_command, context)
 
 		decision = {
 			"command_id": command_id,
@@ -1094,6 +1273,8 @@ async def serve(
 			pass
 	register(CommandTiming())
 	register(FileSnapshot(workspace_dir, os.path.join(output_dir, TRACKED_FILES_BASENAME)))
+	for probe in PROBES:
+		probe.start()
 
 	# asyncio runs one handler task per connection.
 	async def handle_connection(
