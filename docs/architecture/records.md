@@ -462,11 +462,15 @@ could change a check's result. Each entry is `A` (added), `C` (changed) or `D`
 | --- | --- |
 | `changed` | the number of paths the container changed, compared with the image it started from |
 | `executables` | changes in program directories: `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, `/usr/local/sbin` |
-| `python_startup` | changed Python startup files: `*.pth`, `sitecustomize.py`, `usercustomize.py` |
+| `python_startup` | changed Python startup files: `*.pth` in a `site-packages` or `dist-packages` directory, and `sitecustomize.py` or `usercustomize.py` there or in a standard library directory such as `python3.12` |
 | `etc` | changed files under `/etc` |
 
-The lists leave out directories that changed only through their contents, and the
-shell monitor, which Cupola installs at `/bin/bash` and `/usr/bin/bash`.
+The lists leave out directories that changed only through their contents, the
+shell monitor, which Cupola installs at `/bin/bash` and `/usr/bin/bash`, and
+`docker-init`, which Docker adds at `/sbin` or `/usr/sbin` for Cupola's `--init`.
+Startup files anywhere else, such as in a `.cache` directory or `/var/cache`
+where pip and uv keep their packages, or inside a package, are not counted,
+since Python never runs them at startup.
 
 ### 21. `final.diff`
 

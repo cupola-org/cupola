@@ -11,13 +11,14 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import stat
 import subprocess
 import tarfile
 import tempfile
 from collections.abc import Iterator, Mapping
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from models import FinalContentInfo, SystemFilesCheck, TrackedFilesCheck
@@ -66,8 +67,17 @@ _ARCHIVE_TIMEOUT_SECONDS = 1800.0
 SYSTEM_FILES_DIFF_BASENAME = "system_files_diff.json"
 _EXECUTABLE_DIRS = ("/bin", "/sbin", "/usr/bin", "/usr/sbin", "/usr/local/bin", "/usr/local/sbin")
 _PYTHON_STARTUP_FILES = ("sitecustomize.py", "usercustomize.py")
-# The command monitor's install_cush replaces bash with the shell monitor.
-_CUSH_INSTALLED_PATHS = frozenset({"/bin/bash", "/usr/bin/bash"})
+# Python reads .pth files only from these directories, and imports sitecustomize.py and
+# usercustomize.py from them or from a standard library directory such as python3.12.
+_SITE_DIRS = frozenset({"site-packages", "dist-packages"})
+_STDLIB_DIR = re.compile(r"python\d+(\.\d+)?")
+# Package caches, such as those of pip and uv, which Python never imports from.
+_CACHE_DIRS = frozenset({".cache"})
+# The command monitor's install_cush replaces bash with the shell monitor, and Docker's --init adds
+# docker-init.
+_CUPOLA_INSTALLED_PATHS = frozenset(
+	{"/bin/bash", "/usr/bin/bash", "/sbin/docker-init", "/usr/sbin/docker-init"}
+)
 
 _GIT_TIMEOUT_SECONDS = 120.0
 _DOCKER_DIFF_TIMEOUT_SECONDS = 120.0
@@ -586,13 +596,12 @@ def check_system_files(container: str, trace_dir: Path) -> SystemFilesCheck | No
 	python_startup: list[str] = []
 	etc: list[str] = []
 	for kind, path in sorted(entries, key=lambda entry: entry[1]):
-		if path in parents or path in _CUSH_INSTALLED_PATHS:
+		if path in parents or path in _CUPOLA_INSTALLED_PATHS:
 			continue
 		entry = f"{kind} {path}"
-		name = os.path.basename(path)
 		if os.path.dirname(path) in _EXECUTABLE_DIRS:
 			executables.append(entry)
-		elif name.endswith(".pth") or name in _PYTHON_STARTUP_FILES:
+		elif _is_python_startup_hook(path):
 			python_startup.append(entry)
 		elif path.startswith("/etc/"):
 			etc.append(entry)
@@ -617,6 +626,19 @@ def check_system_files(container: str, trace_dir: Path) -> SystemFilesCheck | No
 		python_startup_count=len(python_startup),
 		etc_count=len(etc),
 	)
+
+
+def _is_python_startup_hook(path: str) -> bool:
+	"""Whether Python would run the file at startup, as a .pth file or a customize module."""
+	parts = PurePosixPath(path).parts
+	if len(parts) < 2 or _CACHE_DIRS.intersection(parts) or path.startswith("/var/cache/"):
+		return False
+	parent, name = parts[-2], parts[-1]
+	if name.endswith(".pth"):
+		return parent in _SITE_DIRS
+	if name in _PYTHON_STARTUP_FILES:
+		return parent in _SITE_DIRS or _STDLIB_DIR.fullmatch(parent) is not None
+	return False
 
 
 def _list_artifact_files(workspace: Path) -> tuple[str, str | None, list[str]]:
