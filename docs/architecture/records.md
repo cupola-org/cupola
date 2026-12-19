@@ -364,6 +364,8 @@ the rest.
 | `monitors.file_snapshot.watched` | the number of files in the workspace after the shell ended |
 | `monitors.file_snapshot.changed_before_start` | changes between the two listings left out because the file, or the directory of a deleted file, last changed before the shell started |
 | `monitors.file_snapshot.changed_after_end` | changes left out because the file last changed after the shell ended |
+| `monitors.file_snapshot.total_overlapping` | how many other shells ran while this one did, leaving out its own ancestors and descendants; when it is above 0, some listed changes may be theirs |
+| `monitors.file_snapshot.overlapping_command_ids` | the `command_id` of the first 20 of those shells, in the order they started |
 | `monitors.file_snapshot.truncated` | whether any list was cut at 100 paths |
 | `monitors.file_snapshot.sizes` | the size of each created or changed file listed |
 | `monitors.file_snapshot.hashes` | the SHA-256 checksum of each created or changed file listed |
@@ -629,10 +631,17 @@ later change. A deletion leaves no file to date, so it is left out only when the
 nearest remaining directory above it last changed before the shell started. The
 dates come from the kernel's clock, which the broker and the container share.
 
+A change can come from any process, so while other shells run, a shell's lists
+can hold their changes too, and `overlapping_command_ids` names those shells.
+It leaves out the shell's own ancestors and descendants, since a shell's record
+covers what its children do and a parent shell waits for its child. A process
+that an earlier shell left running is not a shell, so its changes go to
+whichever shell was running when it made them, and no record names it.
+
 | Probe | Result |
 | --- | --- |
 | `timing` | `started_at`, `released_at` (when the broker let the shell run), `ended_at`, `duration_ms`, `snapshot_before_ms`, `snapshot_after_ms`, `includes_children`. The `start` line carries only the first two |
-| `file_snapshot` | the workspace files the command created, modified and deleted (the `_untracked` lists and `collapsed_untracked` when the artifact lists its tracked files), each list capped at 100 paths with a `total_` count, plus `watched`, `changed_before_start`, `changed_after_end`, `truncated`, `sizes`, `hashes` and `hash_skipped`. `{skipped: reason}` when it could not walk a workspace without `tracked_files.json` (e.g. out of budget), or at `broker_shutdown` |
+| `file_snapshot` | the workspace files the command created, modified and deleted (the `_untracked` lists and `collapsed_untracked` when the artifact lists its tracked files), each list capped at 100 paths with a `total_` count, plus `watched`, `changed_before_start`, `changed_after_end`, `total_overlapping`, `overlapping_command_ids`, `truncated`, `sizes`, `hashes` and `hash_skipped`. `{skipped: reason}` when it could not walk a workspace without `tracked_files.json` (e.g. out of budget), or at `broker_shutdown` |
 
 ## workdir_snapshots.jsonl
 

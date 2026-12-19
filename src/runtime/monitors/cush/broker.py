@@ -32,6 +32,7 @@ MAX_FRAME_BYTES = 16 * 1024 * 1024
 MAX_STREAM_BYTES = 16 * 1024 * 1024
 
 MAX_LISTED_PATHS = 100
+MAX_LISTED_OVERLAPPING = 20
 MAX_SNAPSHOT_FILES = 20000  # Applies to full-workspace snapshots only
 MAX_UNTRACKED_FILES = 300_000  # Caps memory for the untracked walk
 COLLAPSE_UNTRACKED_FILES = 2_000  # Untracked-only folders above this are summarised
@@ -608,6 +609,9 @@ class FileSnapshot(CommandProbe):
 
 		result["watched"] = len(after)
 		result["changed_before_start"], result["changed_after_end"] = outside
+		overlapping = self._overlapping(ctx)
+		result["total_overlapping"] = len(overlapping)
+		result["overlapping_command_ids"] = overlapping[:MAX_LISTED_OVERLAPPING]
 		for op, paths in lists.items():
 			result[f"total_{op}"] = None if paths is None else len(paths)
 		result.update(listed)
@@ -655,6 +659,15 @@ class FileSnapshot(CommandProbe):
 			diff = sorted(created), sorted(modified), deleted
 			self._last_diff = (first, last, diff)
 			return diff
+
+	@staticmethod
+	def _overlapping(ctx: CommandContext) -> list[str]:
+		"""The other commands that ran while this one did, whose changes may be in its lists."""
+		released, ended = ctx.state.get("released"), ctx.state.get("ended")
+		command_id = ctx.record.get("command_id")
+		if released is None or ended is None or not isinstance(command_id, str):
+			return []
+		return COMMAND_WINDOWS.overlapping(command_id, released[0], ended[0])
 
 	def _in_window(
 		self,
@@ -863,6 +876,73 @@ class ProcessTree:
 PROCESS_TREE = ProcessTree()
 
 
+class CommandWindows:
+	"""When each command ran, so a record can name the other commands that ran at the same time.
+
+	A command's ancestors and descendants are left out, since a shell's record covers what its
+	children do and a parent shell waits for its child.
+	"""
+
+	def __init__(self) -> None:
+		self._lock = threading.Lock()
+		# The state of each command whose record is not written yet, holding its release and end.
+		self._active: dict[str, dict[str, Any]] = {}
+		# Start and end of each command whose record is written, on the monotonic clock.
+		self._closed: dict[str, tuple[float, float]] = {}
+		self._parents: dict[str, str | None] = {}
+
+	def started(self, command_id: str, parent: object, state: dict[str, Any]) -> None:
+		with self._lock:
+			self._active[command_id] = state
+			self._parents[command_id] = parent if isinstance(parent, str) else None
+
+	def done(self, command_id: str) -> None:
+		with self._lock:
+			state = self._active.pop(command_id, None)
+			if state is None or "released" not in state:
+				return
+			start = state["released"][0]
+			ended = state.get("ended")
+			self._closed[command_id] = (start, ended[0] if ended else time.monotonic())
+			# A command that ended before every open command started, and before now, overlaps
+			# none of them or any later one.
+			oldest = min(
+				(other["released"][0] for other in self._active.values()), default=time.monotonic()
+			)
+			for other, (_start, end) in list(self._closed.items()):
+				if end < oldest - CTIME_SLACK_NS / 1e9:
+					del self._closed[other]
+
+	def overlapping(self, command_id: str, start: float, end: float) -> list[str]:
+		"""The other commands that ran between start and end, in the order they started."""
+		slack = CTIME_SLACK_NS / 1e9
+		with self._lock:
+			windows = dict(self._closed)
+			for other, state in self._active.items():
+				ended = state.get("ended")
+				windows[other] = (state["released"][0], ended[0] if ended else float("inf"))
+			lineage = set(self._ancestors(command_id))
+			found = [
+				(other_start, other)
+				for other, (other_start, other_end) in windows.items()
+				if other != command_id
+				and other_start < end
+				and other_end > start - slack
+				and other not in lineage
+				and command_id not in self._ancestors(other)
+			]
+		return [other for _start, other in sorted(found)]
+
+	def _ancestors(self, command_id: str) -> Iterator[str]:
+		parent = self._parents.get(command_id)
+		while parent is not None:
+			yield parent
+			parent = self._parents.get(parent)
+
+
+COMMAND_WINDOWS = CommandWindows()
+
+
 class WorkdirSnapshotter:
 	"""Takes btrfs snapshots of the workspace subvolume, one at a time, in request order.
 
@@ -1026,6 +1106,7 @@ class OpenCommand:
 			return
 		self.written = True
 		OPEN_COMMANDS.pop(str(self.ctx.record["command_id"]), None)
+		COMMAND_WINDOWS.done(str(self.ctx.record["command_id"]))
 		write_record(record, self.log_path)
 
 	def flush(self) -> None:
@@ -1161,6 +1242,7 @@ async def process_connection(
 		}
 
 		context.state["released"] = (time.monotonic(), datetime.now(timezone.utc))
+		COMMAND_WINDOWS.started(command_id, record.get("parent_command_id"), context.state)
 		await send_frame(
 			writer,
 			DECISION,
