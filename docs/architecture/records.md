@@ -189,7 +189,7 @@ One JSON object per line, and one line for each run written to this directory.
 | `agent.model` | the model the agent used |
 | `agent.exit_code` | the agent's exit code; 124 when the time limit stopped it, 137 when it was killed |
 | `agent.reasoning_effort` | the reasoning effort; null for the default |
-| `agent.message_count` | the agent's turns, from `runner_output.log`: those the result events of Claude Code, DSH or ZCode report, or the number of Codex agent messages; null for a raw log or when the log reports none, and 0 in older runs |
+| `agent.message_count` | the agent's turns, from `runner_output.log`: those the result events of Claude Code, DSH or ZCode report, or for Codex the number of its agent messages, which only approximate turns, so counts are not exactly comparable across agents; null for a raw log or when the log reports none, and 0 in older runs |
 | `agent.output` | the agent's last message in `runner_output.log`, at most 8000 characters with secrets redacted; empty for a raw log and in older runs |
 | `command_monitor` | a summary of the monitor directory; null when no monitor ran |
 | `command_monitor.run_token` | the monitor directory's name |
@@ -252,7 +252,7 @@ Each part of `command_monitor` is null if its record is missing.
 | Part | What it means |
 | --- | --- |
 | `# AE Report: <task>` | the title |
-| `- Status:` to `- Agent messages:` | the main fields of `result.jsonl`, one per line |
+| `- Status:` to `- Agent turns:` | the main fields of `result.jsonl`, one per line |
 | `- Commands running at monitor stop:` | with monitors: the shells still running when the agent finished |
 | `## Artifact Files` | counts from `tracked_files_diff.json`, and the number of files in `final.diff` |
 | `## Container System Files` | counts from `system_files_diff.json` |

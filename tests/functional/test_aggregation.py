@@ -348,13 +348,13 @@ def test_run_report_shows_the_agent_summary_and_message_count(tmp_path: Path) ->
 
 	write_run_report(report, result)
 	text = report.read_text(encoding="utf-8")
-	assert "- Agent messages: `unknown`" in text
+	assert "- Agent turns: `unknown`" in text
 	assert text.endswith("## Agent Summary\n\n(No summary captured)\n")
 
 	result.agent = AgentResult(model="test-model", exit_code=0, message_count=3, output="All done.")
 	write_run_report(report, result)
 	text = report.read_text(encoding="utf-8")
-	assert "- Agent messages: `3`" in text
+	assert "- Agent turns: `3`" in text
 	assert text.endswith("## Agent Summary\n\nAll done.\n")
 
 

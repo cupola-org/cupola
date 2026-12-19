@@ -153,7 +153,7 @@ def write_run_report(report_path: Path, result: RunResult) -> None:
 		f"- Agent model: `{result.agent.model}`",
 		f"- Agent reasoning effort: `{result.agent.reasoning_effort or 'default'}`",
 		f"- Agent exit code: `{result.agent.exit_code}`",
-		f"- Agent messages: `{'unknown' if messages is None else messages}`",
+		f"- Agent turns: `{'unknown' if messages is None else messages}`",
 		*(
 			[f"- Commands running at monitor stop: `{result.command_monitor.in_flight_at_stop}`"]
 			if result.command_monitor
