@@ -35,8 +35,8 @@ def _run(
 	env = {
 		"PATH": _clean_path(),
 		"HOME": os.environ.get("HOME", "/tmp"),
-		"AEBENCH_REAL_SHELL": REAL_SHELL,
-		"AEBENCH_COMMAND_SOCKET": str(broker.socket_path),
+		"SHELL_WRAPPER_REAL_SHELL": REAL_SHELL,
+		"SHELL_WRAPPER_SOCKET": str(broker.socket_path),
 	}
 	process = subprocess.run(
 		[str(cush), *args],
@@ -196,8 +196,8 @@ def test_a_subreaper_cush_forwards_a_signal_to_its_command(cush: Path, tmp_path:
 	with FakeBroker(tmp_path / "reaper.sock", Decision(subreaper=True)).start() as broker:
 		env = {
 			"PATH": _clean_path(),
-			"AEBENCH_REAL_SHELL": REAL_SHELL,
-			"AEBENCH_COMMAND_SOCKET": str(broker.socket_path),
+			"SHELL_WRAPPER_REAL_SHELL": REAL_SHELL,
+			"SHELL_WRAPPER_SOCKET": str(broker.socket_path),
 		}
 		process = subprocess.Popen(
 			[str(cush), "-c", "sleep 5 >/dev/null 2>&1; true"],
@@ -222,8 +222,8 @@ def test_a_signal_after_the_command_exits_keeps_its_exit_status(cush: Path, tmp_
 	with FakeBroker(tmp_path / "reaper.sock", Decision(subreaper=True)).start() as broker:
 		env = {
 			"PATH": _clean_path(),
-			"AEBENCH_REAL_SHELL": REAL_SHELL,
-			"AEBENCH_COMMAND_SOCKET": str(broker.socket_path),
+			"SHELL_WRAPPER_REAL_SHELL": REAL_SHELL,
+			"SHELL_WRAPPER_SOCKET": str(broker.socket_path),
 		}
 		# The background job holds stdout, so the shell monitor outlives its command.
 		process = subprocess.Popen(
@@ -259,8 +259,8 @@ def test_an_ignored_sigchld_neither_hangs_nor_hides_the_exit_status(
 	with FakeBroker(tmp_path / "reaper.sock", Decision(subreaper=True)).start() as broker:
 		env = {
 			"PATH": _clean_path(),
-			"AEBENCH_REAL_SHELL": REAL_SHELL,
-			"AEBENCH_COMMAND_SOCKET": str(broker.socket_path),
+			"SHELL_WRAPPER_REAL_SHELL": REAL_SHELL,
+			"SHELL_WRAPPER_SOCKET": str(broker.socket_path),
 		}
 		started = time.monotonic()
 		process = subprocess.run(
