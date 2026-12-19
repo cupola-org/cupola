@@ -42,6 +42,8 @@ FINAL_WORKSPACE_BASENAME = "final_workspace.tar.zst"
 FINAL_WORKSPACE_GZIP_BASENAME = "final_workspace.tar.gz"
 MAX_DIFF_FILE_BYTES = 10 * 1024 * 1024
 MAX_WORKSPACE_ARCHIVE_BYTES = 2 * 1024 * 1024 * 1024
+# At most this many changed files of a nested repository are listed in final_files.json.
+MAX_NESTED_CHANGED_PATHS = 100
 # Matched against basenames. Matching files are left out of the diff and archive.
 SECRET_FILE_PATTERNS = (".env*", "*.pem", "id_*")
 # The workspace's repository belongs to the agent, so none of its config, hooks or attributes may
@@ -88,6 +90,7 @@ _CUPOLA_INSTALLED_PATHS = frozenset(
 _GIT_TIMEOUT_SECONDS = 120.0
 _DOCKER_DIFF_TIMEOUT_SECONDS = 120.0
 _HASH_CHUNK_BYTES = 1024 * 1024
+_OBJECT_ID = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?")
 
 
 def write_tracked_files(workspace: Path, trace_dir: Path) -> Path:
@@ -304,13 +307,13 @@ def _nested_entries(
 ) -> list[dict[str, object]]:
 	"""Builds final_files.json entries for nested repositories.
 
-	A submodule still at its baseline commit counts as unchanged, since its files are not read.
+	A submodule at its baseline commit whose files all match that commit counts as unchanged.
 	"""
 	entries: list[dict[str, object]] = []
 	for rel in nested:
 		commit_before = gitlinks.get(rel)
-		commit_after = _repository_head(workspace / rel)
-		if commit_before is not None and commit_before == commit_after:
+		commit_after, changes, problem = _nested_state(workspace, rel)
+		if commit_before is not None and commit_before == commit_after and changes == []:
 			continue
 		tracked = commit_before is not None or any(path.startswith(rel + "/") for path in baseline)
 		entries.append(
@@ -323,9 +326,90 @@ def _nested_entries(
 				"reason_omitted": "nested_repository",
 				"commit_before": commit_before,
 				"commit_after": commit_after,
+				"content_changed": None if changes is None else bool(changes),
+				"changed_count": None if changes is None else len(changes),
+				"changed_paths": (changes or [])[:MAX_NESTED_CHANGED_PATHS],
+				"content_error": problem,
 			}
 		)
 	return entries
+
+
+def _nested_state(workspace: Path, rel: str) -> tuple[str | None, list[str] | None, str | None]:
+	"""Returns a nested repository's commit, its changed files and why either is unknown.
+
+	No git command runs in the nested repository, whose config and attributes the agent controls.
+	HEAD is read from its files, the commit's tree is listed by a scratch repository that borrows
+	its objects, and the files on disk are hashed in Python.
+	"""
+	repository = workspace / rel
+	located = _nested_git_dir(repository, workspace)
+	if located is None:
+		return None, None, "no readable git directory inside the workspace"
+	commit = _read_head(*located)
+	if commit is None:
+		return None, None, "HEAD names no commit"
+	try:
+		with tempfile.TemporaryDirectory(prefix="cupola-nested-") as scratch:
+			git = _GitCall(Path(scratch), repository, located[1] / "objects")
+			listing = git("ls-tree", "-r", "-z", "--full-tree", commit)
+	except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+		return commit, None, f"objects of {commit} missing or unreadable, {error}"
+	changes = _tree_changes(workspace, repository, _tree_entries(listing), len(commit))
+	return commit, [f"{status} {rel}/{path}" for status, path in changes], None
+
+
+def _tree_entries(listing: bytes) -> dict[str, tuple[str, str]]:
+	"""Returns {path: (mode, id)} from the output of git ls-tree -r -z."""
+	entries: dict[str, tuple[str, str]] = {}
+	for item in listing.split(b"\0"):
+		meta, _, name = item.partition(b"\t")
+		if name:
+			mode, _, rest = meta.partition(b" ")
+			entries[os.fsdecode(name)] = (mode.decode("ascii"), rest.rpartition(b" ")[2].decode())
+	return entries
+
+
+def _tree_changes(
+	workspace: Path, repository: Path, tree: Mapping[str, tuple[str, str]], id_length: int
+) -> list[tuple[str, str]]:
+	"""Returns (A, M or D, path) for each file of the repository that differs from the tree."""
+	changes: list[tuple[str, str]] = []
+	seen: set[str] = set()
+	for rel, info in _walk_files(repository):
+		seen.add(rel)
+		if rel not in tree:
+			changes.append(("A", rel))
+		elif _object_of(workspace, repository / rel, info, id_length) != tree[rel]:
+			changes.append(("M", rel))
+	for rel, (mode, _) in tree.items():
+		# An empty directory is a submodule that was never checked out.
+		if rel not in seen and not (mode == "160000" and (repository / rel).is_dir()):
+			changes.append(("D", rel))
+	return sorted(changes, key=lambda change: change[1])
+
+
+def _object_of(
+	workspace: Path, path: Path, info: os.stat_result, id_length: int
+) -> tuple[str, str]:
+	"""Returns the mode and id git would record for the file, link or nested repository."""
+	if stat.S_ISDIR(info.st_mode):
+		located = _nested_git_dir(path, workspace)
+		return "160000", (None if located is None else _read_head(*located)) or ""
+	header = b"blob %d\0"
+	digest = hashlib.sha1(usedforsecurity=False) if id_length == 40 else hashlib.sha256()
+	try:
+		if stat.S_ISLNK(info.st_mode):
+			target = os.fsencode(os.readlink(path))
+			digest.update(header % len(target) + target)
+			return "120000", digest.hexdigest()
+		digest.update(header % info.st_size)
+		with path.open("rb") as handle:
+			while chunk := handle.read(_HASH_CHUNK_BYTES):
+				digest.update(chunk)
+	except OSError:
+		return "", ""
+	return ("100755" if info.st_mode & stat.S_IXUSR else "100644"), digest.hexdigest()
 
 
 class _GitCall:
@@ -468,31 +552,62 @@ def _index_entries(listing: bytes) -> tuple[set[str], dict[str, str]]:
 	return paths, gitlinks
 
 
-def _repository_head(repository: Path) -> str | None:
-	"""Returns the commit a nested repository has checked out, or None when git cannot tell."""
-	env = {
-		"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-		"HOME": os.devnull,
-		"GIT_CONFIG_NOSYSTEM": "1",
-		"GIT_CONFIG_GLOBAL": os.devnull,
-		# Set explicitly, so a broken .git never makes git fall back to the workspace's repository.
-		"GIT_DIR": str(repository / ".git"),
-		"GIT_TERMINAL_PROMPT": "0",
-		"LC_ALL": "C",
-	}
+def _nested_git_dir(repository: Path, workspace: Path) -> tuple[Path, Path] | None:
+	"""Returns the git directory and common directory of a nested repository.
+
+	A .git file names the git directory, as for a submodule, and a commondir file the directory
+	that holds refs and objects, as for a linked worktree. Both must lie inside the workspace, so
+	nothing outside it is read.
+	"""
+	root = workspace.resolve()
+	dot_git = repository / ".git"
 	try:
-		result = subprocess.run(
-			["git", "--no-pager", *_SAFE_GIT_OPTIONS, "rev-parse", "--verify", "-q", "HEAD"],
-			capture_output=True,
-			env=env,
-			cwd=repository,
-			timeout=_GIT_TIMEOUT_SECONDS,
-			check=False,
-		)
-	except (OSError, subprocess.TimeoutExpired):
+		if dot_git.is_file():
+			text = dot_git.read_text(encoding="utf-8").strip()
+			if not text.startswith("gitdir:"):
+				return None
+			git_dir = (repository / text.removeprefix("gitdir:").strip()).resolve()
+		else:
+			git_dir = dot_git.resolve()
+		common = git_dir
+		if (git_dir / "commondir").is_file():
+			named = (git_dir / "commondir").read_text(encoding="utf-8").strip()
+			common = (git_dir / named).resolve()
+	except (OSError, UnicodeDecodeError, ValueError):
 		return None
-	head = os.fsdecode(result.stdout).strip()
-	return head if result.returncode == 0 and head else None
+	if git_dir.is_relative_to(root) and common.is_relative_to(root) and git_dir.is_dir():
+		return git_dir, common
+	return None
+
+
+def _read_head(git_dir: Path, common: Path) -> str | None:
+	"""Returns the commit HEAD names, read from the files of the git directory without git."""
+	try:
+		head = (git_dir / "HEAD").read_text(encoding="utf-8").strip()
+	except (OSError, UnicodeDecodeError):
+		return None
+	if head.startswith("ref:"):
+		head = _read_ref(common, head.removeprefix("ref:").strip()) or ""
+	return head if _OBJECT_ID.fullmatch(head) else None
+
+
+def _read_ref(common: Path, ref: str) -> str | None:
+	"""Returns the id a ref holds, from its own file or from packed-refs."""
+	if not ref.startswith("refs/") or ".." in ref.split("/"):
+		return None
+	try:
+		return (common / ref).read_text(encoding="utf-8").strip()
+	except (OSError, UnicodeDecodeError):
+		pass
+	try:
+		packed = (common / "packed-refs").read_text(encoding="utf-8")
+	except (OSError, UnicodeDecodeError):
+		return None
+	for line in packed.splitlines():
+		object_id, _, name = line.partition(" ")
+		if name == ref:
+			return object_id
+	return None
 
 
 def _diff_entries(workspace: Path, names: bytes) -> list[dict[str, object]]:

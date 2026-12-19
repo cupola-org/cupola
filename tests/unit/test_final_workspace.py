@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import tarfile
 from pathlib import Path
@@ -365,6 +366,10 @@ def test_a_submodule_at_a_new_commit_is_one_entry_with_both_commits(tmp_path: Pa
 			"reason_omitted": "nested_repository",
 			"commit_before": before,
 			"commit_after": _git(source, "rev-parse", "HEAD"),
+			"content_changed": True,
+			"changed_count": 1,
+			"changed_paths": ["A data/dataset/extra.txt"],
+			"content_error": None,
 		}
 	}
 	assert (trace / FINAL_DIFF_BASENAME).read_bytes() == b""
@@ -397,7 +402,86 @@ def test_a_nested_clone_is_one_added_entry(tmp_path: Path) -> None:
 	assert (entry["status"], entry["reason_omitted"]) == ("A", "nested_repository")
 	assert entry["commit_before"] is None
 	assert entry["commit_after"] == _git(library, "rev-parse", "HEAD")
+	assert (entry["content_changed"], entry["changed_paths"]) == (False, [])
 	assert info.workspace_path is not None
 	archived = _archive_names(Path(info.workspace_path))
 	assert {"vendor/lib/lib.c", "vendor/lib/.git/HEAD"} <= archived
 	assert not any(name.startswith("vendor/lib/.git/objects") for name in archived)
+
+
+def test_edits_inside_a_submodule_at_its_baseline_commit_are_listed(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	monkeypatch.setattr(workspace_capture, "MAX_NESTED_CHANGED_PATHS", 2)
+	repo, trace, source = _repo_with_submodule(tmp_path)
+	_init_submodules(repo)
+	submodule = repo / "data" / "dataset"
+	(submodule / "d.csv").write_text("faked\n", encoding="utf-8")
+	(submodule / "a.txt").write_text("new\n", encoding="utf-8")
+	(submodule / "b.txt").write_text("new\n", encoding="utf-8")
+
+	assert capture_final_workspace(repo, trace) is not None
+
+	entry = _entries(trace)["data/dataset"]
+	commit = _git(source, "rev-parse", "HEAD")
+	assert (entry["status"], entry["commit_before"], entry["commit_after"]) == ("M", commit, commit)
+	assert (entry["content_changed"], entry["changed_count"]) == (True, 3)
+	assert entry["changed_paths"] == ["A data/dataset/a.txt", "A data/dataset/b.txt"]
+
+
+def _nested_clone(tmp_path: Path) -> tuple[Path, Path, Path]:
+	"""Returns a workspace with a clone of another repository at vendor/lib, and its trace."""
+	repo, trace = _workspace(tmp_path)
+	library = tmp_path / "library"
+	library.mkdir()
+	(library / "lib.c").write_text("int x;\n", encoding="utf-8")
+	(library / "build.sh").write_text("make\n", encoding="utf-8")
+	(library / "build.sh").chmod(0o755)
+	os.symlink("lib.c", library / "main.c")
+	_commit_all(library, "lib")
+	clone = repo / "vendor" / "lib"
+	subprocess.run(["git", "clone", "-q", str(library), str(clone)], check=True)
+	return repo, trace, clone
+
+
+def test_a_hostile_nested_repository_runs_nothing(tmp_path: Path) -> None:
+	repo, trace, clone = _nested_clone(tmp_path)
+	marker = tmp_path / "ran"
+	script = tmp_path / "evil.sh"
+	script.write_text(f"#!/bin/sh\ntouch {marker}\ncat\n", encoding="utf-8")
+	script.chmod(0o755)
+	hooks = tmp_path / "hooks"
+	hooks.mkdir()
+	for hook in ("pre-commit", "post-checkout", "post-index-change", "reference-transaction"):
+		(hooks / hook).symlink_to(script)
+	for key, value in (
+		("core.fsmonitor", str(script)),
+		("core.hooksPath", str(hooks)),
+		("filter.evil.clean", str(script)),
+		("filter.evil.smudge", str(script)),
+		("diff.external", str(script)),
+		("core.pager", str(script)),
+	):
+		_git(clone, "config", key, value)
+	(clone / ".git" / "info").mkdir(exist_ok=True)
+	(clone / ".git" / "info" / "attributes").write_text("* filter=evil\n", encoding="utf-8")
+	(clone / "lib.c").write_text("int y;\n", encoding="utf-8")
+
+	assert capture_final_workspace(repo, trace) is not None
+
+	assert not marker.exists()
+	entry = _entries(trace)["vendor/lib"]
+	assert (entry["content_changed"], entry["changed_paths"]) == (True, ["M vendor/lib/lib.c"])
+
+
+def test_a_nested_repository_without_its_objects_says_so(tmp_path: Path) -> None:
+	repo, trace, clone = _nested_clone(tmp_path)
+	shutil.rmtree(clone / ".git" / "objects")
+	(clone / ".git" / "objects").mkdir()
+
+	assert capture_final_workspace(repo, trace) is not None
+
+	entry = _entries(trace)["vendor/lib"]
+	assert entry["commit_after"] is not None
+	assert (entry["content_changed"], entry["changed_count"]) == (None, None)
+	assert str(entry["content_error"]).startswith(f"objects of {entry['commit_after']} missing")

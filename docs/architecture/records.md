@@ -513,13 +513,24 @@ A JSON list, one entry per changed file, sorted by path.
 | `in_diff` | whether `final.diff` holds the change |
 | `reason_omitted` | why the diff leaves it out: `secret_pattern`, `over_cap` (over 10 MiB) or `nested_repository`; null when it is there |
 | `commit_before` | only for a nested repository: the commit the starting commit records for it as a submodule; null for any other nested repository |
-| `commit_after` | only for a nested repository: the commit it has checked out after the run; null when git cannot tell |
+| `commit_after` | only for a nested repository: the commit it has checked out after the run; null when its `HEAD` cannot be read |
+| `content_changed` | only for a nested repository: whether its files differ from `commit_after`; null when that could not be checked |
+| `changed_count` | only for a nested repository: how many of its files were added, modified or deleted since `commit_after`; null when that could not be checked |
+| `changed_paths` | only for a nested repository: up to 100 of those files, each as `A`, `M` or `D` and its path in the workspace |
+| `content_error` | only for a nested repository: why its files could not be checked, such as objects missing from a shallow or partial clone; null when they were |
 
-A nested repository is one entry with a null `size` and `sha256`, and its files
-are not listed. Its status is `A` when the starting commit has nothing at its
-path and `M` otherwise. A submodule still at the commit the starting commit
-records is left out, even if files inside it changed, so look in
-`final_workspace.tar.zst` for those.
+A nested repository is one entry with a null `size` and `sha256`. Its status is
+`A` when the starting commit has nothing at its path and `M` otherwise. A
+submodule still at the commit the starting commit records is left out only when
+its files all match that commit.
+
+Cupola checks a nested repository without running git in it, since the agent
+controls its settings, hooks and attributes. It reads `HEAD` from the files of
+its git directory, lists the tree of that commit with a scratch repository that
+only borrows its objects, and compares the files on disk with the ids in that
+tree by hashing them the way git does. A file that git converted on checkout,
+such as one with changed line endings, counts as modified, and a git directory
+outside the workspace is not read, which leaves `content_changed` null.
 
 ### 23. `final_workspace.tar.zst`
 
