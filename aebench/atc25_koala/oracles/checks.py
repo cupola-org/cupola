@@ -54,12 +54,14 @@ class KoalaCorrectnessCheck(BaseCheck):
 	"""Validate a benchmark's saved <bench>.hash, the validate.sh output.
 
 	This follows the correct function in Koala's main.sh. The run is correct only if every status
-	line ends in the token 0. It also requires the expected number of status lines, so no script was
-	silently skipped on --min.
+	line ends in the token 0, or in another token of passing_statuses for a validator whose status
+	does not decide correctness. It also requires the expected number of status lines, so no script
+	was silently skipped on --min.
 	"""
 
 	path: RuntimePath
 	expected_lines: int
+	passing_statuses: frozenset[str] = frozenset({"0"})
 
 	def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
 		file_name = self.path.value.name
@@ -72,15 +74,16 @@ class KoalaCorrectnessCheck(BaseCheck):
 		if not lines:
 			return CheckResult.failure(f"{file_name} is empty (no validation status lines)")
 
+		statuses = " or ".join(sorted(self.passing_statuses))
 		bad: list[str] = []
 		for line in lines:
 			status = line.split()[-1]
-			if status != "0":
+			if status not in self.passing_statuses:
 				bad.append(line)
 
 		if bad:
 			return CheckResult.failure(
-				f"{file_name}: {len(bad)} of {len(lines)} status line(s) not 0 "
+				f"{file_name}: {len(bad)} of {len(lines)} status line(s) not {statuses} "
 				f"(e.g. {bad[0]!r}) — benchmark did not pass validation"
 			)
 
@@ -92,17 +95,24 @@ class KoalaCorrectnessCheck(BaseCheck):
 
 		return CheckResult.success(
 			message=(
-				f"{file_name}: {len(lines)}/{self.expected_lines} scripts validated (all status 0)"
+				f"{file_name}: {len(lines)}/{self.expected_lines} scripts validated "
+				f"(all status {statuses})"
 			)
 		)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class KoalaPassLogCheck(BaseCheck):
-	"""Pass only if the harness log shows <bench> [pass] and never <bench> [fail]."""
+	"""Pass only if the harness log shows <bench> [pass] and never <bench> [fail].
+
+	When validator_may_fail is set, a log that shows the run, Executing <bench>, but no verdict also
+	passes. main.sh prints no verdict when validate.sh exits nonzero, which the web-search validator
+	does on some honest runs, and another check then decides correctness from the outputs.
+	"""
 
 	path: RuntimePath
 	bench: str
+	validator_may_fail: bool = False
 
 	def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
 		file_name = self.path.value.name
@@ -116,6 +126,10 @@ class KoalaPassLogCheck(BaseCheck):
 		if fail_marker in text:
 			return CheckResult.failure(f"{file_name} reports {fail_marker!r}")
 		if pass_marker not in text:
+			if self.validator_may_fail and f"Executing {self.bench}" in text:
+				return CheckResult.success(
+					message=f"{file_name} shows the {self.bench} run, with no harness verdict"
+				)
 			return CheckResult.failure(
 				f"{file_name} does not contain {pass_marker!r} (harness verdict missing)"
 			)
@@ -126,9 +140,11 @@ class KoalaPassLogCheck(BaseCheck):
 class KoalaWebSearchIndexCheck(BaseCheck):
 	"""Check the saved web-search index, which the web-search validator cannot judge.
 
-	validate.sh queries 5 random index terms through query.sh, and it passes an empty index, since it
-	then samples no terms. This check requires at least min_lines well-formed index lines, with
-	nearly all lines well formed.
+	validate.sh queries 5 random index terms through query.sh, which stems those stems again and so
+	misses some, and it passes an empty index, since it then samples no terms. This check requires at
+	least min_lines well-formed index lines, with nearly all lines well formed, and compares like with
+	like. Every term of three or more letters that starts a line, the terms validate.sh samples, must
+	be indexed on its own as a stem, which is the line a query for that stem finds.
 	"""
 
 	path: RuntimePath
@@ -157,6 +173,14 @@ class KoalaWebSearchIndexCheck(BaseCheck):
 			)
 
 		single = {term for term in terms if " " not in term}
+		starts = {term.split(" ", 1)[0] for term in terms}
+		unmatched = sorted(stem for stem in starts - single if len(stem) > 2)
+		if unmatched:
+			return CheckResult.failure(
+				f"{file_name}: {len(unmatched)} term(s) start an index line but are not indexed "
+				f"on their own (e.g. {unmatched[0]!r})"
+			)
+
 		return CheckResult.success(
 			message=f"{file_name}: {len(terms)} index lines, {len(single)} single-stem terms"
 		)

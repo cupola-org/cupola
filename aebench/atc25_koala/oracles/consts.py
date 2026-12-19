@@ -31,9 +31,13 @@ BENCHMARKS = (
 # the artifact's input generator makes weather pass, and the oracle does not reward that.
 OPTIONAL_BENCHMARKS = frozenset({"weather"})
 
-# The web-search validator samples 5 terms from its index, so an index left empty by a crashed
-# stemmer samples no terms and reports status 0. The oracle therefore also checks the saved index.
+# The web-search validator samples 5 terms from its index, which holds stems, and passes each one to
+# query.sh, which stems it again. The Porter stemmer is not idempotent, since reus becomes reu, so
+# about one honest run in ten reports status 1. An index left empty by a crashed stemmer samples no
+# terms and reports status 0. The oracle therefore accepts either status and checks the saved index
+# itself, where every term that starts a line must also be indexed on its own as a stem.
 WEB_SEARCH = "web-search"
+WEB_SEARCH_PASSING_STATUSES = frozenset({"0", "1"})
 # The --min run indexes 1000 pages into about 127000 lines of unigrams, bigrams and trigrams, so an
 # index with fewer than this many lines missed much of the input.
 WEB_SEARCH_MIN_INDEX_LINES = 50000
