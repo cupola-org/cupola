@@ -1070,7 +1070,10 @@ def _build_task_runtime_check_executor(
 			f"{runtime_result.runtime.mode!r}."
 		)
 
-	image = runtime_result.runtime.saved_image or runtime_result.runtime.image
+	saved_image = (
+		None if runtime_result.runtime.saved_image_deleted else runtime_result.runtime.saved_image
+	)
+	image = saved_image or runtime_result.runtime.image
 	if not image:
 		raise RuntimeError(
 			"Cannot build oracle runtime executor: task Docker runtime has no image."

@@ -310,6 +310,8 @@ class RuntimeInfo(_Model):
 	home: str | None = None
 	container_id: str | None = None
 	saved_image: str | None = None
+	# The saved image was deleted after the run, as keep_committed_snapshot = false asks.
+	saved_image_deleted: bool = False
 	container_stopped: bool = False
 	container_removed: bool = False
 	# docker commit failed or timed out, so the oracle had no snapshot to run in.

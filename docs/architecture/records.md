@@ -180,6 +180,7 @@ One JSON object per line, and one line for each run written to this directory.
 | `runtime.home` | the agent's home directory |
 | `runtime.container_id` | the Docker id of the agent's container |
 | `runtime.saved_image` | the image saved from the container after the agent; the oracle runs in it |
+| `runtime.saved_image_deleted` | whether that image was deleted after the run, as `--delete-image` asks |
 | `runtime.container_stopped` | whether the container was stopped |
 | `runtime.container_removed` | whether the container was deleted |
 | `runtime.snapshot_failed` | whether saving the container as an image failed |

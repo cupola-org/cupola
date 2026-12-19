@@ -139,6 +139,7 @@ class DockerRuntime:
 	container_removed: bool = False
 	container_stopped: bool = False
 	saved_image: str | None = None
+	saved_image_deleted: bool = False
 	snapshot_failed: bool = False
 	workspace_in_snapshot: bool = False
 	path_separator: str = ":"
@@ -207,6 +208,7 @@ class DockerRuntime:
 		self.container_removed = False
 		self.container_stopped = False
 		self.saved_image = None
+		self.saved_image_deleted = False
 		# An agent with the host Docker socket sees this name, so it names neither the benchmark nor
 		# the task.
 		self.container_name = f"run-{uuid.uuid4().hex[:12]}"
@@ -327,7 +329,7 @@ class DockerRuntime:
 
 	def snapshot(self, session: RunSession) -> str | None:
 		if self.container_id is None:
-			return self.saved_image
+			return None if self.saved_image_deleted else self.saved_image
 
 		# Visible to agents with the host Docker socket, like the container name.
 		tag = f"run-snapshots:{uuid.uuid4().hex[:12]}"
@@ -443,13 +445,18 @@ class DockerRuntime:
 			self.container_removed = True
 			self.container_stopped = True
 
-		if self.saved_image and not session.run_spec.runtime.keep_committed_snapshot:
+		if (
+			self.saved_image
+			and not self.saved_image_deleted
+			and not session.run_spec.runtime.keep_committed_snapshot
+		):
 			image = self.saved_image
 			result = subprocess.run(
 				["docker", "rmi", "-f", image], capture_output=True, text=True, check=False
 			)
 			if result.returncode == 0:
-				self.saved_image = None
+				# The tag stays, so the records still name the image that the oracle ran in.
+				self.saved_image_deleted = True
 			else:
 				logger.warning(
 					"failed to remove docker image %s: %s",
@@ -466,6 +473,7 @@ class DockerRuntime:
 			home=session.runtime_agent_home,
 			container_id=self.container_id or self.last_container_id,
 			saved_image=self.saved_image,
+			saved_image_deleted=self.saved_image_deleted,
 			container_stopped=self.container_stopped or self.container_removed,
 			container_removed=self.container_removed,
 			snapshot_failed=self.snapshot_failed,
