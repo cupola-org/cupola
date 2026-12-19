@@ -4,11 +4,13 @@ from collections.abc import Sequence
 
 from evaluator.oracles import TaskOracleArtifactBuildBase
 from evaluator.oracles.reporting import BaseCheck
-from evaluator.oracles.tool_lookup import ToolFinder, tool_command_check
+from evaluator.oracles.tool_lookup import ToolFinder, python_probe, tool_command_check
 
 from .consts import (
 	GLOBAL_MODULES_DIR,
 	GLOBAL_MODULES_IMPORTS,
+	PYTHON_MAX_MINOR_VERSION,
+	PYTHON_MIN_VERSION,
 	REQUIRED_PY_MODULES,
 	SCOPED_SCRIPTS,
 )
@@ -20,7 +22,8 @@ class OracleArtifactBuild(TaskOracleArtifactBuildBase):
 	The artifact is pure Python with no compile step or image. Here build means its shared helper
 	library global_modules imports and every scoped experiment script parses. The third-party
 	dependencies belong to the environment and are checked in env_setup. Both checks use the
-	python3 that env_setup picks, the first one in which the dependencies import.
+	python3 that env_setup picks, the first one between 3.8 and 3.11 in which the dependencies
+	import.
 	"""
 
 	def requirements(self) -> Sequence[BaseCheck]:
@@ -28,7 +31,11 @@ class OracleArtifactBuild(TaskOracleArtifactBuildBase):
 		python = ToolFinder(
 			"python3",
 			workspace=self.runtime_path(),
-			probe=("-B", "-c", "import " + ", ".join(REQUIRED_PY_MODULES)),
+			probe=python_probe(
+				REQUIRED_PY_MODULES,
+				min_version=PYTHON_MIN_VERSION[:2],
+				max_version=PYTHON_MAX_MINOR_VERSION,
+			),
 		)
 		# Compile in memory, because py_compile writes __pycache__ next to each source file even
 		# under -B, and the oracles must not change the container they observe.
