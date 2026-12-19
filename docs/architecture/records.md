@@ -136,6 +136,11 @@ Most runs without problems have no `infra.log`.
 | `phases[].status` | `success`, `error`, or `pending` (skipped after a failure, with `--oracle-fail-fast`) |
 | `phases[].summary` | the phase's short verdict, e.g. `all checks passed` |
 | `phases[].error` | what went wrong in the phase; null when it passed |
+| `phases[].checks` | one entry per check of the phase, in the order they ran; empty for a `pending` phase, a phase that raised, or a file written before Cupola kept checks |
+| `phases[].checks[].name` | the check's name, from the oracle |
+| `phases[].checks[].status` | `passed`, `failed`, or `warning` (an optional check that failed) |
+| `phases[].checks[].optional` | whether the check only informs, so its failure does not fail the phase |
+| `phases[].checks[].message` | the check's message, or its error when it raised, cut to 2000 characters |
 | `artifacts` | extra files named by the oracle; empty in current runs |
 | `error` | the failed phases, or the oracle's own error trace; null on success |
 
