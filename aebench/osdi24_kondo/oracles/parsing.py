@@ -66,6 +66,10 @@ _VERIFY_SECTIONS = (
 	"Verifying Lock Server (kondo)",
 )
 
+# The Kondo generator in local-dafny/Source/DafnyCore/Kondo starts every file it writes with this line.
+_AUTOGEN_HEADER = "/// This file is auto-generated from "
+_DAFNY_DECLARATION_RE = re.compile(r"^\s*(?:ghost\s+predicate|predicate|lemma)\b", re.MULTILINE)
+
 _SLOC_TOLERANCE = 5
 _SLOC_FIELDS = ("sync_spec", "manual_proof", "sync_proof")
 _SLOC_HEADER = ("protocol", *_SLOC_FIELDS)
@@ -325,4 +329,39 @@ class SlocReferenceCheck(BaseCheck):
 
 		return CheckResult.success(
 			message=f"all {matched} SLOC values match reference (tolerance +/- {self.tolerance})"
+		)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AutogenFileCheck(BaseCheck):
+	"""Requires a Dafny file that the Kondo generator wrote.
+
+	Attributes:
+		path: The generated file.
+		module: The Dafny module the generator puts in this kind of file, such as MessageInvariants.
+	"""
+
+	path: OraclePath
+	module: str
+
+	def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
+		"""Checks the generator's header line, the module and at least one predicate or lemma.
+
+		An empty file or one written by hand without the generator's header fails.
+		"""
+		try:
+			text = _read_runtime_text(self.path, label="generated file", executor=executor)
+		except ValueError as exc:
+			return CheckResult.failure(str(exc))
+		if not text.lstrip("﻿").startswith(_AUTOGEN_HEADER):
+			return CheckResult.failure(
+				f"{self.path} does not start with the Kondo generator header {_AUTOGEN_HEADER!r}"
+			)
+		if not re.search(rf"^module {re.escape(self.module)} \{{", text, re.MULTILINE):
+			return CheckResult.failure(f"{self.path} has no module {self.module}")
+		declarations = len(_DAFNY_DECLARATION_RE.findall(text))
+		if declarations == 0:
+			return CheckResult.failure(f"{self.path} declares no predicate or lemma")
+		return CheckResult.success(
+			f"module {self.module} with {declarations} predicates and lemmas"
 		)
