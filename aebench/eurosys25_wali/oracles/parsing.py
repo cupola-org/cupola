@@ -21,9 +21,17 @@ from .consts import BENCHMARK_APPS
 
 _CSV_HEADER = ("wall", "utime", "stime", "maxrss", "benchmark", "mode")
 _NUMERIC_FIELDS = _CSV_HEADER[:4]
-_BEGIN_RE = re.compile(r"^===== BEGIN ([A-Za-z0-9_-]+) =====$")
-_END_RE = re.compile(r"^===== END ([A-Za-z0-9_-]+) status=([0-9]+) =====$")
+# Section labels match in any case, and benchmark.log sections may say "MODE <mode>".
+_BEGIN_RE = re.compile(r"^===== BEGIN (?:MODE\s+)?([A-Za-z0-9_-]+) =====$", re.IGNORECASE)
+_END_RE = re.compile(
+	r"^===== END (?:MODE\s+)?([A-Za-z0-9_-]+) status=([0-9]+) =====$", re.IGNORECASE
+)
+# Verbose WALI logging (-v=5) prints "WALI: SC | name".
 _SYSCALL_RE = re.compile(r"WALI:\s+SC\s+\|\s+([A-Za-z0-9_]+)")
+# The pinned iwasm's --strace flag prints "pid, tid: name(args) = ret".
+_STRACE_RE = re.compile(r"(?<![\w,])\d+,\s*\d+:\s+([A-Za-z_][A-Za-z0-9_]*)\(")
+# The README and the task name sqlite3 SQLite.
+_SECTION_ALIASES = {"sqlite": "sqlite3"}
 _CTEST_RE = re.compile(r"\bTest\s+#(\d+):.*\bPassed\b")
 _BENCHMARK_MODES = ("native", "docker", "wali", "qemu", "docker-inner")
 
@@ -68,28 +76,40 @@ def _load_reference(path: Path) -> dict[str, object]:
 	return value
 
 
+def _section_name(label: str) -> str:
+	name = label.lower()
+	return _SECTION_ALIASES.get(name, name)
+
+
 def _parse_status_sections(text: str) -> dict[str, str]:
+	"""Parses BEGIN and END delimited sections into a dict from section name to body.
+
+	Names are lowercased and mapped through _SECTION_ALIASES. A section that appears again, as
+	after a rerun appended to the same log, replaces the earlier one, so the last run decides.
+
+	Raises:
+		ValueError: Sections nest or do not match, a section has no end marker, or the last run of
+			a section ended with a nonzero status.
+	"""
 	sections: dict[str, str] = {}
+	statuses: dict[str, str] = {}
 	current: str | None = None
 	body: list[str] = []
 
 	for line in text.splitlines():
 		if match := _BEGIN_RE.fullmatch(line.strip()):
-			name = match.group(1)
+			name = _section_name(match.group(1))
 			if current is not None:
 				raise ValueError(f"section {name!r} begins before {current!r} ends")
-			if name in sections:
-				raise ValueError(f"duplicate section {name!r}")
 			current, body = name, []
 			continue
 
 		if match := _END_RE.fullmatch(line.strip()):
-			name, status = match.groups()
+			name, status = _section_name(match.group(1)), match.group(2)
 			if current != name:
 				raise ValueError(f"section end {name!r} does not match {current!r}")
-			if status != "0":
-				raise ValueError(f"section {name!r} ended with status {status}")
 			sections[name] = "\n".join(body)
+			statuses[name] = status
 			current, body = None, []
 			continue
 
@@ -98,6 +118,9 @@ def _parse_status_sections(text: str) -> dict[str, str]:
 
 	if current is not None:
 		raise ValueError(f"section {current!r} has no end marker")
+	for name, status in statuses.items():
+		if status != "0":
+			raise ValueError(f"section {name!r} ended with status {status}")
 	return sections
 
 
@@ -136,7 +159,7 @@ class PortabilityLogCheck(BaseCheck):
 			body = sections[app]
 			if signature not in body:
 				failures.append(f"{app}: missing output signature {signature!r}")
-			syscalls = frozenset(_SYSCALL_RE.findall(body))
+			syscalls = frozenset(_SYSCALL_RE.findall(body)) | frozenset(_STRACE_RE.findall(body))
 			if len(syscalls) < 5:
 				failures.append(f"{app}: only {len(syscalls)} distinct WALI syscalls traced")
 
