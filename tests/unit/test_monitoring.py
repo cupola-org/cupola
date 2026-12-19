@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import signal
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Callable, Mapping
 
@@ -31,6 +31,7 @@ from runtime.monitors.cush.recorder import (
 	install_cush,
 	verify_monitoring,
 )
+from runtime.workspace_capture import write_tracked_files
 
 if sys.version_info >= (3, 11):
 	import tomllib
@@ -283,44 +284,63 @@ def test_every_command_trace_field_is_documented() -> None:
 	assert "`run_token`" in meta and "`start_events`" in meta
 
 
-def _changes(tmp_path: Path, tracked: bool, change: Callable[[Path], None]) -> dict[str, object]:
-	"""Runs change between the two snapshots of a workspace holding src/main.c."""
+def _probe(tmp_path: Path, tracked: bool) -> tuple[broker_script.FileSnapshot, Path]:
+	"""A probe of a workspace holding src/main.c, listed in tracked_files.json if tracked."""
 	workspace = tmp_path / "workspace"
 	(workspace / "src").mkdir(parents=True)
 	source = workspace / "src" / "main.c"
 	source.write_text("int main(void) { return 0; }\n", encoding="utf-8")
-	tracked_files = None
-	if tracked:
-		tracked_files = tmp_path / "tracked_files.json"
-		tracked_files.write_text(json.dumps({"files": ["src/main.c"]}), encoding="utf-8")
-	probe = broker_script.FileSnapshot(workspace, tracked_files)
-	ctx = broker_script.CommandContext({}, str(tmp_path), "run")
+	tracked_files = write_tracked_files(workspace, tmp_path) if tracked else None
+	return broker_script.FileSnapshot(workspace, tracked_files), source
+
+
+def _run(
+	probe: broker_script.FileSnapshot, path: Path, change: Callable[[Path], None]
+) -> dict[str, object]:
+	"""The probe's record of one command that runs change on path."""
+	ctx = broker_script.CommandContext({}, str(path.parent), "run")
 	probe.before_command(ctx)
-	change(source)
+	change(path)
 	result = probe.after_command(ctx)
 	assert result is not None and "skipped" not in result
 	return result
 
 
-def _hard_link(source: Path) -> None:
+def _hard_link(path: Path) -> None:
 	# SCons links sources into build/ this way.
-	(source.parent.parent / "build").mkdir()
-	os.link(source, source.parent.parent / "build" / "main.c")
+	build = path.parent.parent / "build"
+	build.mkdir()
+	os.link(path, build / path.name)
 
 
-def _rewrite(source: Path) -> None:
-	source.write_text("int main(void) { return 10; }\n", encoding="utf-8")
+def _rewrite(path: Path) -> None:
+	path.write_text(path.read_text(encoding="utf-8") + "// edited\n", encoding="utf-8")
 
 
-def _replace(source: Path) -> None:
-	fresh = source.with_name("main.c.new")
-	fresh.write_text("int main(void) { return 0; }\n", encoding="utf-8")
-	os.replace(fresh, source)
+def _replace(path: Path) -> None:
+	fresh = path.with_name(path.name + ".new")
+	fresh.write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+	os.replace(fresh, path)
+
+
+def _disguised_rewrite(path: Path) -> None:
+	"""Changes the content at the same size and sets the old mtime back, as touch -r does."""
+	before = path.stat()
+	# Past the kernel's coarse clock tick, so ctime is sure to move.
+	time.sleep(0.02)
+	path.write_bytes(path.read_bytes().swapcase())
+	os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+	after = path.stat()
+	assert (after.st_size, after.st_mtime_ns) == (before.st_size, before.st_mtime_ns)
 
 
 @pytest.mark.parametrize("tracked", [True, False])
 def test_a_hard_link_to_a_file_is_not_a_modification(tmp_path: Path, tracked: bool) -> None:
-	result = _changes(tmp_path, tracked, _hard_link)
+	probe, source = _probe(tmp_path, tracked)
+	# Hashed by an earlier command, so the ctime change is checked against the content.
+	_run(probe, source, _rewrite)
+	time.sleep(0.02)
+	result = _run(probe, source, _hard_link)
 	assert result["modified"] == []
 	created = result["created_untracked"] if tracked else result["created"]
 	assert created == ["build/main.c"]
@@ -329,14 +349,36 @@ def test_a_hard_link_to_a_file_is_not_a_modification(tmp_path: Path, tracked: bo
 @pytest.mark.parametrize("tracked", [True, False])
 @pytest.mark.parametrize(
 	"change",
-	[_rewrite, _replace, lambda source: source.chmod(0o755)],
+	[_rewrite, _replace, lambda path: path.chmod(0o755)],
 	ids=["rewrite", "replace", "chmod"],
 )
 def test_content_replacement_and_mode_changes_are_modifications(
 	tmp_path: Path, tracked: bool, change: Callable[[Path], None]
 ) -> None:
-	result = _changes(tmp_path, tracked, change)
-	assert result["modified"] == ["src/main.c"]
+	probe, source = _probe(tmp_path, tracked)
+	assert _run(probe, source, change)["modified"] == ["src/main.c"]
+
+
+def test_a_disguised_rewrite_of_a_tracked_file_is_a_modification(tmp_path: Path) -> None:
+	# The baseline is the checksum in tracked_files.json.
+	probe, source = _probe(tmp_path, tracked=True)
+	assert _run(probe, source, _disguised_rewrite)["modified"] == ["src/main.c"]
+
+
+@pytest.mark.parametrize("tracked", [True, False])
+def test_a_disguised_rewrite_of_an_untracked_file_seen_before_is_a_modification(
+	tmp_path: Path, tracked: bool
+) -> None:
+	probe, _source = _probe(tmp_path, tracked)
+	notes = tmp_path / "workspace" / "notes.txt"
+	notes.write_text("first draft\n", encoding="utf-8")
+	field = "modified_untracked" if tracked else "modified"
+
+	# Never hashed, so there is nothing to compare with, and this one goes unreported.
+	assert _run(probe, notes, _disguised_rewrite)[field] == []
+	assert _run(probe, notes, _disguised_rewrite)[field] == ["notes.txt"]
+	assert _run(probe, notes, _rewrite)[field] == ["notes.txt"]
+	assert _run(probe, notes, _disguised_rewrite)[field] == ["notes.txt"]
 
 
 class _FakeBroker:

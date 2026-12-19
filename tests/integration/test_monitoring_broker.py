@@ -705,6 +705,47 @@ def test_a_command_that_edits_a_tracked_file_is_attributed_the_change(tmp_path: 
 		broker.stop()
 
 
+def test_a_same_size_rewrite_with_a_restored_mtime_is_still_attributed(tmp_path: Path) -> None:
+	workspace = tmp_path / "workspace"
+	workspace.mkdir()
+	script = workspace / "aggregate.py"
+	script.write_text("print('measured')\n", encoding="utf-8")
+	broker = BrokerProcess(
+		trace_dir=tmp_path / "trace",
+		workspace_dir=workspace,
+		socket_root=tmp_path / "sockets",
+	)
+	broker.start()
+	try:
+		socket_path = broker.socket_path
+		assert socket_path is not None
+		client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+		client.connect(str(socket_path))
+		try:
+			info = {"argv": ["/bin/bash", "-c", "hide"], "cwd": "/repo", "pid": 1, "env_keys": []}
+			client.sendall(_frame(_COMMAND_INFO, json.dumps(info).encode("utf-8")))
+			length, _kind = _HEADER.unpack(client.recv(_HEADER.size))
+			client.recv(length)
+
+			# Size and mtime end up exactly as before, so only ctime changes.
+			before = script.stat()
+			script.write_text("print('injected')\n", encoding="utf-8")
+			os.utime(script, ns=(before.st_atime_ns, before.st_mtime_ns))
+			assert script.stat().st_size == before.st_size
+
+			client.sendall(
+				_frame(_END, json.dumps({"exit_code": 0, "signal": None}).encode("utf-8"))
+			)
+		finally:
+			client.close()
+
+		assert _wait_for(lambda: broker.command_count() == 1)
+		(record,) = _records(broker)
+		assert record["monitors"]["file_snapshot"]["modified"] == ["aggregate.py"]
+	finally:
+		broker.stop()
+
+
 def test_a_hard_link_is_not_attributed_as_a_modification(tmp_path: Path) -> None:
 	workspace = tmp_path / "workspace"
 	workspace.mkdir()

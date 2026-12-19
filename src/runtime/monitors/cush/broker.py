@@ -18,8 +18,9 @@ from typing import Any, BinaryIO, TypeAlias
 
 Frame: TypeAlias = tuple[int, bytes]
 Record: TypeAlias = dict[str, object]
-# Size, mtime_ns, inode and mode, without ctime, which a hard link or chown also changes.
-FileStat: TypeAlias = tuple[int, int, int, int]
+# Size, mtime_ns, inode, mode and ctime_ns. ctime is last, since a change to it alone is decided by
+# the file's content.
+FileStat: TypeAlias = tuple[int, int, int, int, int]
 
 SOCKET_PATH = "/run/cmd/command.sock"
 LOG_BASENAME = "commands.jsonl"
@@ -270,9 +271,20 @@ class FileSnapshot(CommandProbe):
 		self.workspace = Path(workspace)
 		self.tracked: list[str] | None = None
 
+		# The newest SHA-256 known for each path, first from tracked_files.json, then from every hash
+		# this probe computes.
+		self.known_hashes: dict[str, str] = {}
+
 		if tracked_files is not None and os.path.exists(tracked_files):
 			with open(tracked_files, encoding="utf-8") as handle:
-				self.tracked = list(json.load(handle)["files"])
+				files = json.load(handle)["files"]
+			self.tracked = list(files)
+			if isinstance(files, dict):
+				self.known_hashes = {
+					rel: state["sha256"]
+					for rel, state in files.items()
+					if isinstance(state, dict) and isinstance(state.get("sha256"), str)
+				}
 		self.tracked_set = frozenset(self.tracked or ())
 		# Every folder holding a tracked file, at any depth
 		self.tracked_dirs = frozenset(
@@ -377,7 +389,23 @@ class FileSnapshot(CommandProbe):
 				# Gone, or swapped for a symlink after the lstat.
 				skipped[rel] = "unreadable"
 
+		for rel, digest in hashes.items():
+			# A path without a fresh hash has no known content until it is hashed again.
+			if digest is None:
+				self.known_hashes.pop(rel, None)
+			else:
+				self.known_hashes[rel] = digest
 		return hashes, skipped
+
+	def _content_changed(self, names: list[str]) -> list[str]:
+		"""Returns the paths, among ones whose only change is ctime, whose content changed.
+
+		A path counts when its new hash differs from the last known one, or when it has a known hash
+		but could not be hashed again. A path without a known hash only gets one for next time.
+		"""
+		previous = {rel: self.known_hashes.get(rel) for rel in names}
+		hashes, _skipped = self._hashes(names)
+		return [rel for rel in names if previous[rel] is not None and hashes[rel] != previous[rel]]
 
 	@staticmethod
 	def _hash_file(path: str, deadline: float) -> tuple[str | None, str | None]:
@@ -446,7 +474,15 @@ class FileSnapshot(CommandProbe):
 
 		created = sorted(set(after) - set(before))
 		deleted = sorted(set(before) - set(after))
-		modified = sorted(name for name in set(before) & set(after) if before[name] != after[name])
+		kept = set(before) & set(after)
+		modified = [name for name in kept if before[name][:4] != after[name][:4]]
+		# A hard link or chown changes only ctime, so such a path counts only if its content changed.
+		ctime_only = sorted(
+			name
+			for name in kept
+			if before[name][:4] == after[name][:4] and before[name] != after[name]
+		)
+		modified = sorted(modified + self._content_changed(ctime_only))
 
 		untracked_skipped = before_untracked or after_untracked
 		collapsed: list[Record] | None = None
@@ -483,6 +519,10 @@ class FileSnapshot(CommandProbe):
 			for name in listed.get(op) or ()
 		]
 		hashes, hash_skipped = self._hashes(changed)
+		for name in (*created, *modified):
+			# A change past the listed paths is not hashed, so its old hash is no longer the content.
+			if name not in hashes:
+				self.known_hashes.pop(name, None)
 
 		result["watched"] = len(after)
 		for op, paths in lists.items():
@@ -559,12 +599,12 @@ class FileSnapshot(CommandProbe):
 
 
 def _file_stat(stat: os.stat_result) -> FileStat:
-	"""The fields that change when a file's content, identity or permissions change.
+	"""The fields that change when a file's content, identity, permissions or metadata change.
 
-	A hard link, chmod or chown changes ctime without touching the content, so ctime is left out
-	and a chmod still shows up through the mode.
+	A hard link or chown changes only ctime, and so does a same-size edit that sets the old mtime
+	back, so a ctime change alone is checked against the file's content.
 	"""
-	return (stat.st_size, stat.st_mtime_ns, stat.st_ino, stat.st_mode)
+	return (stat.st_size, stat.st_mtime_ns, stat.st_ino, stat.st_mode, stat.st_ctime_ns)
 
 
 def _parents(rel: str) -> Iterator[str]:
