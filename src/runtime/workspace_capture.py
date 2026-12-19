@@ -18,7 +18,7 @@ import subprocess
 import tarfile
 import tempfile
 import traceback
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -160,12 +160,15 @@ def capture_final_workspace(
 	workspace: Path,
 	trace_dir: Path,
 	secrets: Mapping[str, str] | None = None,
+	removed_before_run: Sequence[str] = (),
 ) -> FinalContentInfo | None:
 	"""Writes final.diff against the baseline commit, final_files.json and an archive.
 
 	The archive does not depend on the diff, so a failure of one leaves the other in place, and
 	the returned error field says what failed. Values of secrets are replaced with
-	[REDACTED:<NAME>] in the diff and the error.
+	[REDACTED:<NAME>] in the diff and the error. Cupola deleted the removed_before_run paths before
+	the agent started, so their absence is left out of the diff, and a file the agent wrote there
+	again shows only where it differs from the commit.
 	"""
 	try:
 		recorded = json.loads((trace_dir / TRACKED_FILES_BASENAME).read_text(encoding="utf-8"))
@@ -178,7 +181,9 @@ def capture_final_workspace(
 
 	errors: list[str] = []
 	try:
-		info = _write_final_diff(workspace, trace_dir, recorded, objects, secrets)
+		info = _write_final_diff(
+			workspace, trace_dir, recorded, objects, secrets, set(removed_before_run)
+		)
 	except Exception as error:
 		message, trace = describe_failure(error, secrets)
 		logger.warning("failed to write the final diff of %s\n%s", workspace, trace)
@@ -215,6 +220,7 @@ def _write_final_diff(
 	recorded: Mapping[str, Any],
 	objects: Path,
 	secrets: Mapping[str, str] | None,
+	removed_before_run: set[str],
 ) -> FinalContentInfo:
 	"""Writes final.diff and final_files.json.
 
@@ -249,12 +255,14 @@ def _write_final_diff(
 			)
 		# git refuses paths inside a nested repository, which final_files.json lists as one entry.
 		walls = set(nested) | (set(gitlinks) - set(gone))
-		# Present files are staged. Baseline files gone from the workspace are removed.
-		staged = sorted(
+		# Present files are staged. Baseline files gone from the workspace are removed, unless
+		# Cupola removed them before the run.
+		missing = {
 			rel
-			for rel in set(changed) | (baseline - set(gone) - set(present) - set(omitted))
-			if not _is_under(rel, walls)
-		)
+			for rel in baseline - set(gone) - set(present) - set(omitted)
+			if not _is_under(rel, removed_before_run)
+		}
+		staged = sorted(rel for rel in set(changed) | missing if not _is_under(rel, walls))
 		if staged:
 			git(
 				"add",

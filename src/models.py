@@ -237,6 +237,32 @@ class InstructionsConfig(_Model):
 		return self
 
 
+class PrepareConfig(_Model):
+	"""Changes Cupola makes to the prepared workspace before the agent starts.
+
+	Attributes:
+		remove: Workspace paths to delete, such as result files the repository commits, so a
+			result the oracle finds was made during the run.
+	"""
+
+	remove: list[str] = Field(default_factory=list)
+
+	@model_validator(mode="after")
+	def _validate_fields(self) -> "PrepareConfig":
+		normalized: list[str] = []
+		for item in self.remove:
+			path = PurePosixPath(item.strip())
+			# The workspace's .git holds the baseline the final workspace capture diffs against.
+			if path.is_absolute() or not path.parts or {"..", ".git"} & set(path.parts):
+				raise ValueError(
+					f"run.prepare.remove entry {item!r} must be a relative path inside the "
+					"workspace and outside .git"
+				)
+			normalized.append(path.as_posix())
+		self.remove = normalized
+		return self
+
+
 class PromptConfig(_Model):
 	profile: PromptProfile = Field(default=PromptProfile(DEFAULT_PROMPT_PROFILE))
 	append: str | None = None
@@ -257,6 +283,7 @@ class RunConfig(_Model):
 		default_factory=ArtifactRequirementsConfig
 	)
 	prompt: PromptConfig = Field(default_factory=PromptConfig)
+	prepare: PrepareConfig = Field(default_factory=PrepareConfig)
 	goal: Goal | None = None
 
 	@model_validator(mode="after")

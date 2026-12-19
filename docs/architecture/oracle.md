@@ -20,6 +20,8 @@ BaseCheck                        (abstract, in oracles/reporting.py)
     ├── ListSimilarityCheck
     ├── ElementwiseEqualityCheck
     ├── ElementwiseSimilarityThresholdCheck
+    ├── WrittenDuringRunCheck    (this and the next in oracles/freshness.py)
+    ├── NoShippedCopiesCheck
     └── ... (custom checks for specific tasks)
 
 _OraclePhaseBase                 (abstract, in oracles/bases.py)
@@ -106,6 +108,8 @@ The built-in checks are in `oracles/checks.py`, and any phase can use any of the
 | `ElementwiseEqualityCheck` | checks that two number sequences are equal at every position |
 | `ElementwiseSimilarityThresholdCheck` | checks that every pair of elements has a similarity of at least `threshold` |
 
+When the upstream repository commits the outputs that the oracle compares with `refs/`, the comparison passes before the agent runs anything. For such outputs, list them in `[run.prepare] remove` of `task.toml` (see [Adding a task](../howtos/add_task.md)) and add a `WrittenDuringRunCheck` (in `oracles/freshness.py`), which fails if the file was last modified before the agent started (`runtime_result.started_at`), e.g., after the agent restored it from git. It reads the modification time in whole seconds and fails when the oracle runs without a run result, and since a `touch` of the file also passes it, it shows only that the file changed during the run. When the artifact ships its outputs in an archive or a second repository, a `NoShippedCopiesCheck` fails if any output is byte for byte a shipped copy, given the SHA-256 of each shipped file, which you compute once and keep in `refs/`.
+
 ### Tools outside the default PATH
 
 An agent may install a tool where a reviewer would accept it but where a bare command on the default PATH does not find it, e.g., a project venv in `<workspace>/.venv` or .NET in `~/.dotnet`. `oracles/tool_lookup.py` finds such tools through the check's executor. It searches these locations in order, and the first one that holds the tool wins:
@@ -136,7 +140,7 @@ The oracle score is the number of phases that passed, out of the `expected_score
 cupola task oracle aebench/eurosys25_egwalker --workspace-dir <workspace>
 ```
 
-It checks the workspace on this machine (the task directory if you leave out `--workspace-dir`) and writes its results to `--output-dir` (the task's `output/` directory by default).
+It checks the workspace on this machine (the task directory if you leave out `--workspace-dir`) and writes its results to `--output-dir` (the task's `output/` directory by default). With no run result, a `WrittenDuringRunCheck` fails there.
 
 To rescore a finished run, pass its run directory with `--run`. The checks then run in the image Cupola saved when the agent stopped, and the result goes into the run directory as `oracle_rescore_<UTC time>.json` (see [run_benchmark.md](../howtos/run_benchmark.md#rescore-a-run)).
 
