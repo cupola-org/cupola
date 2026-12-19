@@ -10,12 +10,21 @@ id = "asplos25_golf"
 
 [run.instructions]
 path = "README.md"
+required_evidence = [
+"Build the golf image with `./run.sh` or `docker build -t golf --target golf .` from the repo root, so the image is tagged `golf`.",
+"Copy `results`, `results-perf.csv` and `results.tex` from /usr/app/tester in the golf image to the artifact directory root.",
+]
 
 [run.runtime]
 mode = "docker"
 timeout_ms = 14400000
 gpu = false
 interactive = false
+
+# run.sh builds and runs the golf image with the host Docker daemon.
+[run.artifact_requirements]
+docker = true
+compose = false
 
 [run.prompt]
 profile = "artifact-eval-v1"
