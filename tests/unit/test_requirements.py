@@ -11,6 +11,7 @@ from evaluator.oracles import checks
 from evaluator.oracles.bases import TaskOracleEnvSetupBase
 from evaluator.oracles.process import ProcResult
 from evaluator.oracles.reporting import Check, CheckResult, build_oracle_report
+from models import ArtifactMode
 
 
 @dataclass
@@ -150,18 +151,27 @@ def test_build_oracle_report_passes_phase_executor_to_callable() -> None:
 	assert seen == [executor]
 
 
+def _test_oracle(
+	tmp_path: Path,
+	executors: dict[str, FakeExecutor],
+	artifact_mode: ArtifactMode = ArtifactMode.LOCAL,
+) -> _TestOracle:
+	context = SimpleNamespace(
+		task_dir=tmp_path / "task",
+		artifact_dir=tmp_path / "task" / "artifact",
+		workspace_dir=tmp_path / "workspace",
+		output_dir=tmp_path / "output",
+		artifact_mode=artifact_mode,
+		runtime_registry=_FakeRegistry(executors),
+		oracle_phase_targets=SimpleNamespace(target_for_phase=lambda _phase: "phase"),
+	)
+	return _TestOracle(context=context, logger=logging.getLogger(__name__))  # type: ignore[arg-type]
+
+
 def test_oracle_check_target_defaults_and_explicit_override(tmp_path: Path) -> None:
 	phase = FakeExecutor(exists=False, is_file=False)
 	alternate = FakeExecutor(exists=True, is_file=True)
-	context = SimpleNamespace(
-		task_dir=tmp_path / "task",
-		artifact_dir=tmp_path / "artifact",
-		workspace_dir=tmp_path / "workspace",
-		output_dir=tmp_path / "output",
-		runtime_registry=_FakeRegistry({"phase": phase, "alternate": alternate}),
-		oracle_phase_targets=SimpleNamespace(target_for_phase=lambda _phase: "phase"),
-	)
-	oracle = _TestOracle(context=context, logger=logging.getLogger(__name__))  # type: ignore[arg-type]
+	oracle = _test_oracle(tmp_path, {"phase": phase, "alternate": alternate})
 
 	default_check = oracle.path_check(
 		name="default", path=Path("README.md"), kind=checks.PathKind.FILE
@@ -178,3 +188,18 @@ def test_oracle_check_target_defaults_and_explicit_override(tmp_path: Path) -> N
 	assert targeted_check.check(phase).ok is True  # type: ignore[arg-type]
 	with pytest.raises(KeyError):
 		oracle.executor_for("missing")
+
+
+@pytest.mark.parametrize("mode", [ArtifactMode.LOCAL, ArtifactMode.OVERLAY])
+def test_artifact_path_for_local_artifact(tmp_path: Path, mode: ArtifactMode) -> None:
+	oracle = _test_oracle(tmp_path, {}, artifact_mode=mode)
+
+	assert oracle.artifact_path("data") == (tmp_path / "task" / "artifact" / "data").resolve()
+
+
+def test_artifact_path_raises_for_upstream_artifact(tmp_path: Path) -> None:
+	oracle = _test_oracle(tmp_path, {}, artifact_mode=ArtifactMode.UPSTREAM)
+
+	with pytest.raises(RuntimeError, match=r"artifact_mode = \"upstream\".*workspace_path\(\)"):
+		oracle.artifact_path("README.md")
+	assert oracle.workspace_path("README.md") == (tmp_path / "workspace" / "README.md").resolve()

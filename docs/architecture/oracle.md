@@ -58,6 +58,8 @@ self.task_path("oracles")          # task_dir / "oracles"
 self.output_path("results.json")   # output_dir / "results.json"
 ```
 
+`artifact_path()` raises `RuntimeError` unless the task's `artifact_mode` is `local` or `overlay`, since an upstream task has no artifact in `artifact_dir`.
+
 ## 4. Phase discovery
 
 The discovery system (`oracles/discovery.py`) imports every `.py` file from the task's `oracles/` directory, finds concrete subclasses of the four base classes, and sorts them by priority:

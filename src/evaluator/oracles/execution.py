@@ -248,6 +248,7 @@ def run_oracle(
 			artifact_dir=artifact_dir,
 			workspace_dir=resolved_workspace_dir,
 			output_dir=out_dir,
+			artifact_mode=spec.upstream.artifact_mode,
 			oracle_targets=spec.oracle.targets,
 			oracle_phase_targets=spec.oracle.phase_targets,
 			runtime_result=runtime_result,
