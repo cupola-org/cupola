@@ -321,6 +321,30 @@ class PromptBundle(_Model):
 	initial_prompt: str
 
 
+class AgentFailureKind(str, Enum):
+	"""Why an agent exited with a nonzero code, as its log or the time limit shows."""
+
+	# The account's usage limit, quota or rate limit.
+	USAGE_LIMIT = "usage_limit"
+	# The provider was overloaded or the model was at capacity.
+	PROVIDER_CAPACITY = "provider_capacity"
+	# The provider refused or flagged the request, such as for cybersecurity risk.
+	SAFETY_FILTER = "safety_filter"
+	# The harness reported an error that none of the other kinds matches.
+	AGENT_ERROR = "agent_error"
+	# The run's time limit stopped the agent.
+	TIMEOUT = "timeout"
+	# The log gives no reason.
+	UNKNOWN = "unknown"
+
+
+class AgentFailure(_Model):
+	kind: AgentFailureKind
+	# The provider's or harness's message, on one line, redacted and cut short, or None when the
+	# log has none.
+	message: str | None = None
+
+
 class AgentResult(_Model):
 	model: str
 	exit_code: int
@@ -329,6 +353,8 @@ class AgentResult(_Model):
 	message_count: int | None = None
 	# The agent's last message, which the report shows as its summary.
 	output: str = ""
+	# Why the agent exited with a nonzero code. None when it exited with 0, and in older runs.
+	failure: AgentFailure | None = None
 
 
 class RuntimeInfo(_Model):

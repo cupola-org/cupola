@@ -48,6 +48,7 @@ from utils import process_start, safe_name
 
 from .agent_runner import (
 	RUNTIME_SUPPORT_DIR,
+	agent_exit_error,
 	check_agent_requirements,
 	clear_agent_support_dir,
 	prepare_agent_runtime,
@@ -347,7 +348,7 @@ class _TaskRunner:
 		"""Runs the agent, stops its container and captures what the monitors recorded.
 
 		The monitors stop and the support directory is cleared when the agent fails too. A nonzero
-		exit code is written to error. With commit_before_oracle, a Docker run takes the Docker
+		exit code is written to error, with the failure kind and message run_agent found. With commit_before_oracle, a Docker run takes the Docker
 		snapshot after the capture. It does nothing when an earlier step failed, and records
 		failures and interrupts as prepare_task does.
 		"""
@@ -386,7 +387,7 @@ class _TaskRunner:
 				)
 
 			if self.agent_result.exit_code != 0:
-				self.error = f"agent exited with code {self.agent_result.exit_code}"
+				self.error = agent_exit_error(self.agent_result)
 
 			# Stop the agent and keep its runtime for scoring.
 			runtime.stop(session)
