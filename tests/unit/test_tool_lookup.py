@@ -100,7 +100,9 @@ def _touch(path: Path) -> str:
 def test_search_dirs_follow_the_documented_order(tmp_path: Path) -> None:
 	executor = _FakeExecutor(tmp_path)
 	ws, home, tmp = tmp_path / "ws", tmp_path / "home", tmp_path / "tmp"
-	for venv in (ws / ".venv", ws / ".venv-ppipe", ws / "b-env", home / "gaia", tmp / "nbenv"):
+	venvs = (ws / ".venv", ws / ".venv-ppipe", ws / "b-env", ws / "src" / "env", home / "gaia")
+	nested = (home / ".cache" / "env", tmp / "calchas.qpvD1H" / ".venv", tmp / "a" / "b" / "c")
+	for venv in (*venvs, *nested, tmp / "nbenv", tmp / "z-env"):
 		_touch(venv / "pyvenv.cfg")
 	(ws / "src" / "bin").mkdir(parents=True)
 	(tmp / "not-a-venv" / "bin").mkdir(parents=True)
@@ -126,7 +128,10 @@ def test_search_dirs_follow_the_documented_order(tmp_path: Path) -> None:
 		"/usr/local/share/dotnet",
 		"/opt/dotnet",
 		f"{home}/gaia/bin",
+		f"{home}/.cache/env/bin",
 		f"{tmp}/nbenv/bin",
+		f"{tmp}/z-env/bin",
+		f"{tmp}/calchas.qpvD1H/.venv/bin",
 		f"{tmp_path}/extra/tools-a/bin",
 		f"{tmp_path}/extra/tools-b/bin",
 		f"{home}/opt/bin",

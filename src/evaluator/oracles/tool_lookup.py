@@ -11,17 +11,18 @@ The search order is
 3. the bin directory of every venv one level under the workspace, found by its pyvenv.cfg,
 4. ~/.dotnet, ~/.cargo/bin and ~/.local/bin,
 5. /usr/local/dotnet, /usr/share/dotnet, /usr/local/share/dotnet and /opt/dotnet,
-6. the venvs one level under HOME, then the venvs one level under /tmp, found the same way,
+6. the venvs one level under HOME, then two levels under HOME, then the same for /tmp, found the
+   same way,
 7. the matches of each extra glob pattern a task gives.
 
-Glob matches are sorted. An absolute pattern is searched from its first directory without
-wildcards, a pattern that starts with ~/ from HOME, and any other pattern from the workspace. The
-lookup never globs under /opt, where the evaluator may keep its own venv, so only the named /opt
-paths above and patterns without wildcards reach it. The first location that holds the tool wins.
-With a probe, the first location where the probe command also exits with 0 wins, and when no
-location passes the probe the first location that holds the tool is used, so the check reports the
-real error, and its message says which location came closest to passing a probe from python_probe
-and what that location lacks.
+Glob matches are sorted, and shallower venvs come before deeper ones. An absolute pattern is
+searched from its first directory without wildcards, a pattern that starts with ~/ from HOME, and
+any other pattern from the workspace. The lookup never globs under /opt, where the evaluator may
+keep its own venv, so only the named /opt paths above and patterns without wildcards reach it.
+The first location that holds the tool wins. With a probe, the first location where the probe
+command also exits with 0 wins, and when no location passes the probe the first location that
+holds the tool is used, so the check reports the real error, and its message says which location
+came closest to passing a probe from python_probe and what that location lacks.
 """
 
 from __future__ import annotations
@@ -47,7 +48,12 @@ SYSTEM_TOOL_DIRS = (
 )
 # The bash glob in Docker skips hidden names for *, so hidden venvs such as .venv-x need their own
 # pattern.
-_VENV_MARKER_PATTERNS = ("*/pyvenv.cfg", ".[!.]*/pyvenv.cfg")
+_DIR_PATTERNS = ("*", ".[!.]*")
+_VENV_MARKER_PATTERNS = tuple(f"{d}/pyvenv.cfg" for d in _DIR_PATTERNS)
+# An agent may move its venv into a directory of its own, as in mktemp -d then mv .venv.
+_NESTED_VENV_MARKER_PATTERNS = tuple(
+	f"{d}/{p}" for d in _DIR_PATTERNS for p in _VENV_MARKER_PATTERNS
+)
 _NO_GLOB_ROOT = PurePosixPath("/opt")
 _TMP = PurePosixPath("/tmp")
 # The usual default of a Debian or Ubuntu image, used when the runtime does not report PATH.
@@ -110,12 +116,23 @@ def _glob(executor: RuntimeCheckExecutor, root: PurePosixPath, pattern: str) -> 
 	return sorted(path for path in found if not _under_no_glob_root(path))
 
 
-def _venv_bin_dirs(executor: RuntimeCheckExecutor, root: PurePosixPath) -> list[PurePosixPath]:
-	"""Returns the bin directories of the venvs one level under root, sorted by venv path."""
-	markers: set[PurePosixPath] = set()
-	for pattern in _VENV_MARKER_PATTERNS:
-		markers.update(_glob(executor, root, pattern))
-	return [marker.parent / "bin" for marker in sorted(markers)]
+def _venv_bin_dirs(
+	executor: RuntimeCheckExecutor, root: PurePosixPath, *, nested: bool = False
+) -> list[PurePosixPath]:
+	"""Returns the bin directories of the venvs one level under root, sorted by venv path.
+
+	With nested, the venvs two levels under root follow, sorted the same way.
+	"""
+	levels = [_VENV_MARKER_PATTERNS]
+	if nested:
+		levels.append(_NESTED_VENV_MARKER_PATTERNS)
+	dirs: list[PurePosixPath] = []
+	for patterns in levels:
+		markers: set[PurePosixPath] = set()
+		for pattern in patterns:
+			markers.update(_glob(executor, root, pattern))
+		dirs.extend(marker.parent / "bin" for marker in sorted(markers))
+	return dirs
 
 
 def _pattern_dirs(
@@ -158,8 +175,8 @@ def tool_search_dirs(
 		dirs.extend(home / rel for rel in HOME_TOOL_DIRS)
 	dirs.extend(PurePosixPath(path) for path in SYSTEM_TOOL_DIRS)
 	if home is not None:
-		dirs.extend(_venv_bin_dirs(executor, home))
-	dirs.extend(_venv_bin_dirs(executor, _TMP))
+		dirs.extend(_venv_bin_dirs(executor, home, nested=True))
+	dirs.extend(_venv_bin_dirs(executor, _TMP, nested=True))
 	for pattern in extra_patterns:
 		dirs.extend(_pattern_dirs(executor, root, pattern))
 	unique: dict[PurePosixPath, None] = dict.fromkeys(dirs)
