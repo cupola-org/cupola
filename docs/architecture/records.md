@@ -620,6 +620,11 @@ even if it holds a tab. The recorder records opens but neither closes nor
 individual reads and writes, and it misses overlayfs's own open of the file
 beneath an overlay.
 
+The kernel hands events to bpftrace through a 64 MiB ring buffer, four times the
+largest one bpftrace picks on its own, set with `BPFTRACE_PERF_RB_PAGES` on the
+recorder container (`RING_BUFFER_BYTES` in `recorder.py`). Events that arrive
+while the buffer is full are dropped, and the `lost` line counts them.
+
 ### Modes
 
 `--file-events` chooses the mode (`off` records nothing and writes no file).
