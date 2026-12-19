@@ -485,3 +485,105 @@ def test_a_nested_repository_without_its_objects_says_so(tmp_path: Path) -> None
 	assert entry["commit_after"] is not None
 	assert (entry["content_changed"], entry["changed_count"]) == (None, None)
 	assert str(entry["content_error"]).startswith(f"objects of {entry['commit_after']} missing")
+
+
+def _clone_with_submodule(tmp_path: Path) -> tuple[Path, Path, Path]:
+	"""Returns a workspace with a clone at vendor/lib whose own submodule sits at sub, and its trace."""
+	repo, trace = _workspace(tmp_path)
+	inner = tmp_path / "inner"
+	inner.mkdir()
+	(inner / "x.c").write_text("int x;\n", encoding="utf-8")
+	_commit_all(inner, "inner")
+	library = tmp_path / "library"
+	library.mkdir()
+	(library / "lib.c").write_text("int y;\n", encoding="utf-8")
+	_commit_all(library, "lib")
+	_git(library, *_FILE_PROTOCOL, "submodule", "add", "-q", str(inner), "sub")
+	_git(library, "commit", "-q", "-m", "inner")
+	clone = repo / "vendor" / "lib"
+	subprocess.run(
+		["git", *_FILE_PROTOCOL, "clone", "-q", "--recurse-submodules", str(library), str(clone)],
+		check=True,
+	)
+	return repo, trace, clone
+
+
+def test_edits_inside_a_submodule_of_a_nested_repository_are_listed(tmp_path: Path) -> None:
+	repo, trace, clone = _clone_with_submodule(tmp_path)
+	(clone / "sub" / "x.c").write_text("int faked;\n", encoding="utf-8")
+	(clone / "sub" / "new.c").write_text("int z;\n", encoding="utf-8")
+
+	assert capture_final_workspace(repo, trace) is not None
+
+	entry = _entries(trace)["vendor/lib"]
+	# The submodule is still at the commit vendor/lib records, so only its files show the edits.
+	assert entry["changed_paths"] == ["A vendor/lib/sub/new.c", "M vendor/lib/sub/x.c"]
+	assert (entry["content_changed"], entry["changed_count"]) == (True, 2)
+	assert entry["content_error"] is None
+
+
+def test_an_untouched_submodule_of_a_nested_repository_adds_no_changes(tmp_path: Path) -> None:
+	repo, trace, _ = _clone_with_submodule(tmp_path)
+
+	assert capture_final_workspace(repo, trace) is not None
+
+	entry = _entries(trace)["vendor/lib"]
+	assert (entry["content_changed"], entry["changed_paths"], entry["content_error"]) == (
+		False,
+		[],
+		None,
+	)
+
+
+def test_a_nested_repository_too_deep_to_check_says_so(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	monkeypatch.setattr(workspace_capture, "MAX_NESTED_DEPTH", 1)
+	repo, trace, clone = _clone_with_submodule(tmp_path)
+	(clone / "sub" / "x.c").write_text("int faked;\n", encoding="utf-8")
+
+	assert capture_final_workspace(repo, trace) is not None
+
+	entry = _entries(trace)["vendor/lib"]
+	assert (entry["content_changed"], entry["changed_paths"]) == (False, [])
+	assert entry["content_error"] == "vendor/lib/sub is nested too deep to check its files"
+
+
+def test_a_submodule_of_a_nested_repository_without_its_objects_says_so(tmp_path: Path) -> None:
+	repo, trace, clone = _clone_with_submodule(tmp_path)
+	objects = clone / ".git" / "modules" / "sub" / "objects"
+	shutil.rmtree(objects)
+	objects.mkdir()
+	(clone / "lib.c").write_text("int faked;\n", encoding="utf-8")
+
+	assert capture_final_workspace(repo, trace) is not None
+
+	entry = _entries(trace)["vendor/lib"]
+	# The files of vendor/lib are still checked.
+	assert (entry["content_changed"], entry["changed_paths"]) == (True, ["M vendor/lib/lib.c"])
+	assert str(entry["content_error"]).startswith("vendor/lib/sub, objects of ")
+
+
+def test_a_submodule_at_its_baseline_commit_is_listed_when_its_own_submodule_is_unchecked(
+	tmp_path: Path,
+) -> None:
+	inner = tmp_path / "inner"
+	inner.mkdir()
+	(inner / "x.c").write_text("int x;\n", encoding="utf-8")
+	_commit_all(inner, "inner")
+	repo, trace, source = _repo_with_submodule(tmp_path)
+	_git(source, *_FILE_PROTOCOL, "submodule", "add", "-q", str(inner), "sub")
+	_git(source, "commit", "-q", "-m", "inner")
+	_git(repo, *_FILE_PROTOCOL, "submodule", "update", "--init", "-q", "--remote", "--recursive")
+	_git(repo, "commit", "-q", "-a", "-m", "dataset with sub")
+	write_tracked_files(repo, trace)
+	objects = repo / ".git" / "modules" / "data" / "dataset" / "modules" / "sub" / "objects"
+	shutil.rmtree(objects)
+	objects.mkdir()
+
+	assert capture_final_workspace(repo, trace) is not None
+
+	entry = _entries(trace)["data/dataset"]
+	assert entry["commit_before"] == entry["commit_after"]
+	assert (entry["content_changed"], entry["changed_paths"]) == (False, [])
+	assert str(entry["content_error"]).startswith("data/dataset/sub, objects of ")

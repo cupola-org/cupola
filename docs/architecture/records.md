@@ -530,10 +530,10 @@ A JSON list, one entry per changed file, sorted by path.
 | `reason_omitted` | why the diff leaves it out: `secret_pattern`, `over_cap` (over 10 MiB) or `nested_repository`; null when it is there |
 | `commit_before` | only for a nested repository: the commit the starting commit records for it as a submodule; null for any other nested repository |
 | `commit_after` | only for a nested repository: the commit it has checked out after the run; null when its `HEAD` cannot be read |
-| `content_changed` | only for a nested repository: whether its files differ from `commit_after`; null when that could not be checked |
-| `changed_count` | only for a nested repository: how many of its files were added, modified or deleted since `commit_after`; null when that could not be checked |
+| `content_changed` | only for a nested repository: whether its files, or those of a repository nested in it, differ from their commits; null when its own files could not be checked |
+| `changed_count` | only for a nested repository: how many of its files were added, modified or deleted since `commit_after`, counting those of repositories nested in it; null when its own files could not be checked |
 | `changed_paths` | only for a nested repository: up to 100 of those files, each as `A`, `M` or `D` and its path in the workspace |
-| `content_error` | only for a nested repository: why its files could not be checked, such as objects missing from a shallow or partial clone; null when they were |
+| `content_error` | only for a nested repository: why its files, or those of a repository nested in it, could not be checked, such as objects missing from a shallow or partial clone; null when they all were |
 
 A nested repository is one entry with a null `size` and `sha256`. Its status is
 `A` when the starting commit has nothing at its path and `M` otherwise. A
@@ -547,6 +547,13 @@ only borrows its objects, and compares the files on disk with the ids in that
 tree by hashing them the way git does. A file that git converted on checkout,
 such as one with changed line endings, counts as modified, and a git directory
 outside the workspace is not read, which leaves `content_changed` null.
+
+A repository nested in a nested repository, such as a submodule of a submodule,
+is checked the same way, down to five levels below the workspace. Its `HEAD` is
+compared with the commit the outer repository records for it, and its changed
+files are listed in the outer repository's entry with their paths in the
+workspace. When its files cannot be checked, `content_error` names it and says
+why, and the outer repository's own changes are still listed.
 
 ### 23. `final_workspace.tar.zst`
 

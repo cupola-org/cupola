@@ -45,6 +45,9 @@ MAX_DIFF_FILE_BYTES = 10 * 1024 * 1024
 MAX_WORKSPACE_ARCHIVE_BYTES = 2 * 1024 * 1024 * 1024
 # At most this many changed files of a nested repository are listed in final_files.json.
 MAX_NESTED_CHANGED_PATHS = 100
+# Repositories nested in a nested repository have their files checked down to this many levels below
+# the workspace. Deeper ones are compared by their HEAD only.
+MAX_NESTED_DEPTH = 5
 # Matched against basenames. Matching files are left out of the diff and archive.
 SECRET_FILE_PATTERNS = (".env*", "*.pem", "id_*")
 # The workspace's repository belongs to the agent, so none of its config, hooks or attributes may
@@ -322,7 +325,12 @@ def _nested_entries(
 	for rel in nested:
 		commit_before = gitlinks.get(rel)
 		commit_after, changes, problem = _nested_state(workspace, rel)
-		if commit_before is not None and commit_before == commit_after and changes == []:
+		if (
+			commit_before is not None
+			and commit_before == commit_after
+			and changes == []
+			and problem is None
+		):
 			continue
 		tracked = commit_before is not None or any(path.startswith(rel + "/") for path in baseline)
 		entries.append(
@@ -345,13 +353,27 @@ def _nested_entries(
 
 
 def _nested_state(workspace: Path, rel: str) -> tuple[str | None, list[str] | None, str | None]:
-	"""Returns a nested repository's commit, its changed files and why either is unknown.
+	"""Returns a nested repository's commit, its changed files and why they are not all known.
+
+	The changed files include those of repositories nested in it. When its own files could be
+	checked but some nested in it could not, the changes come with the reason.
+	"""
+	commit, changes, problem = _repository_state(workspace, workspace / rel, 1)
+	if changes is None:
+		return commit, None, problem
+	return commit, [f"{status} {rel}/{path}" for status, path in changes], problem
+
+
+def _repository_state(
+	workspace: Path, repository: Path, depth: int
+) -> tuple[str | None, list[tuple[str, str]] | None, str | None]:
+	"""Returns the commit, changes and problems of a repository depth levels below the workspace.
 
 	No git command runs in the nested repository, whose config and attributes the agent controls.
 	HEAD is read from its files, the commit's tree is listed by a scratch repository that borrows
-	its objects, and the files on disk are hashed in Python.
+	its objects, and the files on disk are hashed in Python. Each change is A, M or D and a path in
+	the repository.
 	"""
-	repository = workspace / rel
 	located = _nested_git_dir(repository, workspace)
 	if located is None:
 		return None, None, "no readable git directory inside the workspace"
@@ -364,8 +386,10 @@ def _nested_state(workspace: Path, rel: str) -> tuple[str | None, list[str] | No
 			listing = git("ls-tree", "-r", "-z", "--full-tree", commit)
 	except (OSError, RuntimeError, subprocess.SubprocessError) as error:
 		return commit, None, f"objects of {commit} missing or unreadable, {error}"
-	changes = _tree_changes(workspace, repository, _tree_entries(listing), len(commit))
-	return commit, [f"{status} {rel}/{path}" for status, path in changes], None
+	changes, problems = _tree_changes(
+		workspace, repository, _tree_entries(listing), len(commit), depth
+	)
+	return commit, changes, "; ".join(problems) or None
 
 
 def _tree_entries(listing: bytes) -> dict[str, tuple[str, str]]:
@@ -380,10 +404,20 @@ def _tree_entries(listing: bytes) -> dict[str, tuple[str, str]]:
 
 
 def _tree_changes(
-	workspace: Path, repository: Path, tree: Mapping[str, tuple[str, str]], id_length: int
-) -> list[tuple[str, str]]:
-	"""Returns (A, M or D, path) for each file of the repository that differs from the tree."""
+	workspace: Path,
+	repository: Path,
+	tree: Mapping[str, tuple[str, str]],
+	id_length: int,
+	depth: int,
+) -> tuple[list[tuple[str, str]], list[str]]:
+	"""Returns (A, M or D, path) for each file of the repository that differs from the tree.
+
+	A repository nested in this one is compared by its HEAD, as a submodule, and by its own files,
+	whose changes are listed with their paths in this repository. The second list says why the
+	files of a repository nested in this one could not be checked.
+	"""
 	changes: list[tuple[str, str]] = []
+	problems: list[str] = []
 	seen: set[str] = set()
 	for rel, info in _walk_files(repository):
 		seen.add(rel)
@@ -391,11 +425,24 @@ def _tree_changes(
 			changes.append(("A", rel))
 		elif _object_of(workspace, repository / rel, info, id_length) != tree[rel]:
 			changes.append(("M", rel))
+		if not stat.S_ISDIR(info.st_mode):
+			continue
+		inner = os.path.relpath(repository / rel, workspace)
+		if depth >= MAX_NESTED_DEPTH:
+			problems.append(f"{inner} is nested too deep to check its files")
+			continue
+		_, inner_changes, problem = _repository_state(workspace, repository / rel, depth + 1)
+		if inner_changes is None:
+			problems.append(f"{inner}, {problem}")
+		else:
+			changes.extend((status, f"{rel}/{path}") for status, path in inner_changes)
+			if problem is not None:
+				problems.append(problem)
 	for rel, (mode, _) in tree.items():
 		# An empty directory is a submodule that was never checked out.
 		if rel not in seen and not (mode == "160000" and (repository / rel).is_dir()):
 			changes.append(("D", rel))
-	return sorted(changes, key=lambda change: change[1])
+	return sorted(changes, key=lambda change: change[1]), problems
 
 
 def _object_of(
