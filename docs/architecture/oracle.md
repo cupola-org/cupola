@@ -108,7 +108,19 @@ The built-in checks are in `oracles/checks.py`, and any phase can use any of the
 
 ### Tools outside the default PATH
 
-An agent may install a tool where a reviewer would accept it but where a bare command on the default PATH does not find it, e.g., a project venv in `<workspace>/.venv` or .NET in `~/.dotnet`. `oracles/tool_lookup.py` finds such tools through the check's executor. It tries the default PATH, then `<workspace>/.venv/bin`, `<workspace>/venv/bin`, `~/.dotnet`, `~/.cargo/bin` and `~/.local/bin`, and then the matches of any extra glob patterns you give (e.g., `/tmp/*venv*/bin`) in sorted order, and the first location that holds the tool wins. If you pass a `probe`, the location must also run the probe command successfully (e.g., `-c "import pandas"`), which skips a system `python3` that lacks the packages, and when no location passes the probe, the checks use the first location found so that they report its real error.
+An agent may install a tool where a reviewer would accept it but where a bare command on the default PATH does not find it, e.g., a project venv in `<workspace>/.venv` or .NET in `~/.dotnet`. `oracles/tool_lookup.py` finds such tools through the check's executor. It searches these locations in order, and the first one that holds the tool wins:
+
+1. the default PATH
+2. `<workspace>/.venv/bin` and `<workspace>/venv/bin`
+3. the `bin` directory of every venv one level under the workspace, which it recognizes by its `pyvenv.cfg` file whatever its name
+4. `~/.dotnet`, `~/.cargo/bin` and `~/.local/bin`
+5. `/usr/local/dotnet`, `/usr/share/dotnet`, `/usr/local/share/dotnet` and `/opt/dotnet`
+6. the venvs one level under HOME, then the venvs one level under `/tmp`
+7. the matches of any extra glob patterns you give for a task
+
+Glob matches are taken in sorted order. The lookup never globs under `/opt`, where the evaluator may keep its own venv, so it reaches `/opt` only through the named paths above or a pattern without wildcards.
+
+If you pass a `probe`, the location must also run the probe command successfully, which skips a system `python3` that lacks the packages. `python_probe(modules, min_version=..., max_version=...)` builds a probe that imports the modules and also checks the Python version, if you give one, so that a venv with the right packages on the wrong Python (e.g., one the agent made for a side check) is not chosen. When no location passes the probe, the checks use the first location found so that they report its real error.
 
 You build a `ToolFinder` in `requirements()` and pass it to `tool_version_check` or `tool_command_check`, which find the tool once per runtime when the checks run. They replace a first argument equal to the tool's name with the executable they found, put its directory first on `PATH` for a command check (so a script that runs the tool by name finds it too) and name the location they used in the check's message.
 
