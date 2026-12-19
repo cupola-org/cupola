@@ -79,6 +79,7 @@ from .workspace import (
 	TOOL_HOOKS_DIRNAME,
 	cleanup_workspace,
 	create_workspace,
+	remove_prepared_paths,
 )
 
 logger = logging.getLogger(__name__)
@@ -106,6 +107,8 @@ class _TaskRunner:
 
 		self.workspace_root: Path | None = None
 		self.workspace: Path | None = None
+		# The run.prepare.remove paths deleted from the workspace before the agent starts.
+		self.removed_before_run: list[str] = []
 		self.agent_support_dir: Path | None = None
 		self.runtime: BenchRuntime | None = None
 		self.session: RunSession | None = None
@@ -222,6 +225,9 @@ class _TaskRunner:
 				self.run_config,
 				self.task_root / "task.toml",
 				self.workspace_root,
+			)
+			self.removed_before_run = remove_prepared_paths(
+				self.workspace, self.run_config.prepare.remove
 			)
 			self.agent_support_dir = prepare_agent_support_dir(
 				self.agent_definition,
@@ -603,6 +609,7 @@ class _TaskRunner:
 			if self.run_config.source is None
 			else self.run_config.source.model_dump(mode="json"),
 			"workspace": str(self.workspace),
+			"removed_before_run": self.removed_before_run,
 			"agent": self.agent_definition.name,
 			"model": self.model,
 			"reasoning_effort": self.agent_definition.config.reasoning_effort,
@@ -668,7 +675,10 @@ class _TaskRunner:
 			trace_dir, mode=self.options.file_events, build_log=self.paths.infra_log_path
 		)
 		workspace = WorkspaceMonitor(
-			trace_dir, workspace=cast(Path, self.workspace), secrets=self._agent_secrets
+			trace_dir,
+			workspace=cast(Path, self.workspace),
+			secrets=self._agent_secrets,
+			removed_before_run=self.removed_before_run,
 		)
 		return [commands, file_events, workspace]
 

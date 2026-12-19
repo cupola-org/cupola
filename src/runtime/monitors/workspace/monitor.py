@@ -9,7 +9,7 @@ final workspace is kept in the error field of final_content, so the run shows it
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TypeVar
 
@@ -40,9 +40,12 @@ class WorkspaceMonitor(Monitor):
 		*,
 		workspace: Path,
 		secrets: Callable[[], Mapping[str, str]],
+		removed_before_run: Sequence[str] = (),
 	) -> None:
 		self.trace_dir = trace_dir
 		self.workspace = workspace
+		# The run.prepare.remove paths, which the agent did not delete.
+		self.removed_before_run = tuple(removed_before_run)
 		# The values redacted from final.diff, read when the workspace is captured.
 		self.secrets = secrets
 		self.tracked_files: TrackedFilesCheck | None = None
@@ -81,7 +84,9 @@ class WorkspaceMonitor(Monitor):
 		secrets: Mapping[str, str] = {}
 		try:
 			secrets = self.secrets()
-			self.final_content = capture_final_workspace(self.workspace, self.trace_dir, secrets)
+			self.final_content = capture_final_workspace(
+				self.workspace, self.trace_dir, secrets, self.removed_before_run
+			)
 		except Exception as error:
 			message, trace = describe_failure(error, secrets)
 			logger.warning("failed to capture the final workspace\n%s", trace)

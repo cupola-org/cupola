@@ -6,6 +6,7 @@ import re
 import secrets
 import shutil
 import subprocess
+from collections.abc import Sequence
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
@@ -71,6 +72,32 @@ def workspace_name(source: BenchSource | None) -> str:
 	if not _WORKSPACE_NAME.match(name) or name in _RUN_DIR_ENTRIES:
 		return DEFAULT_WORKSPACE_NAME
 	return name
+
+
+def remove_prepared_paths(workspace: Path, paths: Sequence[str]) -> list[str]:
+	"""Deletes the run.prepare.remove paths from the prepared workspace and returns them.
+
+	A symbolic link is removed itself, and a directory with its contents. The paths stay in the
+	workspace's git history.
+
+	Raises:
+		ValueError: A path leaves the workspace through a symbolic link in a parent directory.
+		FileNotFoundError: A path does not exist, which usually means the task lists a wrong path.
+	"""
+	root = workspace.resolve()
+	removed: list[str] = []
+	for rel in paths:
+		target = workspace / rel
+		if not target.parent.resolve().is_relative_to(root):
+			raise ValueError(f"run.prepare.remove path {rel!r} leaves the workspace")
+		if target.is_symlink() or target.is_file():
+			target.unlink()
+		elif target.is_dir():
+			shutil.rmtree(target)
+		else:
+			raise FileNotFoundError(f"run.prepare.remove path {rel!r} is not in the workspace")
+		removed.append(rel)
+	return removed
 
 
 def _create_run_dir(root_parent: Path) -> Path:

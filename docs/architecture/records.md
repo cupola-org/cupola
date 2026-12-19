@@ -79,6 +79,7 @@ The agent gets both prompts joined into one text.
 | `artifact.base` | `overlay` only: the source the overlay is laid on |
 | `artifact.overlay` | `overlay` only: the local files laid on top |
 | `workspace` | the host directory the agent worked in |
+| `removed_before_run` | the paths of `[run.prepare] remove` in `task.toml` that Cupola deleted from the workspace before the agent started; empty for most tasks |
 | `agent` | the agent harness, e.g. `claude_non_api` |
 | `model` | the model the agent used |
 | `reasoning_effort` | the reasoning effort set for the agent; null for the default |
@@ -500,6 +501,12 @@ like `.env*`, `*.pem` or `id_*`, files over 10 MiB and nested repositories. A
 nested repository is any directory inside the workspace with a `.git` file or
 directory of its own, such as a checked out submodule or a clone, and
 `final_files.json` lists it as one entry instead.
+
+The paths in `removed_before_run` of `run_metadata.json` are missing from
+`tracked_files.json`, since it is written after Cupola deletes them, and their
+absence is not shown as a deletion in `final.diff` or `final_files.json`. A
+file the agent writes again at such a path appears only if it differs from the
+commit.
 
 `final.diff` and `final_files.json` are written together, and the archive
 separately, so when one fails the other is still written. The run records the
