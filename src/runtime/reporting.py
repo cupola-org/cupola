@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Any
 
 from constants import (
-	AGENT_SUMMARY_FALLBACK_MAX,
 	INFRA_LOG_BASENAME,
 	LOG_BASENAME_TEMPLATE,
 	MONITOR_DIRNAME,
@@ -114,21 +113,17 @@ def _write_jsonl(path: Path, records: Sequence[Any]) -> None:
 			handle.write("\n")
 
 
-def read_agent_summary(summary_path: Path, result: RunResult) -> str:
-	if summary_path.is_file():
-		return summary_path.read_text(encoding="utf-8")
-	return result.agent.output[:AGENT_SUMMARY_FALLBACK_MAX] or "(No summary captured)"
-
-
-def write_run_report(report_path: Path, result: RunResult, agent_summary: str) -> None:
+def write_run_report(report_path: Path, result: RunResult) -> None:
 	"""Writes the Markdown report for one run to report_path.
 
 	It lists the run's status, timings, runtime and agent. When the command monitor recorded them,
 	it adds sections for the artifact files, the container system files, the workdir snapshots and
-	the file events. The report ends with the run's error, if there is one, and agent_summary.
+	the file events. The report ends with the run's error, if there is one, and the agent's last
+	message as its summary.
 	"""
 	report_path.parent.mkdir(parents=True, exist_ok=True)
 	runtime = result.runtime
+	messages = result.agent.message_count
 	breakdown = (
 		", ".join(f"{name}={ms} ms" for name, ms in sorted(result.prepare_breakdown_ms.items()))
 		or "n/a"
@@ -158,7 +153,7 @@ def write_run_report(report_path: Path, result: RunResult, agent_summary: str) -
 		f"- Agent model: `{result.agent.model}`",
 		f"- Agent reasoning effort: `{result.agent.reasoning_effort or 'default'}`",
 		f"- Agent exit code: `{result.agent.exit_code}`",
-		f"- Agent messages: `{result.agent.message_count}`",
+		f"- Agent messages: `{'unknown' if messages is None else messages}`",
 		*(
 			[f"- Commands running at monitor stop: `{result.command_monitor.in_flight_at_stop}`"]
 			if result.command_monitor
@@ -218,7 +213,7 @@ def write_run_report(report_path: Path, result: RunResult, agent_summary: str) -
 		lines.extend(["", "## File Events", "", f"- {file_events_status(events)}"])
 	if result.error:
 		lines.extend(["", "## Error", "", result.error])
-	lines.extend(["", "## Agent Summary", "", agent_summary])
+	lines.extend(["", "## Agent Summary", "", result.agent.output or "(No summary captured)"])
 	report_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 

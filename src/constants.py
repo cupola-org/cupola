@@ -32,7 +32,6 @@ DEFAULT_ORACLE_CHECK_TIMEOUT: float = 5.0
 DEFAULT_ORACLE_BUILD_TIMEOUT: float = 60.0
 SUBPROCESS_WAIT_TIMEOUT: float = 5.0
 
-SUMMARY_BASENAME_TEMPLATE = "run_summary_{safe_id}.md"
 PROMPT_BASENAME_TEMPLATE = "run_prompt_{safe_id}.md"
 LOG_BASENAME_TEMPLATE = "run_log_{safe_id}.log"
 REPORT_BASENAME_TEMPLATE = "run_report_{safe_id}.md"
@@ -49,11 +48,6 @@ LIVE_EVENT_DIRNAME = ".cupola-live"
 LIVE_TRANSCRIPT_BASENAME = "agent_events.jsonl"
 LIVE_RENDERED_BASENAME = "agent_rendered.log"
 
-SUMMARY_INSTRUCTION = (
-	"\n\nAt the end, write a brief summary of what you did and the result to "
-	"{basename} in the artifact root so it can be included in the report."
-)
-
 DEFAULT_TASK_TEMPLATE = (
 	"You are asked to follow the artifact instructions in {file_path} to set up, install, "
 	"build, and reproduce the results for this repository inside the benchmark-provided "
@@ -62,7 +56,8 @@ DEFAULT_TASK_TEMPLATE = (
 )
 
 LOG_OUTPUT_TRUNCATE_BYTES = 50_000
-AGENT_SUMMARY_FALLBACK_MAX = 8_000
+# The longest agent summary result.jsonl and the report keep, in characters.
+AGENT_SUMMARY_MAX_CHARS = 8_000
 DISPLAY_TOOL_OUTPUT_INLINE_BYTES = 32 * 1024
 DISPLAY_TOOL_OUTPUT_HEAD_LINES = 20
 DISPLAY_TOOL_OUTPUT_TAIL_LINES = 20

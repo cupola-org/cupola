@@ -21,6 +21,7 @@ from models import (
 	TaskRunResult,
 	TaskStatus,
 )
+from runtime.reporting import write_run_report
 
 
 class BenchmarkSummary(BaseModel):
@@ -339,3 +340,26 @@ def test_benchmark_results_jsonl_has_one_line_per_task(tmp_path: Path) -> None:
 	)
 	lines = [line for line in Path(results_path).read_text().splitlines() if line.strip()]
 	assert len(lines) == 3
+
+
+def test_run_report_shows_the_agent_summary_and_message_count(tmp_path: Path) -> None:
+	result = _run_result("task-a")
+	report = tmp_path / "task-a_report.md"
+
+	write_run_report(report, result)
+	text = report.read_text(encoding="utf-8")
+	assert "- Agent messages: `unknown`" in text
+	assert text.endswith("## Agent Summary\n\n(No summary captured)\n")
+
+	result.agent = AgentResult(model="test-model", exit_code=0, message_count=3, output="All done.")
+	write_run_report(report, result)
+	text = report.read_text(encoding="utf-8")
+	assert "- Agent messages: `3`" in text
+	assert text.endswith("## Agent Summary\n\nAll done.\n")
+
+
+def test_older_run_records_still_load() -> None:
+	record = json.loads(_run_result("task-a").model_dump_json())
+	record["agent"] = {"model": "m", "exit_code": 0, "message_count": 0, "output": ""}
+
+	assert RunResult.model_validate(record).agent.message_count == 0
