@@ -2,7 +2,7 @@ from __future__ import annotations
 
 """Shared helpers and constants for the Unison EuroSys'24 task oracles."""
 
-from pathlib import Path
+from evaluator.oracles.oracle_checks_runtime import RuntimeCheckExecutor, RuntimePath
 
 # Minimum toolchain versions from the AE README, which recommends Ubuntu 22.04.
 PYTHON_MIN_VERSION = (3, 8, 0)
@@ -91,20 +91,29 @@ MAKE_JOBS_CAP = 8
 ENABLE_MODULES = "applications,flow-monitor,mpi,mtp,nix-vector-routing,point-to-point"
 
 
-def find_repo_root(workspace_dir: Path) -> Path:
-    """Resolve the UNISON-for-ns-3 repository root inside a workspace.
+# Clone directories that may hold the repository, relative to the workspace. The empty name is a
+# direct clone, where the workspace is the repo.
+_REPO_DIR_NAMES = ("", "UNISON-for-ns-3", "unison-for-ns-3", "Unison-for-ns-3")
+
+
+def repo_path(repo_root: RuntimePath, *parts: str) -> RuntimePath:
+    """Returns a path below repo_root in the target's filesystem."""
+    return RuntimePath(repo_root.value.joinpath(*parts))
+
+
+def find_repo_root(executor: RuntimeCheckExecutor) -> RuntimePath:
+    """Resolve the UNISON-for-ns-3 repository root inside the workspace.
 
     Accepts either a direct clone, where the workspace is the repo, or a nested directory that
-    common clone layouts create.
+    common clone layouts create. The files are looked up through executor, and the returned path
+    is relative to the workspace, the working directory of the phase's target.
     """
-    candidates = (
-        workspace_dir,
-        workspace_dir / "UNISON-for-ns-3",
-        workspace_dir / "unison-for-ns-3",
-        workspace_dir / "Unison-for-ns-3",
-    )
-    for candidate in candidates:
-        if (candidate / "ns3").is_file() and (candidate / "exp.py").is_file():
-            if (candidate / "src" / "mtp").is_dir():
-                return candidate
-    return workspace_dir
+    for name in _REPO_DIR_NAMES:
+        candidate = RuntimePath.from_parts(name)
+        if (
+            executor.path_is_file(repo_path(candidate, "ns3"))
+            and executor.path_is_file(repo_path(candidate, "exp.py"))
+            and executor.path_is_dir(repo_path(candidate, "src", "mtp"))
+        ):
+            return candidate
+    return RuntimePath.from_parts()
