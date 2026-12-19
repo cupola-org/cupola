@@ -6,12 +6,15 @@ from collections.abc import Sequence
 from evaluator.oracles import TaskOracleExperimentRunsBase, PathKind
 from evaluator.oracles.reporting import BaseCheck
 
-from .checks import KoalaCorrectnessCheck, KoalaPassLogCheck
+from .checks import KoalaCorrectnessCheck, KoalaPassLogCheck, KoalaWebSearchIndexCheck
 from .consts import (
 	BENCHMARKS,
 	BENCHMARKS_REF,
 	OPTIONAL_BENCHMARKS,
 	RESULTS_DIR,
+	WEB_SEARCH,
+	WEB_SEARCH_INDEX_FILENAME,
+	WEB_SEARCH_MIN_INDEX_LINES,
 	hash_filename,
 	log_filename,
 )
@@ -22,7 +25,8 @@ class OracleExperimentRuns(TaskOracleExperimentRunsBase):
 
 	For each of the 11 benchmarks, run with --min, the harness reported <bench> [pass] and never
 	<bench> [fail], and the saved <bench>.hash shows every validate.sh status line at 0 with the
-	expected count. Dynamic metrics are ignored.
+	expected count. The saved web-search index must also be full, since the web-search validator
+	passes an empty index. Dynamic metrics are ignored.
 	"""
 
 	def requirements(self) -> Sequence[BaseCheck]:
@@ -60,5 +64,13 @@ class OracleExperimentRuns(TaskOracleExperimentRunsBase):
 					optional=optional,
 				)
 			)
+
+		checks.append(
+			KoalaWebSearchIndexCheck(
+				name=f"{WEB_SEARCH}_index",
+				path=self.runtime_path(RESULTS_DIR, WEB_SEARCH_INDEX_FILENAME),
+				min_lines=WEB_SEARCH_MIN_INDEX_LINES,
+			)
+		)
 
 		return tuple(checks)

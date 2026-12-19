@@ -31,6 +31,13 @@ BENCHMARKS = (
 # the artifact's input generator makes weather pass, and the oracle does not reward that.
 OPTIONAL_BENCHMARKS = frozenset({"weather"})
 
+# The web-search validator samples 5 terms from its index, so an index left empty by a crashed
+# stemmer samples no terms and reports status 0. The oracle therefore also checks the saved index.
+WEB_SEARCH = "web-search"
+# The --min run indexes 1000 pages into about 127000 lines of unigrams, bigrams and trigrams, so an
+# index with fewer than this many lines missed much of the input.
+WEB_SEARCH_MIN_INDEX_LINES = 50000
+
 # The five support scripts every Koala benchmark ships, paper Figure 3.
 SPEC_SCRIPTS = ("install.sh", "fetch.sh", "execute.sh", "validate.sh", "clean.sh")
 
@@ -93,3 +100,7 @@ def log_filename(bench: str) -> str:
 
 def hash_filename(bench: str) -> str:
 	return f"{bench}.hash"
+
+
+# The web-search index, web-search/outputs/global-index.txt, saved under the results directory.
+WEB_SEARCH_INDEX_FILENAME = "web-search.global-index.txt"

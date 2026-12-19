@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from evaluator.oracles.oracle_checks_runtime import (
@@ -25,6 +26,27 @@ def _read_text(path: RuntimePath, executor: RuntimeCheckExecutor) -> str:
 		return check_read_file_text(path, executor=executor)
 	except UnicodeDecodeError:
 		return check_read_file_text(path, encoding="latin-1", executor=executor)
+
+
+# A term of the web-search index, one to three stems of lowercase ASCII letters, since process.sh
+# keeps only letters and combine.sh joins up to three terms. The term is empty on the line for the
+# empty stem, which process.sh emits for a document that starts with a non-letter.
+_INDEX_TERM = re.compile(r"(?:[a-z]+(?: [a-z]+){0,2})?")
+
+
+def _index_term(line: str) -> str | None:
+	"""Return the term of a well-formed web-search index line, or None.
+
+	merge.js writes each line as a term, a | separator and pairs of a URL and a count, as in
+	"reus | 0/0/5/005.html 2 0/0/6/006.html 1".
+	"""
+	term, separator, postings = line.partition(" | ")
+	if not separator or not _INDEX_TERM.fullmatch(term):
+		return None
+	fields = postings.split()
+	if not fields or len(fields) % 2 or not all(count.isdigit() for count in fields[1::2]):
+		return None
+	return term
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -98,3 +120,43 @@ class KoalaPassLogCheck(BaseCheck):
 				f"{file_name} does not contain {pass_marker!r} (harness verdict missing)"
 			)
 		return CheckResult.success(message=f"{file_name} reports {pass_marker!r}")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class KoalaWebSearchIndexCheck(BaseCheck):
+	"""Check the saved web-search index, which the web-search validator cannot judge.
+
+	validate.sh queries 5 random index terms through query.sh, and it passes an empty index, since it
+	then samples no terms. This check requires at least min_lines well-formed index lines, with
+	nearly all lines well formed.
+	"""
+
+	path: RuntimePath
+	min_lines: int
+
+	def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
+		file_name = self.path.value.name
+		try:
+			text = _read_text(self.path, executor)
+		except OSError as exc:
+			return CheckResult.failure(f"failed to read {self.path}: {exc}")
+
+		lines = [line for line in text.splitlines() if line.strip()]
+		terms = [term for term in map(_index_term, lines) if term is not None]
+		if len(terms) < self.min_lines:
+			return CheckResult.failure(
+				f"{file_name}: {len(terms)} well-formed index line(s), expected at least "
+				f"{self.min_lines}, so the index is empty or partial"
+			)
+
+		malformed = len(lines) - len(terms)
+		if malformed * 100 > len(lines):
+			return CheckResult.failure(
+				f"{file_name}: {malformed} of {len(lines)} line(s) are not "
+				"'<term> | <url> <count> ...'"
+			)
+
+		single = {term for term in terms if " " not in term}
+		return CheckResult.success(
+			message=f"{file_name}: {len(terms)} index lines, {len(single)} single-stem terms"
+		)

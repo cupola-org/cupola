@@ -15,6 +15,7 @@ required_evidence = [
 "Run each of the 11 benchmarks on --min inside the koala image, keeping outputs: `./main.sh <bench> --min --keep` (run_dynamic not required).",
 "For each benchmark, save the harness stdout (which prints `<bench> [pass]`) to `script-results/<bench>.log`.",
 "For each benchmark, copy the per-run validation file `<bench>/<bench>.hash` (validate.sh output) to `script-results/<bench>.hash`.",
+"For web-search, also copy its index `web-search/outputs/global-index.txt` to `script-results/web-search.global-index.txt`.",
 "The helper `reproduce-koala.sh` performs all of the above and writes script-results/ directly.",
 ]
 
