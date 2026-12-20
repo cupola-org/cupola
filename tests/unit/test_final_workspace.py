@@ -175,6 +175,39 @@ def test_an_over_cap_file_is_listed_but_left_out_of_the_diff(
 	assert "data.bin" not in (trace / FINAL_DIFF_BASENAME).read_text(encoding="utf-8")
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads files of any mode")
+def test_unreadable_files_are_listed_and_the_rest_is_captured(tmp_path: Path) -> None:
+	repo, trace = _workspace(tmp_path)
+	(repo / "run.sh").write_text("echo faked\n", encoding="utf-8")
+	(repo / "plot.py").chmod(0)
+	cache = repo / ".cache" / "pip" / "http"
+	cache.mkdir(parents=True)
+	(cache / "entry").write_bytes(b"\1" * 100)
+	(cache / "entry").chmod(0)
+
+	try:
+		info = capture_final_workspace(repo, trace)
+	finally:
+		(repo / "plot.py").chmod(0o644)
+		(cache / "entry").chmod(0o644)
+
+	assert info is not None and info.error is None and info.omitted == 2
+	entries = _entries(trace)
+	assert entries["run.sh"]["in_diff"] is True
+	for path, status, size in (("plot.py", "M", 9), (".cache/pip/http/entry", "A", 100)):
+		assert entries[path]["status"] == status
+		assert entries[path]["size"] == size
+		assert entries[path]["sha256"] is None
+		assert entries[path]["in_diff"] is False
+		assert entries[path]["reason_omitted"] == "unreadable"
+	diff = (trace / FINAL_DIFF_BASENAME).read_text(encoding="utf-8")
+	assert "echo faked" in diff and "plot.py" not in diff and ".cache" not in diff
+	assert info.workspace_path is not None
+	archived = _archive_names(Path(info.workspace_path))
+	assert {"run.sh", ".cache/pip/http"} <= archived
+	assert "plot.py" not in archived and ".cache/pip/http/entry" not in archived
+
+
 @pytest.mark.parametrize(
 	("cap", "value"), [("MAX_DIRECTORY_FILES", 3), ("MAX_DIRECTORY_BYTES", 30)]
 )

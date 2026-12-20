@@ -376,16 +376,21 @@ def _write_final_diff(
 		# A file named like a secret keeps its own entry, as a sign of what the agent wrote.
 		if reason != "secret_pattern" and _is_under(rel, large):
 			continue
-		state = _file_state(workspace / rel)
-		if state is None or (rel in before and before[rel].get("sha256") == state["sha256"]):
-			continue
+		size: object = sizes[rel]
+		digest: object = None
+		# An unreadable file cannot be hashed, so it is listed even if it is unchanged.
+		if reason != "unreadable":
+			state = _file_state(workspace / rel)
+			if state is None or (rel in before and before[rel].get("sha256") == state["sha256"]):
+				continue
+			# A secret's hash could be brute-forced.
+			size, digest = state["size"], None if reason == "secret_pattern" else state["sha256"]
 		entries.append(
 			{
 				"path": rel,
 				"status": "M" if rel in baseline else "A",
-				"size": state["size"],
-				# A secret's hash could be brute-forced.
-				"sha256": None if reason == "secret_pattern" else state["sha256"],
+				"size": size,
+				"sha256": digest,
 				"in_diff": False,
 				"reason_omitted": reason,
 			}
@@ -751,11 +756,22 @@ def _final_paths(workspace: Path) -> tuple[dict[str, int], dict[str, str], list[
 			nested.append(rel)
 			continue
 		sizes[rel] = info.st_size
-		if _is_secret(workspace / rel):
+		if _is_unreadable(workspace / rel, info):
+			omitted[rel] = "unreadable"
+		elif _is_secret(workspace / rel):
 			omitted[rel] = "secret_pattern"
 		elif stat.S_ISREG(info.st_mode) and info.st_size > MAX_DIFF_FILE_BYTES:
 			omitted[rel] = "over_cap"
 	return sizes, omitted, nested
+
+
+def _is_unreadable(path: Path | str, info: os.stat_result) -> bool:
+	"""Whether the file is a regular file that Cupola cannot open.
+
+	Such a file is usually one that a root process in a container wrote with mode 0600, as pip does
+	in its cache, since Cupola runs as the host user.
+	"""
+	return stat.S_ISREG(info.st_mode) and not os.access(path, os.R_OK)
 
 
 def _is_under(rel: str, roots: set[str]) -> bool:
@@ -862,7 +878,7 @@ def _diff_entries(workspace: Path, names: bytes) -> list[dict[str, object]]:
 
 
 def _archive_workspace(workspace: Path, trace_dir: Path) -> Path:
-	"""Archives the workspace without .git/objects or secrets, up to the size cap."""
+	"""Archives the workspace without .git/objects, secrets or unreadable files, up to the size cap."""
 	zstd = shutil.which("zstd")
 	if zstd is None:
 		target = trace_dir / FINAL_WORKSPACE_GZIP_BASENAME
@@ -895,6 +911,7 @@ def _fill_archive(archive: tarfile.TarFile, workspace: Path) -> None:
 	"""
 	total = 0
 	skipped = 0
+	unreadable = 0
 	for directory, subdirectories, filenames in os.walk(workspace):
 		rel_dir = os.path.relpath(directory, workspace)
 		if ".git" in rel_dir.split(os.sep) and "HEAD" in filenames:
@@ -908,6 +925,9 @@ def _fill_archive(archive: tarfile.TarFile, workspace: Path) -> None:
 				info = os.lstat(path)
 			except OSError:
 				continue
+			if _is_unreadable(path, info):
+				unreadable += 1
+				continue
 			if stat.S_ISREG(info.st_mode):
 				if total + info.st_size > MAX_WORKSPACE_ARCHIVE_BYTES:
 					skipped += 1
@@ -919,6 +939,8 @@ def _fill_archive(archive: tarfile.TarFile, workspace: Path) -> None:
 			archive.add(path, arcname=rel, recursive=False)
 	if skipped:
 		logger.warning("final workspace archive is capped; %d files left out", skipped)
+	if unreadable:
+		logger.warning("final workspace archive leaves out %d unreadable files", unreadable)
 
 
 def check_system_files(
