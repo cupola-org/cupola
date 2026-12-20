@@ -98,6 +98,7 @@ def _oracle_context(
 	runtime_result: Any = None,
 	runtime_session: Any = None,
 	runtime_backend: Any = None,
+	host_docker: bool = False,
 ) -> Any:
 	"""Builds an oracle runtime context for executor unit tests."""
 	oracle_config = OracleConfig(
@@ -126,6 +127,7 @@ def _oracle_context(
 		output_dir=output_dir,
 		oracle_targets=oracle_config.targets,
 		oracle_phase_targets=oracle_config.phase_targets,
+		host_docker=host_docker,
 		runtime_result=runtime_result,
 		runtime_session=runtime_session,
 		runtime_backend=runtime_backend,
@@ -290,6 +292,47 @@ def test_recorded_docker_runtime_preserves_agent_user_and_home(
 	assert isinstance(executor, DockerRuntimeCheckExecutor)
 	assert executor._user == "agent"
 	assert executor._home == "/home/agent"
+
+
+@pytest.mark.parametrize("host_docker", [True, False])
+def test_recorded_docker_runtime_mounts_docker_socket_only_when_task_needs_docker(
+	tmp_path: Path,
+	monkeypatch: pytest.MonkeyPatch,
+	host_docker: bool,
+) -> None:
+	calls: list[list[str]] = []
+
+	def fake_run(
+		cmd: Sequence[str],
+		**_kwargs: Any,
+	) -> subprocess.CompletedProcess[str]:
+		command = list(cmd)
+		calls.append(command)
+		stdout = "container-id\n" if command[:3] == ["docker", "run", "-d"] else ""
+		return subprocess.CompletedProcess(command, 0, stdout, "")
+
+	monkeypatch.setattr(subprocess, "run", fake_run)
+	context = _oracle_context(
+		tmp_path,
+		runtime_result=_recorded_runtime(
+			RuntimeMode.DOCKER,
+			saved_image="saved-image:latest",
+			workspace_mount="/repo",
+		),
+		host_docker=host_docker,
+	)
+
+	executor = build_oracle_runtime_registry(context).executor_for("task")
+	assert executor.path_exists(context.workspace_dir) is True
+
+	start_command = next(command for command in calls if command[:3] == ["docker", "run", "-d"])
+	volumes = [start_command[index + 1] for index, arg in enumerate(start_command) if arg == "-v"]
+	socket_mount = "/var/run/docker.sock:/var/run/docker.sock"
+	assert (socket_mount in volumes) is host_docker
+	assert f"{context.workspace_dir}:/repo" in volumes
+	assert start_command[-3:] == ["saved-image:latest", "sleep", "infinity"]
+
+	executor.close()
 
 
 def test_recorded_docker_runtime_without_image_raises(

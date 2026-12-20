@@ -55,7 +55,9 @@ workspace mounted at `/repo` and the temporary support directory at
 it installs during the run are still there for the task's oracle. If the
 artifact itself uses Docker (`artifact_requirements.docker = true`), Cupola also
 mounts the host Docker socket and mounts the workspace at its absolute host
-path, so Docker can resolve the bind mounts that the artifact creates. Such a
+path, so Docker can resolve the bind mounts that the artifact creates. The
+oracle's check container, which starts from the run's saved image, gets the
+same socket, so the oracle can check what the agent did with the daemon. Such a
 run needs `--allow-host-docker` and, again, a disposable Chameleon instance.
 
 Nothing the agent can see names the benchmark or the task, including the mounts
