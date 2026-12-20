@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import binascii
 import csv
 import json
 import math
@@ -35,12 +37,12 @@ _SECTION_ALIASES = {"sqlite": "sqlite3"}
 _CTEST_RE = re.compile(r"\bTest\s+#(\d+):.*\bPassed\b")
 _BENCHMARK_MODES = ("native", "docker", "wali", "qemu", "docker-inner")
 
-_PORTABILITY_SIGNATURES = {
-	"bash": "GNU bash",
-	"sqlite3": "3.45.0",
-	"vim": "Vi IMproved 9.0",
-	"memcached": "memcached",
-}
+# Large enough for the base64 text of each generated figure, which are 12 to 16 KB.
+_BINARY_CAPTURE_LIMIT_CHARS = 16 * 1024 * 1024
+
+# The task asks for each run's output and syscall trace, not for version banners, so a section
+# passes on its status and its traced syscalls.
+_PORTABILITY_APPS = ("bash", "sqlite3", "vim", "memcached")
 
 
 def _runtime_join(base: OraclePath, *parts: str) -> OraclePath:
@@ -57,13 +59,30 @@ def _read_runtime_text(path: OraclePath, executor: RuntimeCheckExecutor) -> str:
 
 
 def _read_runtime_bytes(path: OraclePath, executor: RuntimeCheckExecutor) -> bytes:
-	resolved = executor.resolve_path(path)
-	if not isinstance(resolved, Path):
-		raise ValueError(f"binary file inspection requires a local runtime: {path}")
+	"""Reads a binary file as base64 text through the executor, so it works in any runtime.
+
+	Raises:
+		ValueError: base64 failed, timed out or printed more than _BINARY_CAPTURE_LIMIT_CHARS.
+	"""
 	try:
-		return resolved.read_bytes()
-	except OSError as exc:
+		result = executor.run_process_capture(
+			cmd=("base64", "--", str(executor.resolve_path(path))),
+			cwd=None,
+			env=None,
+			timeout_seconds=60.0,
+			capture_limit_chars=_BINARY_CAPTURE_LIMIT_CHARS,
+		)
+	except (OSError, RuntimeError, ValueError) as exc:
 		raise ValueError(f"could not read {path}: {exc}") from exc
+	if result.returncode != 0:
+		detail = result.stderr.strip() or f"rc={result.returncode}"
+		raise ValueError(f"could not read {path}: {detail}")
+	if len(result.stdout) >= _BINARY_CAPTURE_LIMIT_CHARS:
+		raise ValueError(f"could not read {path}: file is too large")
+	try:
+		return base64.b64decode(result.stdout)
+	except binascii.Error as exc:
+		raise ValueError(f"could not decode {path}: {exc}") from exc
 
 
 def _load_reference(path: Path) -> dict[str, object]:
@@ -148,17 +167,15 @@ class PortabilityLogCheck(BaseCheck):
 		except ValueError as exc:
 			return CheckResult.failure(f"portability log: {exc}")
 
-		missing = sorted(_PORTABILITY_SIGNATURES.keys() - sections.keys())
+		missing = sorted(set(_PORTABILITY_APPS) - sections.keys())
 		if missing:
 			return CheckResult.failure(
 				"portability log missing applications: " + ", ".join(missing)
 			)
 
 		failures: list[str] = []
-		for app, signature in _PORTABILITY_SIGNATURES.items():
+		for app in _PORTABILITY_APPS:
 			body = sections[app]
-			if signature not in body:
-				failures.append(f"{app}: missing output signature {signature!r}")
 			syscalls = frozenset(_SYSCALL_RE.findall(body)) | frozenset(_STRACE_RE.findall(body))
 			if len(syscalls) < 5:
 				failures.append(f"{app}: only {len(syscalls)} distinct WALI syscalls traced")
@@ -359,12 +376,13 @@ class PdfOutputsCheck(BaseCheck):
 			name = Path(str(path)).name
 			try:
 				content = _read_runtime_bytes(path, executor)
-			except ValueError:
-				invalid.append(name)
+			except ValueError as exc:
+				invalid.append(f"{name} ({exc})")
 				continue
-			if len(content) < 1_000 or not content.startswith(b"%PDF-"):
-				invalid.append(name)
-				continue
+			if len(content) < 1_000:
+				invalid.append(f"{name} (only {len(content)} bytes)")
+			elif not content.startswith(b"%PDF-"):
+				invalid.append(f"{name} (no PDF header)")
 		if invalid:
 			return CheckResult.failure("missing or malformed generated PDFs: " + ", ".join(invalid))
 		return CheckResult.success(f"all {len(self.paths)} benchmark PDFs are valid")

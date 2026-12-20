@@ -43,6 +43,11 @@ notes = "The official Ubuntu 22.04 VM uses 8 CPUs and 8 GB RAM. Building LLVM in
 
 [run.prompt]
 profile = "artifact-eval-v1"
+append = """
+NO BINFMT_MISC:
+- The container has no CAP_SYS_ADMIN, so binfmt_misc cannot be mounted and misc/binfmt_register.sh cannot register iwasm, even with sudo.
+- Skip "WASM as a Miscellaneous Binary Format!" in README.md and run WASM and AoT files through iwasm explicitly, including the libuvwasi tests.
+"""
 
 [oracle]
 expected_score = 4
