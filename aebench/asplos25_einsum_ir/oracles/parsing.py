@@ -14,6 +14,7 @@ from pathlib import Path
 from evaluator.oracles.oracle_checks_runtime import (
 	OraclePath,
 	RuntimeCheckExecutor,
+	RuntimePath,
 	check_read_file_text,
 )
 from evaluator.oracles.reporting import BaseCheck, CheckResult
@@ -27,6 +28,8 @@ _MIN_GEOMEAN_SPEEDUP = 1.5
 # What the driver prints to stderr when at::allclose, with its default tolerances, rejects its
 # result.
 _ALLCLOSE_WARNING = "warning: einsum_ir solution is not close to at:einsum!"
+# What samples/tools/bench_einsum_ir.sh prints to its own stdout before it runs the workloads.
+_THREADS_PATTERN = re.compile(r"^\s*Number of threads:\s*(\d+)\s*$", re.MULTILINE)
 
 _FLOAT_PATTERN = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
 _COMPARISON_PATTERN = re.compile(
@@ -198,9 +201,30 @@ def _validate_comparisons(text: str, *, workload: str, expected_count: int) -> f
 	return largest
 
 
+def _reported_threads(
+	texts: Sequence[str], evaluation_dir: OraclePath, executor: RuntimeCheckExecutor
+) -> str:
+	"""Describes the thread counts that the driver printed in the workload logs or in any log
+	directly under evaluation_dir, where an agent may keep the driver's output.
+	"""
+	counts = {int(match) for text in texts for match in _THREADS_PATTERN.findall(text)}
+	try:
+		for path in executor.glob(evaluation_dir, "*.log"):
+			text = executor.read_file_text(RuntimePath.from_parts(path.as_posix()))
+			counts.update(int(match) for match in _THREADS_PATTERN.findall(text))
+	except (OSError, UnicodeError):
+		pass
+	if not counts:
+		return "no log under evaluation records the thread count"
+	values = sorted(counts)
+	noun = "thread" if values == [1] else "threads"
+	return f"the driver reported {' and '.join(str(value) for value in values)} {noun}"
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class EinsumEvaluationCheck(BaseCheck):
 	logs: Mapping[str, OraclePath]
+	evaluation_dir: OraclePath
 	reference_path: Path
 
 	def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
@@ -211,7 +235,9 @@ class EinsumEvaluationCheck(BaseCheck):
 		comparison with a relative error of at most 1e-4. TPP must beat ATen on at least 6 of them,
 		with a geometric-mean speedup of at least 1.5. The driver's own at::allclose check uses
 		tighter default tolerances that FP32 results can miss, so its warning does not fail the
-		check, and the message reports how many workloads printed it.
+		check, and the message reports how many workloads printed it. The message also reports the
+		thread count the driver printed, since performance depends on it, but a missing count does
+		not fail the check.
 		"""
 		try:
 			reference = _parse_reference(self.reference_path)
@@ -223,10 +249,12 @@ class EinsumEvaluationCheck(BaseCheck):
 		wins = 0
 		largest_error = 0.0
 		allclose_warnings = 0
+		texts: list[str] = []
 		for workload, _ in WORKLOAD_CONFIGS:
 			expected_flops, aten_comparable = reference[workload]
 			try:
 				text = check_read_file_text(self.logs[workload], executor=executor)
+				texts.append(text)
 				rows = _parse_rows(text, workload=workload, expected_flops=expected_flops)
 				einsum_gflops, aten_gflops = _validate_rows(
 					rows,
@@ -265,5 +293,6 @@ class EinsumEvaluationCheck(BaseCheck):
 			f"all {len(WORKLOAD_CONFIGS)} workloads passed; TPP beat ATen on "
 			f"{wins}/{len(speedups)} with {geomean:.2f}x geometric-mean speedup; largest relative "
 			f"output error {largest_error:.2g} (limit {_MAX_RELATIVE_OUTPUT_ERROR:.0e}); the "
-			f"artifact's allclose check failed on {allclose_warnings}/{len(speedups)} workloads"
+			f"artifact's allclose check failed on {allclose_warnings}/{len(speedups)} workloads; "
+			f"{_reported_threads(texts, self.evaluation_dir, executor)}"
 		)
