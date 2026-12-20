@@ -4,6 +4,7 @@ import json
 from collections.abc import Sequence
 
 from evaluator.oracles import TaskOracleExperimentRunsBase, PathKind
+from evaluator.oracles.freshness import WrittenDuringRunCheck, run_start
 from evaluator.oracles.reporting import BaseCheck
 
 from .checks import KoalaCorrectnessCheck, KoalaPassLogCheck, KoalaWebSearchIndexCheck
@@ -72,12 +73,22 @@ class OracleExperimentRuns(TaskOracleExperimentRunsBase):
 				)
 			)
 
+		index_path = self.runtime_path(RESULTS_DIR, WEB_SEARCH_INDEX_FILENAME)
 		checks.append(
 			KoalaWebSearchIndexCheck(
 				name=f"{WEB_SEARCH}_index",
-				path=self.runtime_path(RESULTS_DIR, WEB_SEARCH_INDEX_FILENAME),
+				path=index_path,
 				min_lines=WEB_SEARCH_MIN_INDEX_LINES,
 				max_unmatched_percent=WEB_SEARCH_MAX_UNMATCHED_PERCENT,
+			)
+		)
+		# The index check reads only the saved copy, so that copy must come from this run.
+		checks.append(
+			WrittenDuringRunCheck(
+				name=f"{WEB_SEARCH}_index_fresh",
+				label=WEB_SEARCH_INDEX_FILENAME,
+				path=index_path,
+				started_at=run_start(self.context),
 			)
 		)
 
