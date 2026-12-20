@@ -141,8 +141,10 @@ def check_tracked_files(
 ) -> TrackedFilesCheck | None:
 	"""Compares every tracked file against its recorded checksum and permission bits.
 
-	A file whose content and mode both changed appears in both lists. The files Cupola removed
-	before the run are missing from the recorded list, so each is compared with the commit instead.
+	A file whose content and mode both changed appears in both lists. A file Cupola cannot read is
+	listed as unreadable, with a mode change if its permission bits changed. The files Cupola
+	removed before the run are missing from the recorded list, so each is compared with the commit
+	instead.
 	"""
 	try:
 		recorded = json.loads((trace_dir / TRACKED_FILES_BASENAME).read_text(encoding="utf-8"))
@@ -152,8 +154,25 @@ def check_tracked_files(
 	modified: list[str] = []
 	deleted: list[str] = []
 	mode_changed: list[str] = []
+	unreadable: list[str] = []
 	for rel, before in sorted(recorded["files"].items()):
-		after = _file_state(workspace / rel)
+		path = workspace / rel
+		try:
+			info = os.lstat(path)
+		except (FileNotFoundError, NotADirectoryError):
+			deleted.append(rel)
+			continue
+		except OSError:
+			# A directory on its path cannot be searched, so nothing is known of it.
+			unreadable.append(rel)
+			continue
+		if _is_unreadable(path, info):
+			# Its content cannot be compared, but its permission bits can.
+			unreadable.append(rel)
+			if "mode" in before and stat.S_IMODE(info.st_mode) != before["mode"]:
+				mode_changed.append(rel)
+			continue
+		after = _file_state(path)
 		if after is None:
 			deleted.append(rel)
 			continue
@@ -172,6 +191,7 @@ def check_tracked_files(
 				"modified": modified,
 				"deleted": deleted,
 				"mode_changed": mode_changed,
+				"unreadable": unreadable,
 				"removed_before_run": removed,
 			},
 			indent=1,
@@ -184,6 +204,7 @@ def check_tracked_files(
 		modified_count=len(modified),
 		deleted_count=len(deleted),
 		mode_changed_count=len(mode_changed),
+		unreadable_count=len(unreadable),
 		removed_before_run=dict(sorted(Counter(removed.values()).items())),
 	)
 

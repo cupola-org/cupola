@@ -186,6 +186,11 @@ def write_run_report(report_path: Path, result: RunResult) -> None:
 				f"- Modified: `{tracked.modified_count}`",
 				f"- Deleted: `{tracked.deleted_count}`",
 				f"- Mode changed: `{tracked.mode_changed_count}`",
+				*(
+					[f"- Unreadable: `{tracked.unreadable_count}`"]
+					if tracked.unreadable_count
+					else []
+				),
 				*_removed_line(tracked),
 				f"- Diff: `{tracked.diff_path}`",
 			]

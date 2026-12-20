@@ -215,6 +215,7 @@ One JSON object per line, and one line for each run written to this directory.
 | `command_monitor.tracked_files.modified_count` | of those, the files whose content changed |
 | `command_monitor.tracked_files.deleted_count` | of those, the files that were deleted |
 | `command_monitor.tracked_files.mode_changed_count` | of those, the files whose permissions changed |
+| `command_monitor.tracked_files.unreadable_count` | of those, the files Cupola could not read; 0 in older runs |
 | `command_monitor.tracked_files.removed_before_run` | the files of `removed_before_run` in `run_metadata.json` counted by their final state, e.g. `{"same_as_commit": 10}`; empty when Cupola removed none and in older runs |
 | `command_monitor.system_files.diff_path` | the path of `system_files_diff.json` |
 | `command_monitor.system_files.changed` | all paths the container added, changed or deleted |
@@ -270,7 +271,7 @@ Each part of `command_monitor` is null if its record is missing.
 | `# AE Report: <task>` | the title |
 | `- Status:` to `- Agent turns:` | the main fields of `result.jsonl`, one per line, with `agent.failure.cause` next to the status when the agent failed |
 | `- Commands running at monitor stop:` | with monitors: the shells still running when the agent finished |
-| `## Artifact Files` | counts from `tracked_files_diff.json`, including the files Cupola removed before the run by their final state, the number of files in `final.diff`, and why capturing the final workspace failed, if it did |
+| `## Artifact Files` | counts from `tracked_files_diff.json`, including the files Cupola could not read, if any, and the files it removed before the run by their final state, the number of files in `final.diff`, and why capturing the final workspace failed, if it did |
 | `## Container System Files` | counts from `system_files_diff.json` |
 | `## Workdir Snapshots` | with `--workdir-snapshots`: the snapshot counts and paths |
 | `## File Events` | the eBPF recorder's status, event count and lost events |
@@ -475,6 +476,7 @@ For more detail, see [file_events.raw.tsv](#file_eventsrawtsv).
 | `modified` | files whose content or link target changed |
 | `deleted` | files that are gone |
 | `mode_changed` | files whose permission bits changed |
+| `unreadable` | files Cupola could not read, or that lie in a directory it could not search, so whether they changed is not known; missing in older runs |
 | `removed_before_run` | the final state of each file Cupola removed before the run, keyed by its path: `absent`, `same_as_commit` (its content equals the commit's), `differs_from_commit`, or `present` when the commit holds no file at that path or cannot be read; empty when Cupola removed nothing |
 
 A removed directory is listed as the commit's files inside it. The state tells
@@ -482,6 +484,11 @@ whether the agent left a removed file missing, wrote it again as the commit has
 it, or wrote something else, but not how, so a file the agent regenerated with
 the committed content and one it restored with `git checkout` both show as
 `same_as_commit`, and only `commands.jsonl` and the file events tell them apart.
+
+An unreadable file is neither in `modified` nor in `deleted`, but a change of
+its permission bits still shows in `mode_changed`. Such a file is usually one
+that a process running as root in a container replaced or wrote with mode
+`0600`.
 
 ### 20. `system_files_diff.json`
 
