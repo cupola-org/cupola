@@ -33,14 +33,19 @@ OPTIONAL_BENCHMARKS = frozenset({"weather"})
 
 # The web-search validator samples 5 terms from its index, which holds stems, and passes each one to
 # query.sh, which stems it again. The Porter stemmer is not idempotent, since reus becomes reu, so
-# about one honest run in ten reports status 1. An index left empty by a crashed stemmer samples no
-# terms and reports status 0. The oracle therefore accepts either status and checks the saved index
-# itself, where every term that starts a line must also be indexed on its own as a stem.
+# about one legitimate run in ten reports status 1. An index left empty by a crashed stemmer samples
+# no terms and reports status 0. The oracle therefore accepts either status and checks the saved
+# index itself, where nearly every term that starts a line must also have a line of its own.
 WEB_SEARCH = "web-search"
 WEB_SEARCH_PASSING_STATUSES = frozenset({"0", "1"})
 # The --min run indexes 1000 pages into about 127000 lines of unigrams, bigrams and trigrams, so an
 # index with fewer than this many lines missed much of the input.
 WEB_SEARCH_MIN_INDEX_LINES = 50000
+# combine.sh runs three sorts that write to one pipe at once, and when their writes interleave, a
+# fragment of one line joins the next, so a few stems start a line without a line of their own, 6
+# and 68 in two legitimate runs, while a full index has about 11000 starting stems. An index that
+# lacks its unigram lines has far more.
+WEB_SEARCH_MAX_UNMATCHED_PERCENT = 1
 
 # The five support scripts every Koala benchmark ships, paper Figure 3.
 SPEC_SCRIPTS = ("install.sh", "fetch.sh", "execute.sh", "validate.sh", "clean.sh")

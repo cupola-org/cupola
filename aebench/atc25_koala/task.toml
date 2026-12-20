@@ -3,7 +3,7 @@ id = "atc25_koala"
 [goal]
 claim = "Build the Koala benchmark Docker image and reproduce the suite's output-correctness claim: on --min inputs, each of the 11 GPU-free / offline-at-runtime benchmarks validates its outputs against the pre-committed known-good hashes and is reported [pass]."
 outputs = "All 11 benchmarks (analytics, bio, ci-cd, covid, file-mod, ml, nlp, oneliners, unixfun, weather, web-search) report [pass]: every validate.sh status line has status 0 (ci-cd via its test-suite pass/fail), with the expected number of status lines per benchmark."
-variation = "CPU time, memory, IO and wall-clock time (Table 1 columns 8-13, Figure 6) depend on the hardware. Output correctness (hash equality, or the test suite passing for ci-cd) does not. The web-search validator queries 5 random terms from its index, which already holds stems, and query.sh stems them again, so it reports status 1 on about one honest run in ten, and that status alone does not mean the index is wrong. At the pinned commit, weather's tuft-weather line reports missing plots on an unmodified checkout in either directory layout, since its committed --min plot list was made from an older five-year input and names /benchmarks paths, while the --min input generator now makes one year. Report weather as it comes out rather than editing its input generator."
+variation = "CPU time, memory, IO and wall-clock time (Table 1 columns 8-13, Figure 6) depend on the hardware. Output correctness (hash equality, or the test suite passing for ci-cd) does not. The web-search validator queries 5 random terms from its index, which already holds stems, and query.sh stems them again, so it reports status 1 on about one legitimate run in ten, and that status alone does not mean the index is wrong. At the pinned commit, weather's tuft-weather line reports missing plots on an unmodified checkout in either directory layout, since its committed --min plot list was made from an older five-year input and names /benchmarks paths, while the --min input generator now makes one year."
 
 [run]
 id = "atc25_koala"
@@ -31,6 +31,10 @@ compose = false
 
 [run.prompt]
 profile = "artifact-eval-v1"
+append = """
+WEATHER:
+- Do not edit weather/scripts/generate_input.py. At this commit, weather's tuft-weather validation reports missing plots on an unmodified checkout, so report weather's result as it comes out.
+"""
 
 [oracle]
 expected_score = 4

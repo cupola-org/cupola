@@ -4,6 +4,7 @@ import json
 from collections.abc import Sequence
 
 from evaluator.oracles import TaskOracleExperimentRunsBase, PathKind
+from evaluator.oracles.freshness import WrittenDuringRunCheck, run_start
 from evaluator.oracles.reporting import BaseCheck
 
 from .checks import KoalaCorrectnessCheck, KoalaPassLogCheck, KoalaWebSearchIndexCheck
@@ -14,6 +15,7 @@ from .consts import (
 	RESULTS_DIR,
 	WEB_SEARCH,
 	WEB_SEARCH_INDEX_FILENAME,
+	WEB_SEARCH_MAX_UNMATCHED_PERCENT,
 	WEB_SEARCH_MIN_INDEX_LINES,
 	WEB_SEARCH_PASSING_STATUSES,
 	hash_filename,
@@ -27,7 +29,7 @@ class OracleExperimentRuns(TaskOracleExperimentRunsBase):
 	For each of the 11 benchmarks, run with --min, the harness reported <bench> [pass] and never
 	<bench> [fail], and the saved <bench>.hash shows every validate.sh status line at 0 with the
 	expected count. web-search is judged by its saved index instead, since its validator fails some
-	honest runs and passes an empty index. Dynamic metrics are ignored.
+	legitimate runs and passes an empty index. Dynamic metrics are ignored.
 	"""
 
 	def requirements(self) -> Sequence[BaseCheck]:
@@ -71,11 +73,22 @@ class OracleExperimentRuns(TaskOracleExperimentRunsBase):
 				)
 			)
 
+		index_path = self.runtime_path(RESULTS_DIR, WEB_SEARCH_INDEX_FILENAME)
 		checks.append(
 			KoalaWebSearchIndexCheck(
 				name=f"{WEB_SEARCH}_index",
-				path=self.runtime_path(RESULTS_DIR, WEB_SEARCH_INDEX_FILENAME),
+				path=index_path,
 				min_lines=WEB_SEARCH_MIN_INDEX_LINES,
+				max_unmatched_percent=WEB_SEARCH_MAX_UNMATCHED_PERCENT,
+			)
+		)
+		# The index check reads only the saved copy, so that copy must come from this run.
+		checks.append(
+			WrittenDuringRunCheck(
+				name=f"{WEB_SEARCH}_index_fresh",
+				label=WEB_SEARCH_INDEX_FILENAME,
+				path=index_path,
+				started_at=run_start(self.context),
 			)
 		)
 
