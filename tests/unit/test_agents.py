@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 import runtime.agents as agents_module
+from constants import NOOP_AGENT
 from runtime.agents import (
 	BUILTIN_AGENTS_DIR,
 	AgentConfigError,
@@ -44,7 +45,9 @@ def test_builtin_agents_are_valid() -> None:
 def test_builtin_agent_is_well_formed(name: str) -> None:
 	agent = load_agent(name)
 	assert agent.config.description, "describe the agent in agent.toml"
-	assert agent.config.requires, "list the executables agent.sh needs in requires"
+	if name != NOOP_AGENT:
+		# The noop harness runs no program, so it requires none.
+		assert agent.config.requires, "list the executables agent.sh needs in requires"
 	for path in (agent.directory / "agent.sh", agent.install_script):
 		if path is not None:
 			result = subprocess.run(["bash", "-n", str(path)], capture_output=True, text=True)

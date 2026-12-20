@@ -17,15 +17,25 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
-from collections.abc import Mapping
+import time
+from collections.abc import Mapping, Sequence
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any, NamedTuple
 
-from constants import AGENT_SUMMARY_MAX_CHARS
-from models import AgentResult
-from trace_viewer.exporter import final_text, trace_reader, turn_count
+from constants import AGENT_FAILURE_MESSAGE_MAX_CHARS, AGENT_SUMMARY_MAX_CHARS
+from models import AgentFailure, AgentFailureCause, AgentResult
+from trace_viewer.exporter import (
+	final_text,
+	redact_secrets,
+	split_trace_line,
+	trace_reader,
+	turn_count,
+)
 
 from .agents import AgentDefinition, ToolHookFormat, TraceFormat, resolve_files, resolve_secrets
 from .backend import BenchRuntime, DockerRuntime, LocalRuntime, host_process_env
@@ -75,6 +85,51 @@ RUNTIME_TOOL_HOOKS_DIR = "/run/agent-hooks"
 # hook would let the tool run without a snapshot.
 _HOOK_CLIENT_TIMEOUT_SECONDS = 300
 _HOOK_TIMEOUT_SECONDS = 330
+
+# The exit codes GNU timeout gives when it stopped the agent with SIGTERM or, after the grace
+# period, with SIGKILL.
+_TIMEOUT_EXIT_CODES = frozenset({124, 137})
+# Matched in order against a failure message, case insensitively. A message that matches none is
+# an agent_error.
+_FAILURE_PATTERNS = (
+	(
+		AgentFailureCause.USAGE_LIMIT,
+		re.compile(
+			r"usage limit|hit your (usage )?limit|(hour|weekly|daily|monthly) limit|"
+			r"rate.?limit|quota|too many requests|credit balance|out of credits|"
+			r"insufficient credits",
+			re.IGNORECASE,
+		),
+	),
+	(
+		AgentFailureCause.PROVIDER_CAPACITY,
+		re.compile(
+			r"at capacity|overloaded|server is busy|temporarily unavailable|service unavailable",
+			re.IGNORECASE,
+		),
+	),
+	(
+		AgentFailureCause.SAFETY_FILTER,
+		re.compile(r"cybersecurity|flagged|usage polic|content polic|safety|violat", re.IGNORECASE),
+	),
+)
+# Claude Code's api_error_status values that name a failure cause.
+_HTTP_STATUS_CAUSES = {
+	429: AgentFailureCause.USAGE_LIMIT,
+	503: AgentFailureCause.PROVIDER_CAPACITY,
+	529: AgentFailureCause.PROVIDER_CAPACITY,
+}
+
+
+class AgentLog(NamedTuple):
+	"""What read_agent_log finds in the agent's runner_output.log."""
+
+	# The agent's turns, or None when the log reports none.
+	turns: int | None
+	# The agent's last message.
+	summary: str
+	# The last failure the log reports, or None when it reports none.
+	failure: AgentFailure | None
 
 
 def install_workdir_snapshot_hook(
@@ -202,7 +257,8 @@ def run_agent(
 
 	Returns:
 		The agent's exit code, with its turn count and last message read from output_path by
-		read_agent_log.
+		read_agent_log. A nonzero exit code also gets a failure, the time limit when GNU timeout
+		or the host stopped the agent, or else the last failure in the log, or unknown.
 	"""
 	reasoning_effort = agent.config.reasoning_effort
 	_write_private(
@@ -222,6 +278,8 @@ def run_agent(
 		runtime, shell_path=shell_path
 	)
 
+	started = time.monotonic()
+	timed_out = False
 	try:
 		process = runtime.run_process_to_file(
 			command,
@@ -237,37 +295,147 @@ def run_agent(
 		exit_code = process.returncode
 	except subprocess.TimeoutExpired:
 		exit_code = 124
-	message_count, summary = read_agent_log(output_path, agent.config.trace_format, secrets or {})
+		timed_out = True
+	timed_out = timed_out or (
+		exit_code in _TIMEOUT_EXIT_CODES and time.monotonic() - started >= timeout_seconds
+	)
+	log = read_agent_log(output_path, agent.config.trace_format, secrets or {})
+	failure: AgentFailure | None = None
+	if timed_out and exit_code != 0:
+		failure = AgentFailure(
+			cause=AgentFailureCause.TIMEOUT, message=log.failure.message if log.failure else None
+		)
+	elif exit_code != 0:
+		failure = log.failure or AgentFailure(cause=AgentFailureCause.UNKNOWN)
 	return AgentResult(
 		model=model,
 		exit_code=exit_code,
 		reasoning_effort=reasoning_effort,
-		message_count=message_count,
-		output=summary,
+		message_count=log.turns,
+		output=log.summary,
+		failure=failure,
 	)
 
 
-def read_agent_log(
-	path: Path, trace_format: TraceFormat, secrets: Mapping[str, str]
-) -> tuple[int | None, str]:
-	"""Reads the agent's turn count and last message from its runner_output.log.
+def agent_exit_error(result: AgentResult) -> str:
+	"""Returns the run's error text for an agent that exited with a nonzero code.
+
+	It names the failure cause and quotes its message, such as
+	"agent exited with code 1 (usage_limit): You've hit your usage limit.".
+	"""
+	text = f"agent exited with code {result.exit_code}"
+	if result.failure is None:
+		return text
+	text += f" ({result.failure.cause.value})"
+	return f"{text}: {result.failure.message}" if result.failure.message else text
+
+
+def read_agent_log(path: Path, trace_format: TraceFormat, secrets: Mapping[str, str]) -> AgentLog:
+	"""Reads the agent's turn count, last message and last failure from its runner_output.log.
 
 	The trace viewer's reader for trace_format parses the log and redacts secrets. The message is
-	cut to AGENT_SUMMARY_MAX_CHARS. A raw log, or a log that cannot be read, gives None and an
-	empty message.
+	cut to AGENT_SUMMARY_MAX_CHARS. The failure is read by _logged_failure. A raw log, or a log
+	that cannot be read, gives None, an empty message and no failure.
 	"""
 	reader = trace_reader(trace_format.value)
 	if reader is None:
-		return None, ""
+		return AgentLog(None, "", None)
 	try:
 		lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
 	except OSError:
-		return None, ""
+		return AgentLog(None, "", None)
 	events = list(reader(lines, secrets, {}))
 	text = final_text(events).strip()
 	if len(text) > AGENT_SUMMARY_MAX_CHARS:
 		text = text[: AGENT_SUMMARY_MAX_CHARS - 3] + "..."
-	return turn_count(trace_format.value, events), text
+	return AgentLog(turn_count(trace_format.value, events), text, _logged_failure(lines, secrets))
+
+
+def _logged_failure(lines: Sequence[str], secrets: Mapping[str, str]) -> AgentFailure | None:
+	"""Returns the last failure the agent's log reports, or None when it reports none.
+
+	The failure is the last Codex or ZCode turn.failed, or Claude Code result with is_error,
+	unless a later turn or result succeeded. Without one, it is the last error event, which Codex
+	and DSH write. The cause comes from _FAILURE_PATTERNS, then from Claude Code's
+	api_error_status and refusal stop reason. A Claude Code rate_limit_event whose status is not
+	allowed makes an unmatched or missing failure a usage_limit.
+	"""
+	final: tuple[str, AgentFailureCause | None] | None = None
+	error_message: str | None = None
+	rate_limit: str | None = None
+	for raw_line in lines:
+		_, _, payload = split_trace_line(raw_line)
+		if payload is None:
+			continue
+		event_type = payload.get("type")
+		if event_type == "turn.failed":
+			error = _as_dict(payload.get("error")) or _as_dict(
+				_as_dict(payload.get("payload")).get("error")
+			)
+			final = (str(error.get("message") or "turn failed"), None)
+		elif event_type == "turn.completed":
+			final = None
+		elif event_type == "result" and isinstance(payload.get("is_error"), bool):
+			final = _claude_result_failure(payload) if payload["is_error"] else None
+		elif event_type == "error":
+			error_message = str(payload.get("message") or "") or error_message
+		elif event_type == "rate_limit_event":
+			rate_limit = _rate_limit_failure(_as_dict(payload.get("rate_limit_info")))
+
+	message, hint = final if final is not None else (error_message, None)
+	cause = _failure_cause(message, hint) if message else None
+	if rate_limit is not None and cause in {None, AgentFailureCause.AGENT_ERROR}:
+		cause = AgentFailureCause.USAGE_LIMIT
+		message = message or rate_limit
+	if cause is None:
+		return None
+	return AgentFailure(cause=cause, message=_short_message(message or "", secrets))
+
+
+def _claude_result_failure(payload: Mapping[str, Any]) -> tuple[str, AgentFailureCause | None]:
+	"""The message and the cause its status suggests, for a Claude Code result with is_error."""
+	message = str(payload.get("result") or payload.get("subtype") or "result is an error")
+	if payload.get("stop_reason") == "refusal":
+		return message, AgentFailureCause.SAFETY_FILTER
+	status = payload.get("api_error_status")
+	return message, _HTTP_STATUS_CAUSES.get(status) if isinstance(status, int) else None
+
+
+def _rate_limit_failure(info: Mapping[str, Any]) -> str | None:
+	"""Describes a Claude Code rate_limit_info that stopped the agent, or None when it allowed it.
+
+	allowed_warning only warns that the limit is near.
+	"""
+	status = str(info.get("status") or "")
+	if not status or status.startswith("allowed"):
+		return None
+	text = f"rate limit {status}"
+	if info.get("rateLimitType"):
+		text += f" ({info['rateLimitType']})"
+	resets = info.get("resetsAt")
+	if isinstance(resets, int | float):
+		reset_time = datetime.fromtimestamp(resets, tz=timezone.utc)
+		text += f", resets at {reset_time.strftime('%Y-%m-%dT%H:%M:%SZ')}"
+	return text
+
+
+def _failure_cause(message: str, hint: AgentFailureCause | None) -> AgentFailureCause:
+	for cause, pattern in _FAILURE_PATTERNS:
+		if pattern.search(message):
+			return cause
+	return hint or AgentFailureCause.AGENT_ERROR
+
+
+def _short_message(message: str, secrets: Mapping[str, str]) -> str | None:
+	"""The message redacted first, then on one line and cut to AGENT_FAILURE_MESSAGE_MAX_CHARS."""
+	text = " ".join(redact_secrets(message, secrets).split())
+	if len(text) > AGENT_FAILURE_MESSAGE_MAX_CHARS:
+		text = text[: AGENT_FAILURE_MESSAGE_MAX_CHARS - 3] + "..."
+	return text or None
+
+
+def _as_dict(value: Any) -> dict[str, Any]:
+	return value if isinstance(value, dict) else {}
 
 
 def check_agent_requirements(agent: AgentDefinition, runtime: BenchRuntime) -> None:
@@ -418,6 +586,8 @@ def _agent_shell_command(runtime: BenchRuntime, *, shell_path: str = "bash") -> 
 
 
 __all__ = [
+	"AgentLog",
+	"agent_exit_error",
 	"check_agent_requirements",
 	"clear_agent_support_dir",
 	"install_workdir_snapshot_hook",

@@ -228,9 +228,15 @@ class BrokerProcess:
 		return sum(1 for _record in self._end_records())
 
 	def in_flight_count(self) -> int:
-		"""Commands still running when the broker stopped."""
+		"""Commands still running when the broker stopped.
+
+		A command whose child was never spawned has no child_pid. It was not running, so it is left
+		out.
+		"""
 		return sum(
-			1 for record in self._end_records() if record.get("end_reason") == "broker_shutdown"
+			1
+			for record in self._end_records()
+			if record.get("end_reason") == "broker_shutdown" and record.get("child_pid") is not None
 		)
 
 	def request_workdir_snapshot(self, kind: str) -> dict[str, object]:

@@ -11,6 +11,7 @@ from constants import (
 	INFRA_LOG_BASENAME,
 	LOG_BASENAME_TEMPLATE,
 	MONITOR_DIRNAME,
+	NOOP_AGENT,
 	PROGRESS_LOG_BASENAME,
 	PROMPT_BASENAME_TEMPLATE,
 	RENDERED_LOG_BASENAME,
@@ -130,9 +131,9 @@ def _write_jsonl(path: Path, records: Sequence[Any]) -> None:
 def write_run_report(report_path: Path, result: RunResult) -> None:
 	"""Writes the Markdown report for one run to report_path.
 
-	It lists the run's status, timings, runtime and agent. When the command monitor recorded them,
-	it adds sections for the artifact files, the container system files, the workdir snapshots and
-	the file events. The report ends with the run's error, if there is one, and the agent's last
+	It lists the run's status with the agent's failure cause, its timings, runtime and agent. When
+	the command monitor recorded them, it adds sections for the artifact files, the container
+	system files, the workdir snapshots and the file events. The report ends with the run's error, if there is one, and the agent's last
 	message as its summary.
 	"""
 	report_path.parent.mkdir(parents=True, exist_ok=True)
@@ -145,7 +146,7 @@ def write_run_report(report_path: Path, result: RunResult) -> None:
 	lines = [
 		f"# AE Report: {result.id}",
 		"",
-		f"- Status: `{result.status.value}`",
+		f"- Status: {status_text(result.status.value, result)}",
 		f"- Started: `{result.started_at.isoformat()}`",
 		f"- Finished: `{result.finished_at.isoformat()}`",
 		f"- Prepare duration: `{result.prepare_duration_ms} ms`",
@@ -251,6 +252,16 @@ def _removed_line(tracked: TrackedFilesCheck) -> list[str]:
 	return [f"- Removed before run: `{total}` ({states})"]
 
 
+def status_text(status: str, result: RunResult) -> str:
+	"""The status in backticks, followed by the agent's failure cause when it exited with one.
+
+	For example "`error` (agent failure `usage_limit`)".
+	"""
+	failure = result.agent.failure
+	text = f"`{status}`"
+	return f"{text} (agent failure `{failure.cause.value}`)" if failure is not None else text
+
+
 def file_events_status(info: FileEventsInfo) -> str:
 	if info.status == "recorded":
 		return f"recorded `{info.events}` events (`{info.lost}` lost) in `{info.raw_path}`"
@@ -264,6 +275,16 @@ def write_benchmark_outputs(
 	*,
 	expected_scores: dict[str, int | None],
 ) -> tuple[str, str, str]:
+	"""Writes the benchmark results, summary and Markdown summary into output_dir.
+
+	Runs of the noop harness are left out, since they measure the oracle and not an agent.
+
+	Returns:
+		The paths of the results, the summary and the Markdown summary.
+	"""
+	task_results = [
+		result for result in task_results if result.runtime_result.agent_kind != NOOP_AGENT
+	]
 	output_dir.mkdir(parents=True, exist_ok=True)
 	results_path = output_dir / "benchmark_results.jsonl"
 	summary_path = output_dir / "benchmark_summary.json"
@@ -302,7 +323,7 @@ def render_benchmark_summary_markdown(
 		score_text = f"{score}/{expected}" if score is not None and expected is not None else "n/a"
 		claim = _compact_text(result.goal.claim, max_length=96).replace("|", "\\|")
 		lines.append(
-			f"| `{result.id}` | {claim} | `{result.status.value}` | `{result.oracle_result.status.value}` | `{score_text}` | `{result.output_dir or 'n/a'}` |"
+			f"| `{result.id}` | {claim} | {status_text(result.status.value, result.runtime_result)} | `{result.oracle_result.status.value}` | `{score_text}` | `{result.output_dir or 'n/a'}` |"
 		)
 	return "\n".join(lines) + "\n"
 

@@ -662,6 +662,7 @@ class DockerRuntimeCheckExecutor(RuntimeCheckExecutor):
 		runtime_cwd: pathlib.PurePosixPath | None = None,
 		user: str | None = None,
 		home: str | None = None,
+		docker_socket: bool = False,
 	) -> None:
 		"""Initializes a Docker-backed executor.
 
@@ -674,6 +675,7 @@ class DockerRuntimeCheckExecutor(RuntimeCheckExecutor):
 			runtime_cwd: Default working directory inside the container.
 			user: User for oracle commands. The image default applies when omitted.
 			home: HOME for oracle commands. The image default applies when omitted.
+			docker_socket: Whether to mount the host Docker socket, for a task that needs Docker.
 
 		Raises:
 			ValueError: If runtime_cwd is relative.
@@ -683,6 +685,7 @@ class DockerRuntimeCheckExecutor(RuntimeCheckExecutor):
 		self._path_mounts = tuple(path_mounts)
 		self._user = user
 		self._home = home
+		self._docker_socket = docker_socket
 
 		if runtime_cwd is not None and not runtime_cwd.is_absolute():
 			raise ValueError("runtime_cwd must be an absolute POSIX path")
@@ -748,6 +751,8 @@ class DockerRuntimeCheckExecutor(RuntimeCheckExecutor):
 						+ (":ro" if mount.read_only else ""),
 					]
 				)
+		if self._docker_socket:
+			docker_cmd.extend(["-v", "/var/run/docker.sock:/var/run/docker.sock"])
 
 		docker_cmd.extend(
 			[
@@ -1090,6 +1095,7 @@ def _build_task_runtime_check_executor(
 		runtime_cwd=pathlib.PurePosixPath(workspace_mount),
 		user=runtime_result.runtime.user,
 		home=runtime_result.runtime.home,
+		docker_socket=context.host_docker,
 	)
 
 

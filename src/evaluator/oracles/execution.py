@@ -251,6 +251,7 @@ def run_oracle(
 			artifact_mode=spec.upstream.artifact_mode,
 			oracle_targets=spec.oracle.targets,
 			oracle_phase_targets=spec.oracle.phase_targets,
+			host_docker=spec.run.artifact_requirements.docker,
 			runtime_result=runtime_result,
 			runtime_session=runtime_session,
 			runtime_backend=runtime_backend,
