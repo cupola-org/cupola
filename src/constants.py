@@ -64,6 +64,8 @@ DEFAULT_TASK_TEMPLATE = (
 LOG_OUTPUT_TRUNCATE_BYTES = 50_000
 # The longest agent summary result.jsonl and the report keep, in characters.
 AGENT_SUMMARY_MAX_CHARS = 8_000
+# The longest provider message an agent failure keeps, in characters.
+AGENT_FAILURE_MESSAGE_MAX_CHARS = 300
 DISPLAY_TOOL_OUTPUT_INLINE_BYTES = 32 * 1024
 DISPLAY_TOOL_OUTPUT_HEAD_LINES = 20
 DISPLAY_TOOL_OUTPUT_TAIL_LINES = 20

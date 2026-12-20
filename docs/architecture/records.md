@@ -173,7 +173,7 @@ One JSON object per line, and one line for each run written to this directory.
 | Field | What it means |
 | --- | --- |
 | `id` | the task ID |
-| `status` | `success` when the agent exited with code 0 and no step failed; `error` otherwise |
+| `status` | `success` when the agent exited with code 0 and no step failed; `error` otherwise, including a run whose agent stopped on a usage limit after it finished the work, which `agent.failure` tells apart |
 | `started_at` | when the agent started (UTC) |
 | `finished_at` | when the agent finished (UTC) |
 | `prepare_duration_ms` | time spent preparing the workspace, container and monitors, in milliseconds |
@@ -202,11 +202,14 @@ One JSON object per line, and one line for each run written to this directory.
 | `agent.reasoning_effort` | the reasoning effort; null for the default |
 | `agent.message_count` | the agent's turns, from `runner_output.log`: those the result events of Claude Code, DSH or ZCode report, or for Codex the number of its agent messages, which only approximate turns, so counts are not exactly comparable across agents; null for a raw log or when the log reports none, and 0 in older runs |
 | `agent.output` | the agent's last message in `runner_output.log`, at most 8000 characters with secrets redacted; empty for a raw log and in older runs |
+| `agent.failure` | why the agent exited with a nonzero code; null when it exited with code 0, and in older runs |
+| `agent.failure.cause` | `usage_limit` (the account's usage limit, quota or rate limit), `provider_capacity` (the provider was overloaded or the model at capacity), `safety_filter` (the provider refused or flagged the request, e.g. for cybersecurity risk), `agent_error` (another error the log reports), `timeout` (the time limit stopped the agent), or `unknown` (the log gives no reason) |
+| `agent.failure.message` | the provider's message from `runner_output.log`, such as Codex's last `turn.failed` or Claude Code's `result` with `is_error`, on one line, at most 300 characters with secrets redacted; a Claude Code `rate_limit_event` that did not allow the request gives `rate limit rejected` and when the limit resets; null when the log has none |
 | `command_monitor` | a summary of the monitor directory; null when no monitor ran |
 | `command_monitor.run_token` | the monitor directory's name |
 | `command_monitor.trace_path` | the path of `commands.jsonl` |
 | `command_monitor.command_count` | the number of shells the agent started |
-| `command_monitor.in_flight_at_stop` | shells still running when the agent finished |
+| `command_monitor.in_flight_at_stop` | shells still running when the agent finished, not counting a shell whose child never started (`child_pid` null) |
 | `command_monitor.tracked_files.diff_path` | the path of `tracked_files_diff.json` |
 | `command_monitor.tracked_files.tracked` | the number of files in `tracked_files.json` |
 | `command_monitor.tracked_files.modified_count` | of those, the files whose content changed |
@@ -235,7 +238,7 @@ One JSON object per line, and one line for each run written to this directory.
 | `command_monitor.file_events.raw_path` | the path of `file_events.raw.tsv` |
 | `command_monitor.file_events.events` | the number of file opens and program starts recorded |
 | `command_monitor.file_events.lost` | events the kernel dropped |
-| `error` | what went wrong in the run; null when nothing did |
+| `error` | what went wrong in the run, e.g. `agent exited with code 1 (usage_limit): You've hit your usage limit...` when the agent failed; null when nothing did |
 
 Each part of `command_monitor` is null if its record is missing.
 
@@ -264,7 +267,7 @@ Each part of `command_monitor` is null if its record is missing.
 | Part | What it means |
 | --- | --- |
 | `# AE Report: <task>` | the title |
-| `- Status:` to `- Agent turns:` | the main fields of `result.jsonl`, one per line |
+| `- Status:` to `- Agent turns:` | the main fields of `result.jsonl`, one per line, with `agent.failure.cause` next to the status when the agent failed |
 | `- Commands running at monitor stop:` | with monitors: the shells still running when the agent finished |
 | `## Artifact Files` | counts from `tracked_files_diff.json`, the number of files in `final.diff`, and why capturing the final workspace failed, if it did |
 | `## Container System Files` | counts from `system_files_diff.json` |

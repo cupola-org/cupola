@@ -743,15 +743,19 @@ def test_agent_log_gives_the_turn_count_and_last_message(
 	path = tmp_path / "runner_output.log"
 	path.write_text(log, encoding="utf-8")
 
-	assert read_agent_log(path, trace_format, {}) == (count, summary)
+	assert read_agent_log(path, trace_format, {}) == (count, summary, None)
 
 
 def test_raw_agent_log_leaves_the_count_unknown(tmp_path: Path) -> None:
 	path = tmp_path / "runner_output.log"
 	path.write_text(_CLAUDE_LOG, encoding="utf-8")
 
-	assert read_agent_log(path, TraceFormat.RAW, {}) == (None, "")
-	assert read_agent_log(tmp_path / "missing.log", TraceFormat.CLAUDE_CODE, {}) == (None, "")
+	assert read_agent_log(path, TraceFormat.RAW, {}) == (None, "", None)
+	assert read_agent_log(tmp_path / "missing.log", TraceFormat.CLAUDE_CODE, {}) == (
+		None,
+		"",
+		None,
+	)
 
 
 def test_claude_log_without_a_result_gives_the_last_text(tmp_path: Path) -> None:
@@ -759,7 +763,7 @@ def test_claude_log_without_a_result_gives_the_last_text(tmp_path: Path) -> None
 	path = tmp_path / "runner_output.log"
 	path.write_text(_CLAUDE_LOG.rsplit('{"type":"result"', 1)[0], encoding="utf-8")
 
-	assert read_agent_log(path, TraceFormat.CLAUDE_CODE, {}) == (None, "done")
+	assert read_agent_log(path, TraceFormat.CLAUDE_CODE, {}) == (None, "done", None)
 
 
 def test_agent_log_message_is_redacted_and_cut(tmp_path: Path) -> None:
@@ -767,7 +771,9 @@ def test_agent_log_message_is_redacted_and_cut(tmp_path: Path) -> None:
 	long_text = "secret-value " + "x" * 9_000
 	path.write_text(f'{{"type":"result","num_turns":3,"result":"{long_text}"}}\n', encoding="utf-8")
 
-	count, summary = read_agent_log(path, TraceFormat.CLAUDE_CODE, {"TEST_TOKEN": "secret-value"})
+	count, summary, _ = read_agent_log(
+		path, TraceFormat.CLAUDE_CODE, {"TEST_TOKEN": "secret-value"}
+	)
 
 	assert count == 3
 	assert summary.startswith("[REDACTED:TEST_TOKEN] xxx")
