@@ -235,9 +235,13 @@ orphans.
 The agent can also defeat the monitor, as it runs with passwordless sudo and
 could put the original bash back itself or delete the preserved copy (which
 would leave the snapshot without a working shell). Nothing checks for this yet.
-Finally, the broker's probe that snapshots files walks the workspace before and
-after every command, and on a large artifact tree it runs out of time and
-reports `skipped`, so a missing file snapshot is normal.
+Finally, the broker's probe that snapshots files lists the workspace after
+commands end, off the path of the shells, and credits each shell with the
+changes whose ctime falls between its start and end (see
+[commands.jsonl](records.md#commandsjsonl)). The time a listing may take grows
+with the workspace, and when it runs out, or the workspace holds more than
+300,000 untracked files, the tracked files are still compared and only the
+untracked part is missing, which is normal on a large artifact tree.
 
 ## Oracle scoring
 

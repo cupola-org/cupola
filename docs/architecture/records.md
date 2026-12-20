@@ -357,25 +357,33 @@ the rest.
 | `monitors.timing.released_at` | the same time as `started_at` |
 | `monitors.timing.ended_at` | `end` only: when the shell ended (UTC) |
 | `monitors.timing.duration_ms` | how long the shell ran, with the processes it started, in milliseconds |
-| `monitors.timing.snapshot_before_ms` | the time spent listing the workspace before the shell ran |
-| `monitors.timing.snapshot_after_ms` | the time spent listing the workspace after it ended |
+| `monitors.timing.snapshot_before_ms` | the time the broker spent before it let the shell run, near 0 since it reuses the newest listing of the workspace; only a shell that starts before the first listing waits for it |
+| `monitors.timing.snapshot_after_ms` | the time from the end of the shell to the end of the workspace listing its record compares with |
 | `monitors.timing.includes_children` | always `true`: the times cover the processes the shell started |
 | `monitors.file_snapshot.scope` | `tracked+untracked` when `tracked_files.json` exists; `workspace` otherwise |
 | `monitors.file_snapshot.created` | files the shell created; with `tracked+untracked`, files in `tracked_files.json` only |
-| `monitors.file_snapshot.modified` | files whose size, modification time, inode or permissions changed, and files whose ctime alone changed if their SHA-256 differs from the last one known (from `tracked_files.json` or an earlier command), so a hard link or `chown` does not count but a same-size edit that puts the old modification time back does; a file with no known checksum is only hashed for next time, and one with a known checksum that cannot be hashed again (too large or out of time) is listed |
+| `monitors.file_snapshot.modified` | files whose size, modification time, inode or file type changed, and files whose ctime or permissions alone changed if their SHA-256 differs from the last one known (from `tracked_files.json` or an earlier command), so a hard link or `chown` does not count but a same-size edit that puts the old modification time back does; a file with no known checksum is only hashed for next time, and one with a known checksum that cannot be hashed again (too large or out of time) is listed |
 | `monitors.file_snapshot.deleted` | files the shell deleted |
+| `monitors.file_snapshot.mode_changed` | files whose permissions alone changed, such as 0664 to 0644, and whose content is not known to have changed; with `tracked+untracked`, files in `tracked_files.json` only |
 | `monitors.file_snapshot.created_untracked` | created files outside `tracked_files.json` |
 | `monitors.file_snapshot.modified_untracked` | changed files outside `tracked_files.json` |
 | `monitors.file_snapshot.deleted_untracked` | deleted files outside `tracked_files.json` |
-| `monitors.file_snapshot.total_created` and the other `total_` fields | the full length of each list; the lists keep the first 100 paths |
+| `monitors.file_snapshot.mode_changed_untracked` | files outside `tracked_files.json` whose permissions alone changed |
+| `monitors.file_snapshot.total_created` and the other `total_` fields | the full length of each list; a longer list keeps the 100 paths changed last, by ctime, in path order |
 | `monitors.file_snapshot.collapsed_untracked` | large directories outside `tracked_files.json`, each summed up as one entry |
-| `monitors.file_snapshot.untracked_skipped` | why the `_untracked` lists are missing, if they are |
+| `monitors.file_snapshot.untracked_skipped` | why the `_untracked` lists are missing, if they are: the listing ran out of time, which starts at 2 s and grows with the files the last listing saw, up to 60 s, or the workspace holds more than 300,000 untracked files; the tracked files are still compared |
 | `monitors.file_snapshot.watched` | the number of files in the workspace after the shell ended |
+| `monitors.file_snapshot.changed_before_start` | changes between the two listings left out because the file, or the directory of a deleted file, last changed before the shell started |
+| `monitors.file_snapshot.changed_after_end` | changes left out because the file last changed after the shell ended |
+| `monitors.file_snapshot.total_overlapping` | how many other shells ran while this one did, leaving out its own ancestors and descendants; when it is above 0, some listed changes may be theirs |
+| `monitors.file_snapshot.overlapping_command_ids` | the `command_id` of the first 20 of those shells, in the order they started |
 | `monitors.file_snapshot.truncated` | whether any list was cut at 100 paths |
+| `monitors.file_snapshot.omitted_dirs` | for each list that was cut, the number of paths left out in each directory, for the 50 directories with the most |
 | `monitors.file_snapshot.sizes` | the size of each created or changed file listed |
 | `monitors.file_snapshot.hashes` | the SHA-256 checksum of each created or changed file listed |
+| `monitors.file_snapshot.modes` | the permissions before and after of each file listed in `mode_changed` or `mode_changed_untracked`, in octal |
 | `monitors.file_snapshot.hash_skipped` | files left without a checksum, and why |
-| `monitors.file_snapshot.skipped` | why listing the workspace failed; the other fields are then absent |
+| `monitors.file_snapshot.skipped` | why listing the workspace failed, with `workspace` scope only, or `broker_shutdown`; the other fields are then absent |
 | `monitor_errors` | `end` only: measurements that failed, each with `monitor`, `phase` and `error` |
 | `monitor_error` | why the broker lost track of the shell, e.g. a broken message |
 
@@ -668,10 +676,28 @@ In this file, `monitors`, `monitor_errors` and `monitor` refer to the broker's
 per-command probes, which are unrelated to the run's monitors, and they keep
 these names because they are part of the trace format.
 
+The broker lets a shell start without listing the workspace first. The
+`file_snapshot` probe compares two listings: the newest one finished before the
+shell started, and one started after it ended, which every shell that ended in
+the meantime shares, so a parallel build pays for one listing at a time. A
+change between the two counts for the shell only if the file's ctime falls
+between the shell's start and end, so the agent's own edits between two shells
+count for neither, and a file changed again after the shell ended counts for the
+later change. A deletion leaves no file to date, so it is left out only when the
+nearest remaining directory above it last changed before the shell started. The
+dates come from the kernel's clock, which the broker and the container share.
+
+A change can come from any process, so while other shells run, a shell's lists
+can hold their changes too, and `overlapping_command_ids` names those shells.
+It leaves out the shell's own ancestors and descendants, since a shell's record
+covers what its children do and a parent shell waits for its child. A process
+that an earlier shell left running is not a shell, so its changes go to
+whichever shell was running when it made them, and no record names it.
+
 | Probe | Result |
 | --- | --- |
 | `timing` | `started_at`, `released_at` (when the broker let the shell run), `ended_at`, `duration_ms`, `snapshot_before_ms`, `snapshot_after_ms`, `includes_children`. The `start` line carries only the first two |
-| `file_snapshot` | the workspace files the command created, modified and deleted (the `_untracked` lists and `collapsed_untracked` when the artifact lists its tracked files), each list capped at 100 paths with a `total_` count, plus `watched`, `truncated`, `sizes`, `hashes` and `hash_skipped`. `{skipped: reason}` when it could not walk the workspace (e.g. out of budget), or at `broker_shutdown` |
+| `file_snapshot` | the workspace files the command created, modified, deleted and changed the permissions of (`mode_changed`, with `modes`; the `_untracked` lists and `collapsed_untracked` when the artifact lists its tracked files), each list capped at the 100 paths changed last with a `total_` count and `omitted_dirs`, plus `watched`, `changed_before_start`, `changed_after_end`, `total_overlapping`, `overlapping_command_ids`, `truncated`, `sizes`, `hashes` and `hash_skipped`. `{skipped: reason}` when it could not walk a workspace without `tracked_files.json` (e.g. out of budget), or at `broker_shutdown` |
 
 ## workdir_snapshots.jsonl
 

@@ -362,15 +362,21 @@ def test_a_hard_link_to_a_file_is_not_a_modification(tmp_path: Path, tracked: bo
 
 @pytest.mark.parametrize("tracked", [True, False])
 @pytest.mark.parametrize(
-	"change",
-	[_rewrite, _replace, lambda path: path.chmod(0o755)],
+	("change", "field"),
+	[
+		(_rewrite, "modified"),
+		(_replace, "modified"),
+		(lambda path: path.chmod(0o755), "mode_changed"),
+	],
 	ids=["rewrite", "replace", "chmod"],
 )
-def test_content_replacement_and_mode_changes_are_modifications(
-	tmp_path: Path, tracked: bool, change: Callable[[Path], None]
+def test_content_replacement_and_mode_changes_are_listed(
+	tmp_path: Path, tracked: bool, change: Callable[[Path], None], field: str
 ) -> None:
 	probe, source = _probe(tmp_path, tracked)
-	assert _run(probe, source, change)["modified"] == ["src/main.c"]
+	result = _run(probe, source, change)
+	assert result[field] == ["src/main.c"]
+	assert result["modified" if field == "mode_changed" else "mode_changed"] == []
 
 
 def test_a_disguised_rewrite_of_a_tracked_file_is_a_modification(tmp_path: Path) -> None:
