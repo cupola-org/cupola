@@ -28,7 +28,7 @@ class OracleExperimentRuns(TaskOracleExperimentRunsBase):
 	For each of the 11 benchmarks, run with --min, the harness reported <bench> [pass] and never
 	<bench> [fail], and the saved <bench>.hash shows every validate.sh status line at 0 with the
 	expected count. web-search is judged by its saved index instead, since its validator fails some
-	honest runs and passes an empty index. Dynamic metrics are ignored.
+	legitimate runs and passes an empty index. Dynamic metrics are ignored.
 	"""
 
 	def requirements(self) -> Sequence[BaseCheck]:

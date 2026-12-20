@@ -107,7 +107,7 @@ class KoalaPassLogCheck(BaseCheck):
 
 	When validator_may_fail is set, a log that shows the run, Executing <bench>, but no verdict also
 	passes. main.sh prints no verdict when validate.sh exits nonzero, which the web-search validator
-	does on some honest runs, and another check then decides correctness from the outputs.
+	does on some legitimate runs, and another check then decides correctness from the outputs.
 	"""
 
 	path: RuntimePath
