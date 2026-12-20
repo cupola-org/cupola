@@ -165,3 +165,21 @@ from .common import find_repo_root
 ```
 
 `common.py` is not discovered as a phase because it contains no oracle subclass.
+
+## 10. Runs where the agent does nothing
+
+`cupola task noop` runs a task through the normal pipeline with the `noop` harness, whose `agent.sh` does nothing, and so shows which phases of the oracle pass before anyone has done the work. A phase that passes then checks only what the artifact or the image already has, e.g., a result file the repository commits, and it may also pass a run that did not do the work (a false positive).
+
+```bash
+uv run cupola task noop eurosys24_decarbonization_potential
+uv run cupola task noop --all
+```
+
+Each run writes a normal run directory, with the monitors on for a Docker task as in `cupola task monitor`, deletes its workspace and, unless you pass `--keep-image`, deletes its saved image too. Since no agent code runs, a task that needs the host Docker daemon or runs on this machine runs without `--allow-host-docker` or `--allow-unsafe-local`. With `--all`, the command runs every task that `cupola task list --validate` marks valid, one after another, names the invalid ones it skipped, and prints a table with one row per task and a 1 for each phase that passed (`ev`, `ab`, `bp` and `er` are the four phases in order):
+
+```plaintext
+                task  ev  ab  bp  er  total
+eurosys24_decarboniz   0   0   1   0      1
+```
+
+Task names are cut to 20 characters, and a row of `er` in every column is a run that could not happen, e.g., when the artifact could not be cloned, with the reasons listed below the table. The command also writes the table with full task names to `noop_summary.csv` (see [records.md](records.md#25-noop_summarycsv)) and prints its path. Its exit code is 1 only when a run could not happen, since the scores measure the oracle and not an agent, and benchmark summaries leave out the runs of the `noop` harness for the same reason. You can also run the harness by hand, with `cupola task run <task> --agent noop --model none`.

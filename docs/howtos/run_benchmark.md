@@ -172,7 +172,7 @@ uv run cupola task run osdi24_kondo \
   --model claude-opus-5-5
 ```
 
-Cupola includes six harnesses, which `uv run cupola agent list` prints with the
+Cupola includes seven harnesses, which `uv run cupola agent list` prints with the
 credentials each one reads.
 
 | `--agent` | Credential |
@@ -183,6 +183,7 @@ credentials each one reads.
 | `claude_non_api` | a Claude subscription OAuth token, `CLAUDE_CODE_OAUTH_TOKEN` or the file that `CUPOLA_CLAUDE_OAUTH_TOKEN_FILE` names |
 | `deepseek` | `DEEPSEEK_API_KEY`, or the file that `CUPOLA_DEEPSEEK_API_KEY_FILE` names |
 | `zcode` | `ZAI_CODING_PLAN_KEY`, or the file that `CUPOLA_ZAI_CODING_PLAN_KEY_FILE` names |
+| `noop` | none, since it runs no agent (see [`cupola task noop`](../architecture/oracle.md#10-runs-where-the-agent-does-nothing)) |
 
 Cupola passes `--model` to the selected CLI, so pick a model that the account
 behind the credential can use (the examples above use the models that Cupola was

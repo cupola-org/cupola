@@ -20,6 +20,7 @@ runtime image, so the Chameleon instance needs Docker but no agent CLI.
 | `claude_non_api` | Claude subscription OAuth token, from `CLAUDE_CODE_OAUTH_TOKEN` or the file named by `CUPOLA_CLAUDE_OAUTH_TOKEN_FILE` |
 | `deepseek` | `DEEPSEEK_API_KEY`, or the file named by `CUPOLA_DEEPSEEK_API_KEY_FILE` |
 | `zcode` | `ZAI_CODING_PLAN_KEY`, or the file named by `CUPOLA_ZAI_CODING_PLAN_KEY_FILE` |
+| `noop` | none, since it runs no agent (see [`cupola task noop`](../architecture/oracle.md#10-runs-where-the-agent-does-nothing)) |
 
 API keys and
 subscriptions use separate harnesses, so `codex` and `claude` need an API key
