@@ -461,3 +461,50 @@ class ProgramReportsCheck(BaseCheck):
 		return CheckResult.success(
 			f"{len(self.programs)} program reports present, covering all {len(rows)} bcc.tex rows"
 		)
+
+
+def _is_count(cell: str) -> bool:
+	"""Returns whether a bcc.tex cell shows a dependency count, which a dash or blank does not."""
+	return cell not in ("", "-", "0")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SummaryTableProvenanceCheck(BaseCheck):
+	"""Pass only if the program counts of Table 8, summary.tex, agree with Table 7, bcc.tex.
+
+	Each summary.tex row with a kind, such as Func / F, counts the programs that have that kind of
+	dependency, and bcc.tex has one value column per such row in the same order. So each count must
+	equal the number of bcc.tex rows with a value in its column. The totals count distinct
+	dependencies, which bcc.tex does not show, so they are not compared.
+	"""
+
+	path: OraclePath
+	bcc_path: OraclePath
+
+	def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
+		"""Recounts the programs of each summary.tex row from bcc.tex and compares the counts."""
+		try:
+			summary = [row for row in _read_table(self.path, executor) if row[1:2] != [""]]
+			programs = _read_table(self.bcc_path, executor)
+		except (OSError, UnicodeError, ValueError) as exc:
+			return CheckResult.failure(f"failed to read Tables 7 and 8: {exc}")
+
+		widths = {len(row) - 1 for row in programs}
+		if widths != {len(summary)}:
+			return CheckResult.failure(
+				f"bcc.tex has {sorted(widths)} value columns, expected one per summary.tex row "
+				f"({len(summary)})"
+			)
+		errors: list[str] = []
+		for column, row in enumerate(summary, start=1):
+			expected = str(sum(_is_count(program[column]) for program in programs))
+			got = row[2] if len(row) > 2 else None
+			if got != expected:
+				errors.append(f"row {_describe(tuple(row[:2]))}: {got!r} != {expected!r}")
+		if errors:
+			return CheckResult.failure(
+				f"summary.tex program counts disagree with bcc.tex: {_first_lines(errors)}"
+			)
+		return CheckResult.success(
+			f"all {len(summary)} summary.tex program counts match the {len(programs)} bcc.tex rows"
+		)

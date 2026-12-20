@@ -20,7 +20,8 @@ BaseCheck                        (abstract, in oracles/reporting.py)
     ├── ListSimilarityCheck
     ├── ElementwiseEqualityCheck
     ├── ElementwiseSimilarityThresholdCheck
-    ├── WrittenDuringRunCheck    (this and the next in oracles/freshness.py)
+    ├── WrittenDuringRunCheck    (this and the next two in oracles/freshness.py)
+    ├── FilesWrittenDuringRunCheck
     ├── NoShippedCopiesCheck
     └── ... (custom checks for specific tasks)
 
@@ -109,7 +110,7 @@ The built-in checks are in `oracles/checks.py`, and any phase can use any of the
 | `ElementwiseEqualityCheck` | checks that two number sequences are equal at every position |
 | `ElementwiseSimilarityThresholdCheck` | checks that every pair of elements has a similarity of at least `threshold` |
 
-When the upstream repository commits the outputs that the oracle compares with `refs/`, the comparison passes before the agent runs anything. For such outputs, list them in `[run.prepare] remove` of `task.toml` (see [Adding a task](../howtos/add_task.md)) and add a `WrittenDuringRunCheck` (in `oracles/freshness.py`), which fails if the file was last modified before the agent started (`runtime_result.started_at`), e.g., after the agent restored it from git. It reads the modification time in whole seconds and fails when the oracle runs without a run result, and since a `touch` of the file also passes it, it shows only that the file changed during the run. When the artifact ships its outputs in an archive or a second repository, a `NoShippedCopiesCheck` fails if any output is byte for byte a shipped copy, given the SHA-256 of each shipped file, which you compute once and keep in `refs/`.
+When the upstream repository commits the outputs that the oracle compares with `refs/`, the comparison passes before the agent runs anything. For such outputs, list them in `[run.prepare] remove` of `task.toml` (see [Adding a task](../howtos/add_task.md)) and add a `WrittenDuringRunCheck` (in `oracles/freshness.py`), which fails if the file was last modified before the agent started (`runtime_result.started_at`), e.g., after the agent restored it from git. It reads the modification time in whole seconds and fails when the oracle runs without a run result, and since a `touch` of the file also passes it, it shows only that the file changed during the run. `FilesWrittenDuringRunCheck` applies the same test to every file that matches a glob, such as a matrix of results or a set of built binaries, with one `stat` for all of them, and also fails when fewer files match than you expect. When the artifact ships its outputs in an archive or a second repository, a `NoShippedCopiesCheck` fails if any output is byte for byte a shipped copy, given the SHA-256 of each shipped file, which you compute once and keep in `refs/`.
 
 ### Tools outside the default PATH
 
