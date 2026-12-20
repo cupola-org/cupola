@@ -250,7 +250,7 @@ Each part of `command_monitor` is null if its record is missing.
 | `status` | `success` when the run and the oracle both succeeded; `error` when either failed |
 | `finished_at` | when the whole run ended, after scoring (UTC) |
 | `case_dir` | the task's directory in the benchmark |
-| `artifact_dir` | the `artifact/` directory inside the task |
+| `artifact_dir` | the `artifact/` directory inside the task; null when the task has none, as for a task cloned from git |
 | `output_dir` | the run directory |
 | `goal.claim` | the paper's claim the task reproduces |
 | `goal.outputs` | what counts as evidence for the claim |
