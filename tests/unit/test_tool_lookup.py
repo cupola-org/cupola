@@ -408,7 +408,7 @@ def test_version_check_runs_the_found_executable(tmp_path: Path) -> None:
 
 	assert result.ok, result.message
 	assert result.message == (
-		f"'{venv_python}' version 3.11.9 satisfies >= 3.8.0 (used python3 from {tmp_path}/ws/.venv/bin)"
+		f"python3 version 3.11.9 satisfies >= 3.8.0 (used python3 from {tmp_path}/ws/.venv/bin)"
 	)
 	assert executor.calls[-1]["cmd"] == (venv_python, "--version")
 
