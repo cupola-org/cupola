@@ -175,7 +175,7 @@ uv run cupola task noop eurosys24_decarbonization_potential
 uv run cupola task noop --all
 ```
 
-Each run writes a normal run directory, with the monitors on for a Docker task as in `cupola task monitor`, deletes its workspace and, unless you pass `--keep-image`, deletes its saved image too. Since no agent code runs, a task that needs the host Docker daemon or runs on this machine runs without `--allow-host-docker` or `--allow-unsafe-local`. With `--all`, the command runs every task that `cupola task list --validate` marks valid, one after another, names the invalid ones it skipped, and prints a table with one row per task and a 1 for each phase that passed (`ev`, `ab`, `bp` and `er` are the four phases in order):
+Each run ends with the phases it passed and its oracle score, as `cupola task run` ends with its score, and writes a normal run directory, with the monitors on for a Docker task as in `cupola task monitor`, deletes its workspace and, unless you pass `--keep-image`, deletes its saved image too. Since no agent code runs, a task that needs the host Docker daemon or runs on this machine runs without `--allow-host-docker` or `--allow-unsafe-local`. With `--all`, the command runs every task that `cupola task list --validate` marks valid, one after another, names the invalid ones it skipped, and prints a table with one row per task and a 1 for each phase that passed (`ev`, `ab`, `bp` and `er` are the four phases in order):
 
 ```plaintext
                 task  ev  ab  bp  er  total

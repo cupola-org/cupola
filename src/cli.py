@@ -5,6 +5,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from config import AppState, old_variable_warnings, resolve_settings
 from constants import DEFAULT_EXPECTED_OUTPUT_PATH
@@ -16,6 +17,9 @@ from project_config import load_project_config
 from runtime.agents import AgentConfigError
 from runtime.oracle_runner import DirectOracleRunner
 from trajectory_audit.service import DEFAULT_ESCALATION_MODEL, DEFAULT_PRIMARY_MODEL
+
+if TYPE_CHECKING:
+	from runtime.noop import NoopRow
 
 _TASK_REF_HELP = "A task id, as cupola task list prints it, or the path of a task directory."
 # Commands this checkout does not ship, with the name each message gives. The parser leaves them
@@ -641,7 +645,7 @@ def _task_noop(args: argparse.Namespace) -> int:
 	Returns:
 		2 for a wrong pair of arguments, 1 when a run could not happen, and 0 otherwise.
 	"""
-	from runtime.noop import PHASES, run_noop
+	from runtime.noop import run_noop
 
 	if args.all == (args.task_ref is not None):
 		print("error: name one task, or pass --all", file=sys.stderr)
@@ -657,13 +661,20 @@ def _task_noop(args: argparse.Namespace) -> int:
 		keep_image=args.keep_image,
 		on_output_dir=_output_dir_made,
 	)
+	_print_noop_row(row)
+	return 1 if row.scores is None else 0
+
+
+def _print_noop_row(row: NoopRow) -> None:
+	"""Prints the phases a noop run passed and its oracle score, or why the run could not happen."""
+	from runtime.noop import PHASES
+
 	if row.scores is None:
 		print(f"Error: {row.error}")
-		return 1
+		return
 	passed = [phase for phase, score in zip(PHASES, row.scores) if score]
 	print(f"Phases passed: {', '.join(passed) or 'none'}")
 	print(f"Oracle score: {row.total}")
-	return 0
 
 
 def _task_noop_all(context: AppState, *, keep_image: bool) -> int:
@@ -684,15 +695,15 @@ def _task_noop_all(context: AppState, *, keep_image: bool) -> int:
 	rows = []
 	for number, listing in enumerate(tasks, 1):
 		print(f"[{number}/{len(tasks)}] {listing.task_id}", flush=True)
-		rows.append(
-			run_noop(
-				context,
-				listing.task_id,
-				listing.path,
-				keep_image=keep_image,
-				on_output_dir=_output_dir_made,
-			)
+		row = run_noop(
+			context,
+			listing.task_id,
+			listing.path,
+			keep_image=keep_image,
+			on_output_dir=_output_dir_made,
 		)
+		_print_noop_row(row)
+		rows.append(row)
 	path = summary_path(started)
 	write_summary_csv(rows, path)
 	print()

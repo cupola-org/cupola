@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 import runtime.noop as noop_module
-from cli import cli_main
+from cli import _print_noop_row, cli_main
 from constants import NOOP_AGENT
 from models import (
 	AgentResult,
@@ -233,6 +233,20 @@ def test_run_that_raises_could_not_happen(tmp_path: Path, monkeypatch: pytest.Mo
 def test_noop_takes_one_task_or_all(args: list[str], capsys: pytest.CaptureFixture[str]) -> None:
 	assert cli_main(["task", "noop", *args]) == 2
 	assert capsys.readouterr().err == "error: name one task, or pass --all\n"
+
+
+def test_each_run_ends_with_its_phases_and_score(capsys: pytest.CaptureFixture[str]) -> None:
+	_print_noop_row(NoopRow("t", (1, 0, 1, 0)))
+	assert capsys.readouterr().out == (
+		"Phases passed: env_setup, benchmark_prep\nOracle score: 2\n"
+	)
+
+
+def test_a_run_that_could_not_happen_ends_with_its_error(
+	capsys: pytest.CaptureFixture[str],
+) -> None:
+	_print_noop_row(NoopRow("t", None, error="clone failed"))
+	assert capsys.readouterr().out == "Error: clone failed\n"
 
 
 # Benchmark summary
