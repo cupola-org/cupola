@@ -44,6 +44,8 @@ class _FakeExecutor(LocalRuntimeCheckExecutor):
 		self.env = {"HOME": str(root / "home"), "PATH": "/usr/bin:/bin"}
 		self.passing: set[str] = set()
 		self.stdout = ""
+		# Probe output per executable, printed whether the probe passes or not.
+		self.outputs: dict[str, str] = {}
 		self.calls: list[dict[str, Any]] = []
 		# Runtime paths that count as files without existing, such as /usr/local/dotnet/dotnet.
 		self.extra_files: set[str] = set()
@@ -83,7 +85,7 @@ class _FakeExecutor(LocalRuntimeCheckExecutor):
 	) -> ProcResult:
 		self.calls.append({"cmd": tuple(cmd), "cwd": cwd, "env": env})
 		ok = cmd[0] in self.passing
-		stdout = self.stdout if ok else ""
+		stdout = self.outputs.get(cmd[0], self.stdout if ok else "")
 		if on_chunk is not None and stdout:
 			on_chunk("stdout", stdout)
 		return ProcResult(returncode=0 if ok else 1, stdout=stdout, stderr="", timed_out=False)
@@ -98,7 +100,9 @@ def _touch(path: Path) -> str:
 def test_search_dirs_follow_the_documented_order(tmp_path: Path) -> None:
 	executor = _FakeExecutor(tmp_path)
 	ws, home, tmp = tmp_path / "ws", tmp_path / "home", tmp_path / "tmp"
-	for venv in (ws / ".venv", ws / ".venv-ppipe", ws / "b-env", home / "gaia", tmp / "nbenv"):
+	venvs = (ws / ".venv", ws / ".venv-ppipe", ws / "b-env", ws / "src" / "env", home / "gaia")
+	nested = (home / ".cache" / "env", tmp / "calchas.qpvD1H" / ".venv", tmp / "a" / "b" / "c")
+	for venv in (*venvs, *nested, tmp / "nbenv", tmp / "z-env"):
 		_touch(venv / "pyvenv.cfg")
 	(ws / "src" / "bin").mkdir(parents=True)
 	(tmp / "not-a-venv" / "bin").mkdir(parents=True)
@@ -124,7 +128,10 @@ def test_search_dirs_follow_the_documented_order(tmp_path: Path) -> None:
 		"/usr/local/share/dotnet",
 		"/opt/dotnet",
 		f"{home}/gaia/bin",
+		f"{home}/.cache/env/bin",
 		f"{tmp}/nbenv/bin",
+		f"{tmp}/z-env/bin",
+		f"{tmp}/calchas.qpvD1H/.venv/bin",
 		f"{tmp_path}/extra/tools-a/bin",
 		f"{tmp_path}/extra/tools-b/bin",
 		f"{home}/opt/bin",
@@ -286,6 +293,85 @@ def test_python_probe_checks_imports_and_version(
 	result = subprocess.run([sys.executable, *probe], check=False, capture_output=True)
 
 	assert (result.returncode == 0) == passes
+
+
+def _probe_output(modules: Sequence[str], missing: Sequence[str]) -> str:
+	"""Returns what python_probe prints for this Python when exactly missing fail to import."""
+	probe = python_probe(modules, min_version=(3, 6))
+	# A None entry in sys.modules makes the import fail, a stub module makes it succeed.
+	stub = "import sys, types\n" + "".join(
+		f"sys.modules[{name!r}] = {None if name in missing else f'types.ModuleType({name!r})'}\n"
+		for name in modules
+	)
+	result = subprocess.run(
+		[sys.executable, "-B", "-c", stub + probe[-1]], check=False, capture_output=True, text=True
+	)
+	assert (result.returncode == 0) == (not missing)
+	return result.stdout
+
+
+def test_python_probe_reports_every_missing_module() -> None:
+	probe = python_probe(("json", "no_such_module_xyz", "no_such_module_abc"), max_version=(3, 0))
+
+	result = subprocess.run([sys.executable, *probe], check=False, capture_output=True, text=True)
+	report = tool_lookup._ProbeReport.parse(result.stdout)
+
+	assert result.returncode == 1
+	assert report is not None
+	assert report.missing == ("no_such_module_xyz", "no_such_module_abc")
+	assert report.lacks() == (
+		f"is Python {sys.version_info[0]}.{sys.version_info[1]} and lacks no_such_module_xyz, "
+		"no_such_module_abc"
+	)
+	assert report.requirement("python3") == (
+		"no python3 is Python 3.0 or older and imports all of json, no_such_module_xyz, "
+		"no_such_module_abc"
+	)
+
+
+def test_probe_fallback_names_the_closest_location(tmp_path: Path) -> None:
+	modules = ("numpy", "pandas", "sklearn", "matplotlib")
+	venv_python = _touch(tmp_path / "ws" / ".venv" / "bin" / "python3")
+	executor = _FakeExecutor(tmp_path, on_path={"python3": "/usr/local/bin/python3"})
+	executor.outputs = {
+		"/usr/local/bin/python3": _probe_output(modules, modules),
+		venv_python: _probe_output(modules, ("matplotlib",)),
+	}
+	finder = ToolFinder(
+		"python3",
+		workspace=RuntimePath.from_parts("."),
+		probe=python_probe(modules, min_version=(3, 6)),
+	)
+	check = tool_command_check(
+		name="dep_numpy_importable",
+		finder=finder,
+		cmd=("python3", "-B", "-c", "import numpy"),
+		timeout_seconds=10.0,
+	)
+
+	result = check.check(executor)
+
+	assert not result.ok
+	assert executor.calls[-1]["cmd"][0] == "/usr/local/bin/python3"
+	assert result.message.endswith(
+		"(used python3 from PATH at /usr/local/bin/python3, the first one found, since no python3 "
+		"is Python 3.6 or newer and imports all of numpy, pandas, sklearn, matplotlib; closest was "
+		f"{venv_python}, which lacks matplotlib)"
+	)
+
+
+def test_probe_fallback_without_a_report_names_the_tried_locations(tmp_path: Path) -> None:
+	venv_python = _touch(tmp_path / "ws" / ".venv" / "bin" / "python3")
+	executor = _FakeExecutor(tmp_path, on_path={"python3": "/usr/bin/python3"})
+
+	location = find_tool(executor, "python3", workspace=RuntimePath.from_parts("."), probe=("-V",))
+
+	assert location is not None
+	assert location.executable == "/usr/bin/python3"
+	assert (
+		location.fallback_reason
+		== f"no python3 passed the probe, tried /usr/bin/python3, {venv_python}"
+	)
 
 
 def test_missing_tool_reports_the_searched_dirs(tmp_path: Path) -> None:
