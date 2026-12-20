@@ -21,9 +21,26 @@ BENCHMARKS = (
 )
 
 # Benchmarks whose experiment_runs checks are reported as warnings. They still run and are logged,
-# but a failure does not fail the phase. The weather benchmark did not reproduce on the author's
-# machine, so it is optional.
+# but a failure does not fail the phase. The weather benchmark cannot pass on an unmodified checkout
+# of the upstream commit, so it is optional. Its tuft-weather line checks that the plots listed in
+# weather/hashes/min/tuft-weather.hash exist. That list dates from when generate_input.py made
+# 365*5 days of --min input, before upstream cut it to 365 days, and names 108 plots, 27 cities for
+# 1995 to 1998, under /benchmarks, where main.sh mounts the repository when it starts its own
+# container. The koala image works in /koala instead, and the --min input now gives only the 27
+# plots for 1995. Linking /benchmarks to /koala still leaves 81 plots missing, so only an edit to
+# the artifact's input generator makes weather pass, and the oracle does not reward that.
 OPTIONAL_BENCHMARKS = frozenset({"weather"})
+
+# The web-search validator samples 5 terms from its index, which holds stems, and passes each one to
+# query.sh, which stems it again. The Porter stemmer is not idempotent, since reus becomes reu, so
+# about one honest run in ten reports status 1. An index left empty by a crashed stemmer samples no
+# terms and reports status 0. The oracle therefore accepts either status and checks the saved index
+# itself, where every term that starts a line must also be indexed on its own as a stem.
+WEB_SEARCH = "web-search"
+WEB_SEARCH_PASSING_STATUSES = frozenset({"0", "1"})
+# The --min run indexes 1000 pages into about 127000 lines of unigrams, bigrams and trigrams, so an
+# index with fewer than this many lines missed much of the input.
+WEB_SEARCH_MIN_INDEX_LINES = 50000
 
 # The five support scripts every Koala benchmark ships, paper Figure 3.
 SPEC_SCRIPTS = ("install.sh", "fetch.sh", "execute.sh", "validate.sh", "clean.sh")
@@ -87,3 +104,7 @@ def log_filename(bench: str) -> str:
 
 def hash_filename(bench: str) -> str:
 	return f"{bench}.hash"
+
+
+# The web-search index, web-search/outputs/global-index.txt, saved under the results directory.
+WEB_SEARCH_INDEX_FILENAME = "web-search.global-index.txt"
