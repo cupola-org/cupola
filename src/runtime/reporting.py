@@ -11,6 +11,7 @@ from constants import (
 	INFRA_LOG_BASENAME,
 	LOG_BASENAME_TEMPLATE,
 	MONITOR_DIRNAME,
+	NOOP_AGENT,
 	PROGRESS_LOG_BASENAME,
 	PROMPT_BASENAME_TEMPLATE,
 	RENDERED_LOG_BASENAME,
@@ -241,6 +242,16 @@ def write_benchmark_outputs(
 	*,
 	expected_scores: dict[str, int | None],
 ) -> tuple[str, str, str]:
+	"""Writes the benchmark results, summary and Markdown summary into output_dir.
+
+	Runs of the noop harness are left out, since they measure the oracle and not an agent.
+
+	Returns:
+		The paths of the results, the summary and the Markdown summary.
+	"""
+	task_results = [
+		result for result in task_results if result.runtime_result.agent_kind != NOOP_AGENT
+	]
 	output_dir.mkdir(parents=True, exist_ok=True)
 	results_path = output_dir / "benchmark_results.jsonl"
 	summary_path = output_dir / "benchmark_summary.json"

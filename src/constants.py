@@ -15,7 +15,7 @@ class OraclePhaseName(str, Enum):
 DEFAULT_TIMEOUT_MS: int = 345_600_000
 DEFAULT_DOCKER_IMAGE: str = "agent-env:latest"
 DEFAULT_PROMPT_PROFILE: str = "artifact-eval-v1"
-# The harness that does no work.
+# The harness that does no work, for cupola task noop. Benchmark summaries leave its runs out.
 NOOP_AGENT: str = "noop"
 DEFAULT_OUTPUTS_DIR: str = "./outputs"
 # Agents can see workspace paths, since a task that uses docker mounts the workspace at its host

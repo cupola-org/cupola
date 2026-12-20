@@ -68,6 +68,36 @@ def _build_parser() -> argparse.ArgumentParser:
 	_add_save_path(task_monitor)
 	task_monitor.set_defaults(monitor_commands=True)
 
+	task_noop = _add_command(
+		task_sub,
+		"noop",
+		"Run tasks with an agent that does nothing, to see which oracle phases pass.",
+		"Run a task, or every valid task one after another, through the normal pipeline with the "
+		"noop agent harness, which exits without doing any work. A phase that passes then checks "
+		"something the workspace already had. Tasks that need the host Docker daemon or run on "
+		"this machine run without --allow-host-docker or --allow-unsafe-local, since no agent "
+		"code runs. Each run writes a normal run directory and deletes its workspace. The exit "
+		"code is 1 when a run could not happen, and the scores never change it.",
+	)
+	task_noop.add_argument(
+		"task_ref",
+		metavar="task",
+		nargs="?",
+		default=None,
+		help=_TASK_REF_HELP + " Leave it out with --all.",
+	)
+	task_noop.add_argument(
+		"--all",
+		action="store_true",
+		help="Run every task that cupola task list --validate marks valid, list the invalid ones, "
+		"print a table of the phases that passed and write it to noop_summary.csv.",
+	)
+	task_noop.add_argument(
+		"--keep-image",
+		action="store_true",
+		help="Keep each run's saved Docker image, e.g. to rescore it. Default: delete it.",
+	)
+
 	task_init = _add_command(
 		task_sub,
 		"init",
@@ -439,6 +469,7 @@ def _handle_task(args: argparse.Namespace) -> int:
 			"run": _task_run,
 			"monitor": _task_run,
 			"init": _task_init,
+			"noop": _task_noop,
 			"list": _task_list,
 			"template": _task_template,
 			"validate": _task_validate,
@@ -446,7 +477,7 @@ def _handle_task(args: argparse.Namespace) -> int:
 		}.get(task_command)
 	if handler is None:
 		print(
-			"usage: cupola task {run,monitor,init,list,template,validate,oracle}",
+			"usage: cupola task {run,monitor,noop,init,list,template,validate,oracle}",
 			file=sys.stderr,
 		)
 		return 1
@@ -602,6 +633,74 @@ def _output_dir_made(path: Path) -> None:
 
 	print(f"Output: {path}", flush=True)
 	keep_console_output(path)
+
+
+def _task_noop(args: argparse.Namespace) -> int:
+	"""Runs one task, or every valid task with --all, with the noop harness.
+
+	Returns:
+		2 for a wrong pair of arguments, 1 when a run could not happen, and 0 otherwise.
+	"""
+	from runtime.noop import PHASES, run_noop
+
+	if args.all == (args.task_ref is not None):
+		print("error: name one task, or pass --all", file=sys.stderr)
+		return 2
+	context = _build_context()
+	if args.all:
+		return _task_noop_all(context, keep_image=args.keep_image)
+	task_dir = resolve_task_ref(args.task_ref, project_state=context.project_state)
+	row = run_noop(
+		context,
+		args.task_ref,
+		task_dir,
+		keep_image=args.keep_image,
+		on_output_dir=_output_dir_made,
+	)
+	if row.scores is None:
+		print(f"Error: {row.error}")
+		return 1
+	passed = [phase for phase, score in zip(PHASES, row.scores) if score]
+	print(f"Phases passed: {', '.join(passed) or 'none'}")
+	print(f"Oracle score: {row.total}")
+	return 0
+
+
+def _task_noop_all(context: AppState, *, keep_image: bool) -> int:
+	"""Runs every valid task with the noop harness, then prints the table and writes the CSV."""
+	from datetime import datetime, timezone
+
+	from runtime.noop import (
+		render_table,
+		run_noop,
+		split_valid_tasks,
+		summary_path,
+		write_summary_csv,
+	)
+
+	state = context.project_state
+	started = datetime.now(timezone.utc)
+	tasks, invalid = split_valid_tasks(state)
+	rows = []
+	for number, listing in enumerate(tasks, 1):
+		print(f"[{number}/{len(tasks)}] {listing.task_id}", flush=True)
+		rows.append(
+			run_noop(
+				context,
+				listing.task_id,
+				listing.path,
+				keep_image=keep_image,
+				on_output_dir=_output_dir_made,
+			)
+		)
+	path = summary_path(state.config.resolve_task_runs_dir(state.root), started)
+	write_summary_csv(rows, path)
+	print()
+	print(render_table(rows), end="")
+	if invalid:
+		print(f"\nSkipped, since invalid: {', '.join(invalid)}")
+	print(f"\nSummary: {path}")
+	return 1 if any(row.scores is None for row in rows) else 0
 
 
 def _task_init(args: argparse.Namespace) -> int:
