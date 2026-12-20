@@ -21,6 +21,7 @@ from constants import (
 )
 from models import (
 	FileEventsInfo,
+	HostDockerInfo,
 	PromptBundle,
 	RunResult,
 	RuntimeInfo,
@@ -133,7 +134,8 @@ def write_run_report(report_path: Path, result: RunResult) -> None:
 
 	It lists the run's status with the agent's failure cause, its timings, runtime and agent. When
 	the command monitor recorded them, it adds sections for the artifact files, the container
-	system files, the workdir snapshots and the file events. The report ends with the run's error, if there is one, and the agent's last
+	system files, the workdir snapshots and the file events, and for a task that uses the host
+	Docker daemon, what the run left there. The report ends with the run's error, if there is one, and the agent's last
 	message as its summary.
 	"""
 	report_path.parent.mkdir(parents=True, exist_ok=True)
@@ -231,10 +233,28 @@ def write_run_report(report_path: Path, result: RunResult) -> None:
 	events = result.command_monitor.file_events if result.command_monitor else None
 	if events is not None:
 		lines.extend(["", "## File Events", "", f"- {file_events_status(events)}"])
+	if result.host_docker is not None:
+		lines.extend(["", "## Host Docker", "", *_host_docker_lines(result.host_docker)])
 	if result.error:
 		lines.extend(["", "## Error", "", result.error])
 	lines.extend(["", "## Agent Summary", "", result.agent.output or "(No summary captured)"])
 	report_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _host_docker_lines(info: HostDockerInfo) -> list[str]:
+	"""Returns the report lines on the containers and images the run left on the host daemon."""
+	if info.error is not None:
+		return [f"- Listing failed: `{info.error}`", f"- Record: `{info.record_path}`"]
+	lines = [
+		f"- New containers: `{info.containers}` (`{info.running_containers}` running)",
+		f"- New images: `{info.images}`",
+	]
+	if info.cleanup:
+		lines.append(
+			f"- Removed: `{info.removed_containers}` containers, `{info.removed_images}` images"
+		)
+	lines.append(f"- Record: `{info.record_path}`")
+	return lines
 
 
 def _removed_line(tracked: TrackedFilesCheck) -> list[str]:
