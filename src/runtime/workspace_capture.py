@@ -299,7 +299,9 @@ def _write_final_diff(
 	workspace's .git is only read.
 	"""
 	commit = recorded["commit"]
-	sizes, omitted, nested = _final_paths(workspace)
+	sizes, omitted, nested, unlisted = _final_paths(workspace)
+	# Nothing is known of the files inside a directory that cannot be listed.
+	hidden = set(unlisted)
 	present = [rel for rel in sizes if rel not in omitted]
 	before = recorded.get("files") or {}
 	with tempfile.TemporaryDirectory(prefix="cupola-final-") as scratch:
@@ -320,6 +322,7 @@ def _write_final_diff(
 			rel
 			for rel in gitlinks
 			if rel not in nested
+			and not _is_under(rel, hidden)
 			and not (os.path.isdir(workspace / rel) and not os.listdir(workspace / rel))
 		]
 		if gone:
@@ -333,11 +336,11 @@ def _write_final_diff(
 		# git refuses paths inside a nested repository, which final_files.json lists as one entry.
 		walls = set(nested) | (set(gitlinks) - set(gone))
 		# Present files are staged. Baseline files gone from the workspace are removed, unless
-		# Cupola removed them before the run.
+		# Cupola removed them before the run or they lie in a directory that cannot be listed.
 		missing = {
 			rel
 			for rel in baseline - set(gone) - set(sizes)
-			if not _is_under(rel, removed_before_run)
+			if not _is_under(rel, removed_before_run) and not _is_under(rel, hidden)
 		}
 		added = sorted(rel for rel in changed if not _is_under(rel, walls))
 		removed = sorted(rel for rel in missing if not _is_under(rel, walls))
@@ -395,6 +398,18 @@ def _write_final_diff(
 				"reason_omitted": reason,
 			}
 		)
+	entries.extend(
+		{
+			"path": rel,
+			"status": "M" if any(path.startswith(rel + "/") for path in baseline) else "A",
+			"size": None,
+			"sha256": None,
+			"in_diff": False,
+			"reason_omitted": "unreadable",
+		}
+		for rel in unlisted
+		if not _is_under(rel, large)
+	)
 	entries.extend(_nested_entries(workspace, nested, baseline, gitlinks))
 	entries.extend(_large_directory_entries(large, sizes))
 	entries.sort(key=lambda entry: str(entry["path"]))
@@ -710,11 +725,14 @@ def _holds_only_certificates(path: Path) -> bool:
 	return bool(labels) and labels <= _PUBLIC_PEM_LABELS
 
 
-def _walk_files(workspace: Path) -> Iterator[tuple[str, os.stat_result]]:
+def _walk_files(
+	workspace: Path, unlisted: list[str] | None = None
+) -> Iterator[tuple[str, os.stat_result]]:
 	"""Yields the relative path and lstat of every file, symlink and nested repository.
 
 	Any .git entry is left out. A directory below the workspace root that holds one, such as a
-	submodule or a clone, is a nested repository, yielded as a single entry and not entered.
+	submodule or a clone, is a nested repository, yielded as a single entry and not entered. A
+	directory that cannot be listed is not entered either, and its relative path goes to unlisted.
 	"""
 	for directory, subdirectories, filenames in os.walk(workspace):
 		kept = []
@@ -724,6 +742,9 @@ def _walk_files(workspace: Path) -> Iterator[tuple[str, os.stat_result]]:
 				continue
 			if os.path.islink(path) or os.path.lexists(os.path.join(path, ".git")):
 				filenames.append(name)
+			elif not os.access(path, os.R_OK | os.X_OK):
+				if unlisted is not None:
+					unlisted.append(os.path.relpath(path, workspace))
 			else:
 				kept.append(name)
 		subdirectories[:] = kept
@@ -743,15 +764,19 @@ def _walk_files(workspace: Path) -> Iterator[tuple[str, os.stat_result]]:
 				yield os.path.relpath(path, workspace), info
 
 
-def _final_paths(workspace: Path) -> tuple[dict[str, int], dict[str, str], list[str]]:
-	"""Returns the sizes of files and links, the reasons some are left out, and nested repositories.
+def _final_paths(
+	workspace: Path,
+) -> tuple[dict[str, int], dict[str, str], list[str], list[str]]:
+	"""Returns what the final diff needs to know of the workspace's files.
 
-	Both mappings are keyed by the path relative to the workspace.
+	That is the sizes of files and links, the reasons some are left out, the nested repositories
+	and the directories that cannot be listed, all by the path relative to the workspace.
 	"""
 	sizes: dict[str, int] = {}
 	omitted: dict[str, str] = {}
 	nested: list[str] = []
-	for rel, info in _walk_files(workspace):
+	unlisted: list[str] = []
+	for rel, info in _walk_files(workspace, unlisted):
 		if stat.S_ISDIR(info.st_mode):
 			nested.append(rel)
 			continue
@@ -762,7 +787,7 @@ def _final_paths(workspace: Path) -> tuple[dict[str, int], dict[str, str], list[
 			omitted[rel] = "secret_pattern"
 		elif stat.S_ISREG(info.st_mode) and info.st_size > MAX_DIFF_FILE_BYTES:
 			omitted[rel] = "over_cap"
-	return sizes, omitted, nested
+	return sizes, omitted, nested, sorted(unlisted)
 
 
 def _is_unreadable(path: Path | str, info: os.stat_result) -> bool:

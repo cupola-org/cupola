@@ -539,7 +539,10 @@ which is usually a build tree, a virtual environment or a download. Its files
 are still in `final_workspace.tar.zst`. A file Cupola cannot read is usually one
 that a process running as root in a container wrote with mode `0600`, such as a
 pip cache file in a workspace mounted as the container's home directory, and it
-stays out of the archive as well.
+stays out of the archive as well. A directory Cupola cannot list is one entry of
+`final_files.json`, and the files of the starting commit inside it are not shown
+as deleted, since nothing is known of them. The archive holds the directory but
+none of its contents.
 
 The paths in `removed_before_run` of `run_metadata.json` are missing from
 `tracked_files.json`, since it is written after Cupola deletes them, and their
@@ -561,10 +564,10 @@ A JSON list, one entry per changed file, sorted by path.
 | --- | --- |
 | `path` | the file's path in the workspace |
 | `status` | `A` (added), `M` (modified) or `D` (deleted), since the starting commit |
-| `size` | the size in bytes after the run; null for a deleted file |
+| `size` | the size in bytes after the run; null for a deleted file and a directory Cupola cannot list |
 | `sha256` | the SHA-256 checksum after the run; null for deleted files, files named like secrets and files Cupola cannot read |
 | `in_diff` | whether `final.diff` holds the change |
-| `reason_omitted` | why the diff leaves it out: `secret_pattern`, `over_cap` (over 10 MiB), `unreadable` (Cupola cannot read it), `nested_repository` or `large_directory`; null when it is there |
+| `reason_omitted` | why the diff leaves it out: `secret_pattern`, `over_cap` (over 10 MiB), `unreadable` (Cupola cannot read the file or list the directory), `nested_repository` or `large_directory`; null when it is there |
 | `file_count` | only for a large directory: how many files and links it holds |
 | `commit_before` | only for a nested repository: the commit the starting commit records for it as a submodule; null for any other nested repository |
 | `commit_after` | only for a nested repository: the commit it has checked out after the run; null when its `HEAD` cannot be read |
@@ -577,7 +580,9 @@ A large directory is one entry with status `A`, the total size of its files in
 `size` and a null `sha256`, and a file inside it named like a secret keeps an
 entry of its own. A file Cupola cannot read is listed even when it is unchanged,
 since its checksum cannot be compared, with status `M` when the starting commit
-has it and `A` otherwise. A nested repository is one entry with a null `size` and
+has it and `A` otherwise. So is a directory Cupola cannot list, with a null
+`size` and status `M` when the starting commit has files inside it. A nested
+repository is one entry with a null `size` and
 `sha256`. Its status is `A` when the starting commit has nothing at its path
 and `M` otherwise. A
 submodule still at the commit the starting commit records is left out only when
@@ -605,7 +610,7 @@ why, and the outer repository's own changes are still listed.
 | files, directories and links | the whole workspace as the agent left it, with paths relative to the workspace |
 | `.git/` | the repository's settings and index; `.git/objects` is left out |
 | nested repositories | their files, and their `.git` without its objects, as for the workspace's own repository |
-| left out | files named like secrets and files Cupola cannot read, as in `final.diff` |
+| left out | files named like secrets, files Cupola cannot read and the contents of directories it cannot list, as in `final.diff` |
 | size limit | files stop being added once their total size reaches 2 GiB |
 | format | a tar archive compressed with zstd; `final_workspace.tar.gz` when zstd is missing |
 | failure | no archive is left behind, and `command_monitor.final_content.error` says why; it is still written when `final.diff` fails |

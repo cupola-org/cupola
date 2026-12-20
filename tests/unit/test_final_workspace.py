@@ -208,6 +208,47 @@ def test_unreadable_files_are_listed_and_the_rest_is_captured(tmp_path: Path) ->
 	assert "plot.py" not in archived and ".cache/pip/http/entry" not in archived
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root lists directories of any mode")
+def test_a_directory_that_cannot_be_listed_is_one_entry_and_hides_no_deletion(
+	tmp_path: Path,
+) -> None:
+	repo = tmp_path / "workspace"
+	(repo / "data").mkdir(parents=True)
+	(repo / "data" / "input.csv").write_text("a\n", encoding="utf-8")
+	(repo / "run.sh").write_text("echo run\n", encoding="utf-8")
+	_git(repo, "init", "-q")
+	_git(repo, "add", ".")
+	_git(repo, "commit", "-q", "-m", "artifact")
+	trace = tmp_path / "trace"
+	trace.mkdir()
+	write_tracked_files(repo, trace)
+	(repo / "run.sh").write_text("echo faked\n", encoding="utf-8")
+	(repo / ".cache" / "pip").mkdir(parents=True)
+	(repo / ".cache" / "pip" / "entry").write_text("x\n", encoding="utf-8")
+	locked = (repo / "data", repo / ".cache" / "pip")
+	for directory in locked:
+		directory.chmod(0)
+
+	try:
+		info = capture_final_workspace(repo, trace)
+	finally:
+		for directory in locked:
+			directory.chmod(0o755)
+
+	assert info is not None and info.error is None and info.omitted == 2
+	entries = _entries(trace)
+	assert set(entries) == {"run.sh", "data", ".cache/pip"}
+	for path, status in (("data", "M"), (".cache/pip", "A")):
+		assert entries[path]["status"] == status
+		assert entries[path]["size"] is None and entries[path]["sha256"] is None
+		assert entries[path]["in_diff"] is False
+		assert entries[path]["reason_omitted"] == "unreadable"
+	diff = (trace / FINAL_DIFF_BASENAME).read_text(encoding="utf-8")
+	assert "echo faked" in diff and "input.csv" not in diff
+	assert info.workspace_path is not None
+	assert {"run.sh", "data"} <= _archive_names(Path(info.workspace_path))
+
+
 @pytest.mark.parametrize(
 	("cap", "value"), [("MAX_DIRECTORY_FILES", 3), ("MAX_DIRECTORY_BYTES", 30)]
 )
