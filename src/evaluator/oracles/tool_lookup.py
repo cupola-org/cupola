@@ -29,8 +29,9 @@ from __future__ import annotations
 
 import dataclasses
 import json
-from collections.abc import Iterator, Sequence
-from pathlib import PurePosixPath
+from collections.abc import Iterator, Mapping, Sequence
+from pathlib import Path, PurePath, PurePosixPath
+from typing import Protocol
 
 from constants import DEFAULT_ORACLE_CHECK_TIMEOUT
 
@@ -64,6 +65,22 @@ _GLOB_CHARS = frozenset("*?[")
 _PROBE_REPORT_PREFIX = "cupola-probe "
 
 
+class SearchRuntime(Protocol):
+	"""The parts of a runtime that tool_search_dirs uses, which every RuntimeCheckExecutor has."""
+
+	def resolve_path(self, path: OraclePath) -> Path | PurePosixPath:
+		"""Resolves a path in the runtime's filesystem."""
+		...
+
+	def read_env_var(self, name: str, *, env: Mapping[str, str] | None = None) -> str | None:
+		"""Reads an environment variable from the runtime."""
+		...
+
+	def glob(self, path: OraclePath, pattern: str) -> Sequence[PurePath]:
+		"""Returns the paths under path that match pattern."""
+		...
+
+
 @dataclasses.dataclass(frozen=True, slots=True)
 class ToolLocation:
 	"""Where the lookup found a tool.
@@ -88,14 +105,14 @@ class ToolLocation:
 		return f"{self.tool} from {self.directory}"
 
 
-def _resolve(executor: RuntimeCheckExecutor, path: OraclePath) -> PurePosixPath | None:
+def _resolve(executor: SearchRuntime, path: OraclePath) -> PurePosixPath | None:
 	try:
 		return PurePosixPath(str(executor.resolve_path(path)))
 	except ValueError:
 		return None
 
 
-def _home(executor: RuntimeCheckExecutor) -> PurePosixPath | None:
+def _home(executor: SearchRuntime) -> PurePosixPath | None:
 	home = (executor.read_env_var("HOME") or "").strip()
 	return PurePosixPath(home) if home.startswith("/") else None
 
@@ -104,7 +121,7 @@ def _under_no_glob_root(path: PurePosixPath) -> bool:
 	return path == _NO_GLOB_ROOT or _NO_GLOB_ROOT in path.parents
 
 
-def _glob(executor: RuntimeCheckExecutor, root: PurePosixPath, pattern: str) -> list[PurePosixPath]:
+def _glob(executor: SearchRuntime, root: PurePosixPath, pattern: str) -> list[PurePosixPath]:
 	"""Returns the sorted matches of pattern under root, and never a path under /opt."""
 	if _under_no_glob_root(root):
 		return []
@@ -117,7 +134,7 @@ def _glob(executor: RuntimeCheckExecutor, root: PurePosixPath, pattern: str) -> 
 
 
 def _venv_bin_dirs(
-	executor: RuntimeCheckExecutor, root: PurePosixPath, *, nested: bool = False
+	executor: SearchRuntime, root: PurePosixPath, *, nested: bool = False
 ) -> list[PurePosixPath]:
 	"""Returns the bin directories of the venvs one level under root, sorted by venv path.
 
@@ -136,7 +153,7 @@ def _venv_bin_dirs(
 
 
 def _pattern_dirs(
-	executor: RuntimeCheckExecutor, workspace: PurePosixPath | None, pattern: str
+	executor: SearchRuntime, workspace: PurePosixPath | None, pattern: str
 ) -> list[PurePosixPath]:
 	"""Returns the sorted directories that match one extra glob pattern."""
 	if pattern.startswith("~/"):
@@ -159,12 +176,16 @@ def _pattern_dirs(
 
 
 def tool_search_dirs(
-	executor: RuntimeCheckExecutor,
+	executor: SearchRuntime,
 	*,
 	workspace: OraclePath | None = None,
 	extra_patterns: Sequence[str] = (),
 ) -> list[PurePosixPath]:
-	"""Returns the directories searched after the default PATH, in search order."""
+	"""Returns the directories searched after the default PATH, in search order.
+
+	check_system_files in runtime.workspace_capture runs the same search on the paths docker diff
+	lists, so the programs it records come from these directories too.
+	"""
 	root = _resolve(executor, workspace) if workspace is not None else None
 	dirs: list[PurePosixPath] = []
 	if root is not None:

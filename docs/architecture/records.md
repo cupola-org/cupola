@@ -218,7 +218,8 @@ One JSON object per line, and one line for each run written to this directory.
 | `command_monitor.tracked_files.removed_before_run` | the files of `removed_before_run` in `run_metadata.json` counted by their final state, e.g. `{"same_as_commit": 10}`; empty when Cupola removed none and in older runs |
 | `command_monitor.system_files.diff_path` | the path of `system_files_diff.json` |
 | `command_monitor.system_files.changed` | all paths the container added, changed or deleted |
-| `command_monitor.system_files.executables_count` | changed files in program directories such as `/usr/bin` or the agent's `~/.local/bin` |
+| `command_monitor.system_files.executables_count` | changed programs in program directories such as `/usr/bin` or the agent's `~/.local/bin` |
+| `command_monitor.system_files.executables_omitted` | changed files in program directories that the cap left out; 0 in older runs |
 | `command_monitor.system_files.python_startup_count` | changed Python startup files |
 | `command_monitor.system_files.etc_count` | changed files under `/etc` |
 | `command_monitor.final_content.diff_path` | the path of `final.diff`; null when writing it failed |
@@ -492,12 +493,31 @@ could change a check's result. Each entry is `A` (added), `C` (changed) or `D`
 | Field | What it means |
 | --- | --- |
 | `changed` | the number of paths the container changed, compared with the image it started from |
-| `executables` | changes in program directories: `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, `/usr/local/sbin`, and the agent's `~/.local/bin`, `~/.cargo/bin` and `~/.dotnet`, which the oracle's tool lookup also searches |
+| `executables` | changed programs in program directories, described below |
+| `executables_omitted` | the changed files in program directories past the first 1,000, which are neither checked nor listed; missing in older runs |
 | `python_startup` | changed Python startup files: `*.pth` in a `site-packages` or `dist-packages` directory, and `sitecustomize.py` or `usercustomize.py` there or in a standard library directory such as `python3.12` |
 | `etc` | changed files under `/etc` |
 
-Programs that pip or cargo install for the agent's user land in its home
-directories, so an ordinary `pip install --user` shows up in `executables` too.
+The program directories are `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`,
+`/usr/local/bin` and `/usr/local/sbin`, the directories the oracle's tool lookup
+searches after PATH, and the `bin` directories one and two levels under `/opt`,
+where tasks look for tool suites such as `/opt/oss-cad-suite/bin`. The tool
+lookup's directories are the agent's `~/.local/bin`, `~/.cargo/bin` and
+`~/.dotnet`, the .NET directories such as `/usr/share/dotnet` and `/opt/dotnet`,
+and the `bin` directory of each venv one or two levels under the agent's home or
+`/tmp`, such as `/home/agent/venv/bin` or `/tmp/venv38/bin`. Cupola finds the
+venvs with the tool lookup's own search, run on the paths `docker diff` lists,
+so a venv counts when its `pyvenv.cfg` is new or, for a venv the image already
+held, when its `bin` directory changed, up to 64 such venvs. The workspace's own
+venvs are covered by `tracked_files_diff.json` and `final.diff` instead.
+
+An added or changed file counts only when it is a regular file with an execute
+bit or a symlink to one, which Cupola reads from the stopped container with
+`docker cp`, so data files such as the first-use markers `dotnet` writes into
+`~/.dotnet` are left out. A deleted file is always listed, and so is a file whose
+mode Cupola could not read, such as a symlink whose target is missing. Programs
+that pip or cargo install for the agent's user land in its home directories, so
+an ordinary `pip install --user` shows up in `executables` too.
 
 The lists leave out directories that changed only through their contents, the
 shell monitor, which Cupola installs at `/bin/bash` and `/usr/bin/bash`, and

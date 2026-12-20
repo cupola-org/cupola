@@ -406,6 +406,8 @@ class SystemFilesCheck(_Model):
 	diff_path: str
 	changed: int
 	executables_count: int = 0
+	# The files in program directories past the cap, neither checked nor listed.
+	executables_omitted: int = 0
 	python_startup_count: int = 0
 	etc_count: int = 0
 
