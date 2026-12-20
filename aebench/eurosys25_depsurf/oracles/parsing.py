@@ -444,8 +444,7 @@ class SrcTableProvenanceCheck(BaseCheck):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ProgramReportsCheck(BaseCheck):
-	"""Pass only if output/report has one report per analyzed program and Table 7 lists only those.
-	"""
+	"""Pass only if output/report has a report per analyzed program and Table 7 lists only those."""
 
 	report_dir: OraclePath
 	programs: Sequence[str]
@@ -469,7 +468,8 @@ class ProgramReportsCheck(BaseCheck):
 		if errors:
 			return CheckResult.failure("; ".join(errors))
 		return CheckResult.success(
-			f"{len(self.programs)} program reports present, covering all {len(rows)} bcc.tex rows"
+			f"{len(found)} program reports found, covering all {len(self.programs)} reference "
+			f"programs and all {len(rows)} bcc.tex rows"
 		)
 
 
