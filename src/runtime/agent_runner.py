@@ -507,9 +507,14 @@ def clear_agent_support_dir(runtime: BenchRuntime, runtime_support_dir: str) -> 
 		)
 
 
+def agent_prompt_append(agent: AgentDefinition) -> str | None:
+	"""Returns the prompt_append of the agent's agent.toml as the agent gets it, or None if empty."""
+	return (agent.config.prompt_append or "").strip() or None
+
+
 def _prompt_for_agent(agent: AgentDefinition, prompt: str) -> str:
-	append = (agent.config.prompt_append or "").strip()
-	if not append:
+	append = agent_prompt_append(agent)
+	if append is None:
 		return prompt
 	return f"{prompt.rstrip()}\n\n{append}"
 

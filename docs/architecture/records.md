@@ -65,8 +65,9 @@ one commit, file 24 exists once for each rescore, and file 25 once for each
 | `- Profile:` | the prompt profile used, e.g. `artifact-eval-docker-v1` |
 | `## System Prompt` | the general rules for the agent: where it runs, its time limit, how to report |
 | `## Initial Prompt` | the task: the goal and the artifact's own instructions |
+| `## Agent Append` | the `prompt_append` of the agent's `agent.toml`; absent when it has none |
 
-The agent gets both prompts joined into one text.
+The agent gets these parts joined into one text, each after a blank line.
 
 ### 2. `run_metadata.json`
 

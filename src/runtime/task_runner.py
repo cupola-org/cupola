@@ -49,6 +49,7 @@ from utils import process_start, safe_name
 from .agent_runner import (
 	RUNTIME_SUPPORT_DIR,
 	agent_exit_error,
+	agent_prompt_append,
 	check_agent_requirements,
 	clear_agent_support_dir,
 	prepare_agent_runtime,
@@ -284,7 +285,9 @@ class _TaskRunner:
 					),
 				)
 			)
-			write_prompt_file(self.paths.prompt_path, prompt)
+			write_prompt_file(
+				self.paths.prompt_path, prompt, agent_prompt_append(self.agent_definition)
+			)
 			# The profile the prompt was built from, such as artifact-eval-docker-v1 for a docker run
 			# that asked for artifact-eval-v1, so the run records what the agent was given.
 			self.prompt_profile = prompt.profile
