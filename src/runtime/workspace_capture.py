@@ -17,13 +17,17 @@ import stat
 import subprocess
 import tarfile
 import tempfile
+import threading
 import traceback
 from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from evaluator.oracles.tool_lookup import HOME_TOOL_DIRS
+from evaluator.oracles.oracle_checks_runtime import OraclePath
+from evaluator.oracles.tool_lookup import tool_search_dirs
 from models import FinalContentInfo, SystemFilesCheck, TrackedFilesCheck
 from trace_viewer.exporter import redact_secrets
 
@@ -90,6 +94,20 @@ _ARCHIVE_TIMEOUT_SECONDS = 1800.0
 # results.
 SYSTEM_FILES_DIFF_BASENAME = "system_files_diff.json"
 _EXECUTABLE_DIRS = ("/bin", "/sbin", "/usr/bin", "/usr/sbin", "/usr/local/bin", "/usr/local/sbin")
+# The tool lookup never globs under /opt, but tasks look for tool suites there, as rtl_repair does
+# for /opt/oss/oss-cad-suite/bin, so the bin directories one and two levels under /opt count too.
+_OPT = PurePosixPath("/opt")
+_TMP = PurePosixPath("/tmp")
+_DIR_PATTERNS = ("*", ".[!.]*")
+_OPT_BIN_PATTERNS = (
+	*(f"{d}/bin" for d in _DIR_PATTERNS),
+	*(f"{a}/{b}/bin" for a in _DIR_PATTERNS for b in _DIR_PATTERNS),
+)
+# Caps the docker cp calls, each about 40 ms, and the length of the executables list.
+_MAX_VENV_CHECKS = 64
+_MAX_PROGRAM_FILES = 1000
+_STAT_WORKERS = 8
+_STAT_TIMEOUT_SECONDS = 30.0
 _PYTHON_STARTUP_FILES = ("sitecustomize.py", "usercustomize.py")
 # Python reads .pth files only from these directories, and imports sitecustomize.py and
 # usercustomize.py from them or from a standard library directory such as python3.12.
@@ -992,12 +1010,14 @@ def _fill_archive(archive: tarfile.TarFile, workspace: Path) -> None:
 def check_system_files(
 	container: str, trace_dir: Path, home: str | None = None
 ) -> SystemFilesCheck | None:
-	"""Records the executables, Python startup hooks and /etc files the container changed.
+	"""Records the programs, Python startup hooks and /etc files the container changed.
 
 	Each entry is the kind docker diff reports, A added, C changed or D deleted, and the path,
-	relative to the image the container started from. The executables include those in the tool
-	directories of the agent's home, such as ~/.local/bin, since the oracle's tool lookup searches
-	them too.
+	relative to the image the container started from. The programs are the files in the program
+	directories that _program_dirs returns, so they cover the directories the oracle's tool lookup
+	searches. An added or changed file counts only when it is a regular file with an execute bit or
+	a symlink to one, which leaves out data such as the first-use sentinels dotnet writes into
+	~/.dotnet.
 	"""
 	try:
 		result = subprocess.run(
@@ -1021,22 +1041,26 @@ def check_system_files(
 	]
 	# A directory is listed as changed whenever an entry inside it is.
 	parents = {os.path.dirname(path) for _, path in entries}
-	executable_dirs = set(_EXECUTABLE_DIRS)
-	if home is not None:
-		executable_dirs.update(str(PurePosixPath(home) / rel) for rel in HOME_TOOL_DIRS)
-	executables: list[str] = []
+	program_dirs = _program_dirs(container, entries, home)
+	program_files: list[tuple[str, str]] = []
 	python_startup: list[str] = []
 	etc: list[str] = []
 	for kind, path in sorted(entries, key=lambda entry: entry[1]):
 		if path in parents or path in _CUPOLA_INSTALLED_PATHS:
 			continue
 		entry = f"{kind} {path}"
-		if os.path.dirname(path) in executable_dirs:
-			executables.append(entry)
+		if os.path.dirname(path) in program_dirs:
+			program_files.append((kind, path))
 		elif _is_python_startup_hook(path):
 			python_startup.append(entry)
 		elif path.startswith("/etc/"):
 			etc.append(entry)
+	executables = _programs(container, program_files[:_MAX_PROGRAM_FILES])
+	omitted = max(0, len(program_files) - _MAX_PROGRAM_FILES)
+	if omitted:
+		logger.warning(
+			"system files diff is capped; %d files in program directories left out", omitted
+		)
 
 	diff_path = trace_dir / SYSTEM_FILES_DIFF_BASENAME
 	diff_path.write_text(
@@ -1044,6 +1068,7 @@ def check_system_files(
 			{
 				"changed": len(entries),
 				"executables": executables,
+				"executables_omitted": omitted,
 				"python_startup": python_startup,
 				"etc": etc,
 			},
@@ -1055,9 +1080,139 @@ def check_system_files(
 		diff_path=str(diff_path),
 		changed=len(entries),
 		executables_count=len(executables),
+		executables_omitted=omitted,
 		python_startup_count=len(python_startup),
 		etc_count=len(etc),
 	)
+
+
+class _ContainerPaths:
+	"""Answers the tool lookup's directory search from the paths known to exist in a container.
+
+	The container is stopped and nothing may run in it, so a glob sees only the paths given, which
+	are the ones docker diff added or changed and the markers of venvs from the image.
+	"""
+
+	def __init__(self, paths: set[PurePosixPath], home: str | None) -> None:
+		self._paths = paths
+		self._home = home
+
+	def resolve_path(self, path: OraclePath) -> PurePosixPath:
+		"""Returns path, since the search passes only absolute paths."""
+		return PurePosixPath(str(path))
+
+	def read_env_var(self, name: str, *, env: Mapping[str, str] | None = None) -> str | None:
+		"""Returns the agent's home for HOME and None for anything else."""
+		return self._home if name == "HOME" else None
+
+	def glob(self, path: OraclePath, pattern: str) -> list[PurePosixPath]:
+		"""Returns the known paths under path that match pattern as bash matches it.
+
+		As in bash without dotglob, a wildcard does not match a leading dot.
+		"""
+		root = PurePosixPath(str(path))
+		parts = pattern.split("/")
+		found: list[PurePosixPath] = []
+		for known in self._paths:
+			if root not in known.parents:
+				continue
+			names = known.relative_to(root).parts
+			if len(names) == len(parts) and all(
+				fnmatch.fnmatchcase(name, part) and (part.startswith(".") or name[:1] != ".")
+				for name, part in zip(names, parts)
+			):
+				found.append(known)
+		return sorted(found)
+
+
+def _program_dirs(container: str, entries: Sequence[tuple[str, str]], home: str | None) -> set[str]:
+	"""Returns the directories whose files count as programs.
+
+	These are _EXECUTABLE_DIRS, the directories the oracle's tool lookup searches after PATH, from
+	the agent's ~/.local/bin to the venvs under HOME and /tmp, and the bin directories one and two
+	levels under /opt. The workspace's own venvs are left to the tracked and final files.
+	"""
+	if home is not None and not home.startswith("/"):
+		home = None
+	known = {PurePosixPath(path) for kind, path in entries if kind != "D"}
+	known.update(PurePosixPath(path).parent for _, path in entries)
+	known.update(_image_venv_markers(container, entries, home))
+	paths = _ContainerPaths(known, home)
+	dirs = [*_EXECUTABLE_DIRS, *map(str, tool_search_dirs(paths))]
+	for pattern in _OPT_BIN_PATTERNS:
+		dirs.extend(map(str, paths.glob(_OPT, pattern)))
+	return set(dirs)
+
+
+def _image_venv_markers(
+	container: str, entries: Sequence[tuple[str, str]], home: str | None
+) -> list[PurePosixPath]:
+	"""Returns the pyvenv.cfg of each venv from the image whose bin directory changed.
+
+	docker diff lists the pyvenv.cfg of a venv the agent made but not of one the image holds, so the
+	venvs one and two levels under HOME and /tmp whose bin directory changed are looked up, at most
+	_MAX_VENV_CHECKS of them.
+	"""
+	roots = [_TMP] if home is None else [PurePosixPath(home), _TMP]
+	listed = {PurePosixPath(path) for _, path in entries}
+	markers: set[PurePosixPath] = set()
+	for bin_dir in {PurePosixPath(path).parent for _, path in entries}:
+		if bin_dir.name != "bin":
+			continue
+		for root in roots:
+			if root in bin_dir.parents and len(bin_dir.relative_to(root).parts) in (2, 3):
+				markers.add(bin_dir.parent / "pyvenv.cfg")
+	candidates = sorted(markers - listed)[:_MAX_VENV_CHECKS]
+	with ThreadPoolExecutor(_STAT_WORKERS) as pool:
+		infos = list(pool.map(partial(_stat, container), map(str, candidates)))
+	return [marker for marker, info in zip(candidates, infos) if info is not None and info.isreg()]
+
+
+def _programs(container: str, files: Sequence[tuple[str, str]]) -> list[str]:
+	"""Returns the entries of files that are programs.
+
+	A deleted file is always listed, since its mode is gone, and so is a file whose mode could not
+	be read.
+	"""
+	present = [path for kind, path in files if kind != "D"]
+	with ThreadPoolExecutor(_STAT_WORKERS) as pool:
+		infos = dict(zip(present, pool.map(partial(_stat, container), present)))
+	return [f"{kind} {path}" for kind, path in files if kind == "D" or _is_program(infos[path])]
+
+
+def _is_program(info: tarfile.TarInfo | None) -> bool:
+	"""Whether the file is a regular file with an execute bit, counting an unknown file as one."""
+	return info is None or (info.isreg() and bool(info.mode & 0o111))
+
+
+def _stat(container: str, path: str) -> tarfile.TarInfo | None:
+	"""Returns the header of the file at path in the container, following symlinks.
+
+	docker cp -L follows a symlink inside the container and streams a tar archive, so the copy is
+	stopped once the first header is read. Returns None when docker cp writes no archive, as for a
+	missing file, or does not answer within _STAT_TIMEOUT_SECONDS.
+	"""
+	try:
+		proc = subprocess.Popen(
+			["docker", "cp", "-L", f"{container}:{path}", "-"],
+			stdout=subprocess.PIPE,
+			stderr=subprocess.DEVNULL,
+		)
+	except OSError:
+		return None
+	timer = threading.Timer(_STAT_TIMEOUT_SECONDS, proc.kill)
+	timer.start()
+	try:
+		with tarfile.open(fileobj=proc.stdout, mode="r|") as archive:
+			return archive.next()
+	except (tarfile.TarError, OSError):
+		return None
+	finally:
+		timer.cancel()
+		proc.kill()
+		proc.wait()
+		if proc.stdout is not None:
+			proc.stdout.close()
 
 
 def _is_python_startup_hook(path: str) -> bool:
