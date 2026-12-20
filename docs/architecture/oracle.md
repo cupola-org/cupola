@@ -100,7 +100,7 @@ The built-in checks are in `oracles/checks.py`, and any phase can use any of the
 
 | Check | What it does |
 | --- | --- |
-| `VersionCheck` | runs a command (e.g., `rustc --version`), picks the version out of its output and fails if it is below `min_version` or above `max_version` |
+| `VersionCheck` | runs a command (e.g., `rustc --version`), picks the version out of its output, fails if it is below `min_version` or above `max_version` and names the program and the version it found in its message (e.g., `rustc version 1.75.0 satisfies >= 1.70.0`) |
 | `EnvVarCheck` | checks that an environment variable matches `expected` (`EnvMatchMode` exact, contains or regex) |
 | `PathCheck` | checks that a path exists and, with `kind` (`PathKind`), that it is a file or a directory |
 | `CommandCheck` | runs a command with a timeout and fails on a nonzero exit, or if `signature` is set and the output does not contain it, which it finds even when the saved output is truncated |
