@@ -6,6 +6,7 @@ import csv
 import json
 import math
 import re
+import shlex
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -35,6 +36,10 @@ _STRACE_RE = re.compile(r"(?<![\w,])\d+,\s*\d+:\s+([A-Za-z_][A-Za-z0-9_]*)\(")
 # The README and the task name sqlite3 SQLite.
 _SECTION_ALIASES = {"sqlite": "sqlite3"}
 _CTEST_RE = re.compile(r"\bTest\s+#(\d+):.*\bPassed\b")
+_CTEST_NAME_RE = re.compile(r"\bTest\s+#(\d+):\s+(\S+)")
+# ctest -V and -VV print "N: Test command: <command>" before test N runs.
+_CTEST_COMMAND_RE = re.compile(r"^\s*(\d+):\s+Test command:\s*(.*)$", re.MULTILINE)
+_LIBUVWASI_TESTS = range(1, 23)
 _BENCHMARK_MODES = ("native", "docker", "wali", "qemu", "docker-inner")
 
 # Large enough for the base64 text of each generated figure, which are 12 to 16 KB.
@@ -185,6 +190,22 @@ class PortabilityLogCheck(BaseCheck):
 		return CheckResult.success("four ported applications completed with dynamic WALI traces")
 
 
+def _runs_under_iwasm(command: str, test_name: str) -> bool:
+	"""Tells whether a CTest command runs the test binary through iwasm or an iwasm wrapper.
+
+	Without binfmt_misc a WALI test binary only runs when iwasm loads it, so iwasm comes before the
+	binary in the command. A native build runs the binary itself.
+	"""
+	try:
+		words = shlex.split(command)
+	except ValueError:
+		words = command.split()
+	names = [Path(word).name for word in words]
+	runtime = next((i for i, name in enumerate(names) if name.startswith("iwasm")), None)
+	binaries = {test_name, f"{test_name}.wasm", f"{test_name}.aot"}
+	return runtime is not None and any(name in binaries for name in names[runtime + 1 :])
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class WasiLayeringLogCheck(BaseCheck):
 	path: OraclePath
@@ -205,7 +226,25 @@ class WasiLayeringLogCheck(BaseCheck):
 			return CheckResult.failure("libuvwasi CTest log lacks the 22-test zero-failure summary")
 		if re.search(r"\*\*\*(?:Failed|Timeout)\b", text):
 			return CheckResult.failure("libuvwasi CTest log reports a failure or timeout")
-		return CheckResult.success("all 22 libuvwasi tests passed")
+
+		# A native build of uvwasi passes the same 22 tests, so each test command must show iwasm.
+		names = {int(number): name for number, name in _CTEST_NAME_RE.findall(text)}
+		commands: dict[int, list[str]] = {}
+		for number, command in _CTEST_COMMAND_RE.findall(text):
+			commands.setdefault(int(number), []).append(command)
+		not_wali = [
+			number
+			for number in _LIBUVWASI_TESTS
+			if not commands.get(number)
+			or not all(_runs_under_iwasm(cmd, names.get(number, "")) for cmd in commands[number])
+		]
+		if not_wali:
+			listed = "any test" if len(not_wali) == len(_LIBUVWASI_TESTS) else f"tests {not_wali}"
+			return CheckResult.failure(
+				f"libuvwasi CTest log does not show {listed} running through iwasm "
+				"(it needs the verbose output of ctest -V or -VV, which prints each test command)"
+			)
+		return CheckResult.success("all 22 libuvwasi tests passed through iwasm")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
