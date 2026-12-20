@@ -373,7 +373,17 @@ uv run cupola task oracle aebench/venue24_paperid \
 
 The command runs all four phases on this machine against the workspace that you prepared, and writes the results to `--output-dir` (the bundle's `output/` directory by default). Without `--workspace-dir` it uses the task directory itself as the workspace, and to score a finished run again you pass its run directory with `--run` instead.
 
-## 8. Run the full task
+## 8. Check what passes without an agent
+
+Before you run an agent, run the task with the `noop` harness, which does nothing:
+
+```bash
+uv run cupola task noop venue24_paperid
+```
+
+The command goes through the full pipeline and prints the phases that passed. A phase that passes here checks only what the workspace or the image already has, such as a result file that the repository commits, so unless that is all the phase should check, change it until it fails here, e.g., by listing the file in `[run.prepare] remove` and adding a `WrittenDuringRunCheck`. [oracle.md](../architecture/oracle.md#10-runs-where-the-agent-does-nothing) describes the command, including `--all`, which runs every task and writes a summary to `~/.cache/cupola/noop/<start time>/noop_summary.csv`.
+
+## 9. Run the full task
 
 After the standalone oracle passes, run the complete agent and oracle pipeline:
 
@@ -385,7 +395,7 @@ uv run cupola task run venue24_paperid \
 
 See [Agent harnesses](add_agent.md) for the other harnesses and their credentials.
 
-## 9. Best practices
+## 10. Best practices
 
 - Keep `requirements()` deterministic, so that the same workspace always gives the same checks.
 - Let the oracle read the workspace and never write to it, so that scoring the same workspace twice gives the same result.

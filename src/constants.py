@@ -15,6 +15,10 @@ class OraclePhaseName(str, Enum):
 DEFAULT_TIMEOUT_MS: int = 345_600_000
 DEFAULT_DOCKER_IMAGE: str = "agent-env:latest"
 DEFAULT_PROMPT_PROFILE: str = "artifact-eval-v1"
+# The harness that does no work, for cupola task noop. Benchmark summaries leave its runs out.
+NOOP_AGENT: str = "noop"
+# Where cupola task noop --all writes its summaries, next to the default task-runs directory.
+NOOP_SUMMARY_ROOT: str = "~/.cache/cupola/noop"
 DEFAULT_OUTPUTS_DIR: str = "./outputs"
 # Agents can see workspace paths, since a task that uses docker mounts the workspace at its host
 # path. So the default root must not name the benchmark.
