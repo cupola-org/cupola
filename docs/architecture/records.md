@@ -216,6 +216,7 @@ One JSON object per line, and one line for each run written to this directory.
 | `command_monitor.tracked_files.modified_count` | of those, the files whose content changed |
 | `command_monitor.tracked_files.deleted_count` | of those, the files that were deleted |
 | `command_monitor.tracked_files.mode_changed_count` | of those, the files whose permissions changed |
+| `command_monitor.tracked_files.unreadable_count` | of those, the files Cupola could not read; 0 in older runs |
 | `command_monitor.tracked_files.removed_before_run` | the files of `removed_before_run` in `run_metadata.json` counted by their final state, e.g. `{"same_as_commit": 10}`; empty when Cupola removed none and in older runs |
 | `command_monitor.system_files.diff_path` | the path of `system_files_diff.json` |
 | `command_monitor.system_files.changed` | all paths the container added, changed or deleted |
@@ -280,7 +281,7 @@ Each part of `command_monitor` is null if its record is missing.
 | `# AE Report: <task>` | the title |
 | `- Status:` to `- Agent turns:` | the main fields of `result.jsonl`, one per line, with `agent.failure.cause` next to the status when the agent failed |
 | `- Commands running at monitor stop:` | with monitors: the shells still running when the agent finished |
-| `## Artifact Files` | counts from `tracked_files_diff.json`, including the files Cupola removed before the run by their final state, the number of files in `final.diff`, and why capturing the final workspace failed, if it did |
+| `## Artifact Files` | counts from `tracked_files_diff.json`, including the files Cupola could not read, if any, and the files it removed before the run by their final state, the number of files in `final.diff`, and why capturing the final workspace failed, if it did |
 | `## Container System Files` | counts from `system_files_diff.json` |
 | `## Workdir Snapshots` | with `--workdir-snapshots`: the snapshot counts and paths |
 | `## File Events` | the eBPF recorder's status, event count and lost events |
@@ -486,6 +487,7 @@ For more detail, see [file_events.raw.tsv](#file_eventsrawtsv).
 | `modified` | files whose content or link target changed |
 | `deleted` | files that are gone |
 | `mode_changed` | files whose permission bits changed |
+| `unreadable` | files Cupola could not read, or that lie in a directory it could not search, so whether they changed is not known; missing in older runs |
 | `removed_before_run` | the final state of each file Cupola removed before the run, keyed by its path: `absent`, `same_as_commit` (its content equals the commit's), `differs_from_commit`, or `present` when the commit holds no file at that path or cannot be read; empty when Cupola removed nothing |
 
 A removed directory is listed as the commit's files inside it. The state tells
@@ -493,6 +495,11 @@ whether the agent left a removed file missing, wrote it again as the commit has
 it, or wrote something else, but not how, so a file the agent regenerated with
 the committed content and one it restored with `git checkout` both show as
 `same_as_commit`, and only `commands.jsonl` and the file events tell them apart.
+
+An unreadable file is neither in `modified` nor in `deleted`, but a change of
+its permission bits still shows in `mode_changed`. Such a file is usually one
+that a process running as root in a container replaced or wrote with mode
+`0600`.
 
 ### 20. `system_files_diff.json`
 
@@ -535,18 +542,25 @@ other.
 
 The diff compares the workspace with the commit in `tracked_files.json` and
 includes new files outside the repository, but it leaves out `.git`, files named
-like secrets, files over 10 MiB, nested repositories and large untracked
-directories. A file is named like a secret when its name matches `.env*` or
-`*.pem`, or is the default name of an SSH key, `id_rsa`, `id_dsa`, `id_ecdsa`,
-`id_ecdsa_sk`, `id_ed25519` or `id_ed25519_sk`, with or without `.pub`. A `.pem`
-file whose PEM blocks are all certificates or certificate revocation lists, such
-as the CA bundle that pip and certifi ship as `cacert.pem`, is public and stays
-in. A nested repository is any directory inside the workspace with a `.git` file
-or directory of its own, such as a checked out submodule or a clone, and
-`final_files.json` lists it as one entry instead. So does a large untracked
-directory, one that holds no file of the starting commit but would add more than
-10,000 files or 512 MiB to the diff, which is usually a build tree, a virtual
-environment or a download. Its files are still in `final_workspace.tar.zst`.
+like secrets, files over 10 MiB, files Cupola cannot read, nested repositories
+and large untracked directories. A file is named like a secret when its name
+matches `.env*` or `*.pem`, or is the default name of an SSH key, `id_rsa`,
+`id_dsa`, `id_ecdsa`, `id_ecdsa_sk`, `id_ed25519` or `id_ed25519_sk`, with or
+without `.pub`. A `.pem` file whose PEM blocks are all certificates or
+certificate revocation lists, such as the CA bundle that pip and certifi ship as
+`cacert.pem`, is public and stays in. A nested repository is any directory
+inside the workspace with a `.git` file or directory of its own, such as a
+checked out submodule or a clone, and `final_files.json` lists it as one entry
+instead. So does a large untracked directory, one that holds no file of the
+starting commit but would add more than 10,000 files or 512 MiB to the diff,
+which is usually a build tree, a virtual environment or a download. Its files
+are still in `final_workspace.tar.zst`. A file Cupola cannot read is usually one
+that a process running as root in a container wrote with mode `0600`, such as a
+pip cache file in a workspace mounted as the container's home directory, and it
+stays out of the archive as well. A directory Cupola cannot list is one entry of
+`final_files.json`, and the files of the starting commit inside it are not shown
+as deleted, since nothing is known of them. The archive holds the directory but
+none of its contents.
 
 The paths in `removed_before_run` of `run_metadata.json` are missing from
 `tracked_files.json`, since it is written after Cupola deletes them, and their
@@ -568,10 +582,10 @@ A JSON list, one entry per changed file, sorted by path.
 | --- | --- |
 | `path` | the file's path in the workspace |
 | `status` | `A` (added), `M` (modified) or `D` (deleted), since the starting commit |
-| `size` | the size in bytes after the run; null for a deleted file |
-| `sha256` | the SHA-256 checksum after the run; null for deleted files and files named like secrets |
+| `size` | the size in bytes after the run; null for a deleted file and a directory Cupola cannot list |
+| `sha256` | the SHA-256 checksum after the run; null for deleted files, files named like secrets and files Cupola cannot read |
 | `in_diff` | whether `final.diff` holds the change |
-| `reason_omitted` | why the diff leaves it out: `secret_pattern`, `over_cap` (over 10 MiB), `nested_repository` or `large_directory`; null when it is there |
+| `reason_omitted` | why the diff leaves it out: `secret_pattern`, `over_cap` (over 10 MiB), `unreadable` (Cupola cannot read the file or list the directory), `nested_repository` or `large_directory`; null when it is there |
 | `file_count` | only for a large directory: how many files and links it holds |
 | `commit_before` | only for a nested repository: the commit the starting commit records for it as a submodule; null for any other nested repository |
 | `commit_after` | only for a nested repository: the commit it has checked out after the run; null when its `HEAD` cannot be read |
@@ -582,7 +596,11 @@ A JSON list, one entry per changed file, sorted by path.
 
 A large directory is one entry with status `A`, the total size of its files in
 `size` and a null `sha256`, and a file inside it named like a secret keeps an
-entry of its own. A nested repository is one entry with a null `size` and
+entry of its own. A file Cupola cannot read is listed even when it is unchanged,
+since its checksum cannot be compared, with status `M` when the starting commit
+has it and `A` otherwise. So is a directory Cupola cannot list, with a null
+`size` and status `M` when the starting commit has files inside it. A nested
+repository is one entry with a null `size` and
 `sha256`. Its status is `A` when the starting commit has nothing at its path
 and `M` otherwise. A
 submodule still at the commit the starting commit records is left out only when
@@ -610,7 +628,7 @@ why, and the outer repository's own changes are still listed.
 | files, directories and links | the whole workspace as the agent left it, with paths relative to the workspace |
 | `.git/` | the repository's settings and index; `.git/objects` is left out |
 | nested repositories | their files, and their `.git` without its objects, as for the workspace's own repository |
-| left out | files named like secrets, as in `final.diff` |
+| left out | files named like secrets, files Cupola cannot read and the contents of directories it cannot list, as in `final.diff` |
 | size limit | files stop being added once their total size reaches 2 GiB |
 | format | a tar archive compressed with zstd; `final_workspace.tar.gz` when zstd is missing |
 | failure | no archive is left behind, and `command_monitor.final_content.error` says why; it is still written when `final.diff` fails |
