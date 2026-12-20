@@ -24,6 +24,7 @@ class OracleExperimentRuns(TaskOracleExperimentRunsBase):
 			EinsumEvaluationCheck(
 				name="einsum_tree_evaluation",
 				logs=logs,
+				evaluation_dir=self.runtime_path("evaluation"),
 				reference_path=self.ref_path("workloads.ref.json"),
 			)
 		]

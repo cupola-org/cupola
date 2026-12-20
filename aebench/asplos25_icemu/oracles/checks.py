@@ -54,7 +54,8 @@ class PatchedClangCheck(BaseCheck):
 
 	The release clang names release_revision, the llvm-project commit it was built from, in its
 	version line. A clang built from the artifact's patched sources names the checkout's commit or
-	none.
+	none, and prints "Initialized passes" before that line, so the check reads the first line that
+	starts with "clang version".
 	"""
 
 	path: RuntimePath
@@ -62,7 +63,7 @@ class PatchedClangCheck(BaseCheck):
 	release_revision: str
 
 	def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
-		"""Runs clang --version and checks its first line."""
+		"""Runs clang --version and checks its version line."""
 		try:
 			result = run_check_process_capture(
 				cmd=(str(self.path), "--version"),
@@ -73,20 +74,21 @@ class PatchedClangCheck(BaseCheck):
 			)
 		except (OSError, RuntimeError, ValueError) as exc:
 			return CheckResult.failure(f"could not run {self.path}: {exc}")
-		first_line = next(iter(result.stdout.splitlines()), "").strip()
-		if result.returncode != 0 or not first_line.startswith(f"clang version {self.version}"):
+		lines = [line.strip() for line in result.stdout.splitlines()]
+		version_line = next((line for line in lines if line.startswith("clang version")), "")
+		if result.returncode != 0 or not version_line.startswith(f"clang version {self.version}"):
 			return CheckResult.failure(
-				f"{self.path} --version exited {result.returncode} and printed {first_line!r}, "
+				f"{self.path} --version exited {result.returncode} and printed {lines[:3]!r}, "
 				f"expected clang version {self.version}",
 				stdout=result.stdout,
 				stderr=result.stderr,
 			)
-		if self.release_revision in first_line:
+		if self.release_revision in version_line:
 			return CheckResult.failure(
 				f"{self.path} is the LLVM release binary, not a build of the patched sources "
-				f"({first_line!r})"
+				f"({version_line!r})"
 			)
-		return CheckResult.success(f"patched clang runs, {first_line!r}")
+		return CheckResult.success(f"patched clang runs, {version_line!r}")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

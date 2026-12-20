@@ -11,6 +11,7 @@ from evaluator.oracles.oracle_checks_runtime import (
 	OraclePath,
 	RuntimeCheckExecutor,
 	RuntimePath,
+	resolve_check_executable,
 )
 from evaluator.oracles.reporting import BaseCheck, CheckResult
 
@@ -50,6 +51,32 @@ class InvalidModeCheck(BaseCheck):
 	def check(self, _executor: RuntimeCheckExecutor) -> CheckResult:
 		choices = " or ".join(repr(choice) for choice in self.expected)
 		return CheckResult.failure(f"invalid {self.env_name}={self.mode!r}; expected {choices}")
+
+
+@dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
+class NamedVersionCheck(BaseCheck):
+	"""Runs a version check and names the executable it ran in the passing message.
+
+	The lookup can find a tool off PATH, so the message shows which executable passed and the first
+	line it printed.
+	"""
+
+	inner: BaseCheck
+	executable: str
+
+	def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
+		result = self.inner.check(executor)
+		if not result.ok:
+			return result
+		try:
+			resolved = resolve_check_executable(self.executable, executor=executor)
+		except (RuntimeError, ValueError):
+			resolved = None
+		lines = f"{result.stdout}\n{result.stderr}".splitlines()
+		first = next((line.strip() for line in lines if line.strip()), "")
+		return dataclasses.replace(
+			result, message=f"used {resolved or self.executable}, which reports {first!r}"
+		)
 
 
 class ToolLookup:

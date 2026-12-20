@@ -162,7 +162,8 @@ class LogMatchesMetricsCheck(BaseCheck):
 
 	The scripts print each result and append it to its metric file in the same run, so a log and
 	metric files from different runs, or written by hand, disagree. Only the thresholded line is
-	compared, since the bank-level Default RF line of Figure 12 is printed before it is recomputed.
+	compared, since both scripts print the bank-level Default RF line of Figures 12 and 13 before
+	they recompute it.
 
 	Attributes:
 		log_path: The figure's log.

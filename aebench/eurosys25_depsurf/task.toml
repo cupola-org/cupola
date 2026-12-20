@@ -39,7 +39,7 @@ expected_score = 4
 phases = ["env_setup", "artifact_build", "benchmark_prep", "experiment_runs"]
 score_mode = "phase_count"
 placeholder = false
-notes = "experiment_runs requires 80% of the cells of each LaTeX table to match refs/tables.ref.json, which was generated from the saved outputs of the table cells in the notebooks at the pinned commit, checks Tables 3, 5 and 7 against the intermediate data in output/ and the program counts of Table 8 against Table 7, and requires the pickles, figures and tables to have been written during the run."
+notes = "experiment_runs requires 80% of the cells of each LaTeX table to match refs/tables.ref.json, which was generated from the saved outputs of the table cells in the notebooks at the pinned commit and accepts both values for the four readahead cells of Table 7 and the eight Struct and Field cells of Table 8 they change, since a build of the pinned BCC gives readahead no struct or field dependencies, checks Tables 3, 5 and 7 against the intermediate data in output/ and the program counts of Table 8 against Table 7, and requires the pickles, figures and tables to have been written during the run."
 
 [upstream]
 source_type = "git"
