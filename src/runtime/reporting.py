@@ -123,7 +123,7 @@ def _write_jsonl(path: Path, records: Sequence[Any]) -> None:
 def write_run_report(report_path: Path, result: RunResult) -> None:
 	"""Writes the Markdown report for one run to report_path.
 
-	It lists the run's status with the agent's failure kind, its timings, runtime and agent. When
+	It lists the run's status with the agent's failure cause, its timings, runtime and agent. When
 	the command monitor recorded them, it adds sections for the artifact files, the container
 	system files, the workdir snapshots and the file events. The report ends with the run's error, if there is one, and the agent's last
 	message as its summary.
@@ -229,13 +229,13 @@ def write_run_report(report_path: Path, result: RunResult) -> None:
 
 
 def status_text(status: str, result: RunResult) -> str:
-	"""The status in backticks, followed by the agent's failure kind when it exited with one.
+	"""The status in backticks, followed by the agent's failure cause when it exited with one.
 
 	For example "`error` (agent failure `usage_limit`)".
 	"""
 	failure = result.agent.failure
 	text = f"`{status}`"
-	return f"{text} (agent failure `{failure.kind.value}`)" if failure is not None else text
+	return f"{text} (agent failure `{failure.cause.value}`)" if failure is not None else text
 
 
 def file_events_status(info: FileEventsInfo) -> str:

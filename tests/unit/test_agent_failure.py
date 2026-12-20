@@ -11,7 +11,7 @@ import pytest
 
 from models import (
 	AgentFailure,
-	AgentFailureKind,
+	AgentFailureCause,
 	AgentResult,
 	PromptProfile,
 	RunResult,
@@ -63,43 +63,43 @@ _ALLOWED = (
 
 
 @pytest.mark.parametrize(
-	("trace_format", "log", "kind", "message"),
+	("trace_format", "log", "cause", "message"),
 	[
 		(
 			TraceFormat.CODEX,
 			_codex_failed("You’ve hit your usage limit. Upgrade to Pro or try again at 2:38 PM."),
-			AgentFailureKind.USAGE_LIMIT,
+			AgentFailureCause.USAGE_LIMIT,
 			"You’ve hit your usage limit. Upgrade to Pro or try again at 2:38 PM.",
 		),
 		(
 			TraceFormat.CODEX,
 			_codex_failed("Selected model is at capacity. Please try a different model."),
-			AgentFailureKind.PROVIDER_CAPACITY,
+			AgentFailureCause.PROVIDER_CAPACITY,
 			"Selected model is at capacity. Please try a different model.",
 		),
 		(
 			TraceFormat.CODEX,
 			_codex_failed("This request has been flagged for possible cybersecurity risk."),
-			AgentFailureKind.SAFETY_FILTER,
+			AgentFailureCause.SAFETY_FILTER,
 			"This request has been flagged for possible cybersecurity risk.",
 		),
 		(
 			TraceFormat.CODEX,
 			_codex_failed("stream disconnected before completion"),
-			AgentFailureKind.AGENT_ERROR,
+			AgentFailureCause.AGENT_ERROR,
 			"stream disconnected before completion",
 		),
 		(
 			TraceFormat.CLAUDE_CODE,
 			_REJECTED + _claude_result(is_error=True, result="You've hit your limit, resets 3pm"),
-			AgentFailureKind.USAGE_LIMIT,
+			AgentFailureCause.USAGE_LIMIT,
 			"You've hit your limit, resets 3pm",
 		),
 		# Killed while rate limited, so there is no result event.
 		(
 			TraceFormat.CLAUDE_CODE,
 			_CLAUDE_LOG.rsplit('{"type":"result"', 1)[0] + _REJECTED,
-			AgentFailureKind.USAGE_LIMIT,
+			AgentFailureCause.USAGE_LIMIT,
 			"rate limit rejected (five_hour), resets at 2026-12-19T14:20:00Z",
 		),
 		(
@@ -107,7 +107,7 @@ _ALLOWED = (
 			_claude_result(
 				is_error=True, result="API Error: Repeated server errors", api_error_status=529
 			),
-			AgentFailureKind.PROVIDER_CAPACITY,
+			AgentFailureCause.PROVIDER_CAPACITY,
 			"API Error: Repeated server errors",
 		),
 		(
@@ -115,13 +115,13 @@ _ALLOWED = (
 			_claude_result(
 				is_error=True, result="Unable to respond to this request", stop_reason="refusal"
 			),
-			AgentFailureKind.SAFETY_FILTER,
+			AgentFailureCause.SAFETY_FILTER,
 			"Unable to respond to this request",
 		),
 		(
 			TraceFormat.CLAUDE_CODE,
 			_claude_result(is_error=True, subtype="error_max_turns"),
-			AgentFailureKind.AGENT_ERROR,
+			AgentFailureCause.AGENT_ERROR,
 			"error_max_turns",
 		),
 	],
@@ -137,14 +137,14 @@ _ALLOWED = (
 		"claude-agent_error",
 	],
 )
-def test_agent_log_gives_the_failure_kind_and_message(
-	tmp_path: Path, trace_format: TraceFormat, log: str, kind: AgentFailureKind, message: str
+def test_agent_log_gives_the_failure_cause_and_message(
+	tmp_path: Path, trace_format: TraceFormat, log: str, cause: AgentFailureCause, message: str
 ) -> None:
 	path = tmp_path / "runner_output.log"
 	path.write_text(log, encoding="utf-8")
 
 	assert read_agent_log(path, trace_format, {}).failure == AgentFailure(
-		kind=kind, message=message
+		cause=cause, message=message
 	)
 
 
@@ -216,7 +216,7 @@ def test_runner_records_the_failure_and_the_error_names_it(tmp_path: Path) -> No
 	result = _run(tmp_path, runtime)
 
 	assert result.failure == AgentFailure(
-		kind=AgentFailureKind.USAGE_LIMIT, message="You've hit your usage limit."
+		cause=AgentFailureCause.USAGE_LIMIT, message="You've hit your usage limit."
 	)
 	assert agent_exit_error(result) == (
 		"agent exited with code 1 (usage_limit): You've hit your usage limit."
@@ -229,7 +229,7 @@ def test_runner_records_an_unknown_failure_when_the_log_gives_no_reason(tmp_path
 
 	result = _run(tmp_path, runtime)
 
-	assert result.failure == AgentFailure(kind=AgentFailureKind.UNKNOWN)
+	assert result.failure == AgentFailure(cause=AgentFailureCause.UNKNOWN)
 	assert agent_exit_error(result) == "agent exited with code 1 (unknown)"
 
 
@@ -240,7 +240,7 @@ def test_runner_records_a_timeout(tmp_path: Path) -> None:
 	result = _run(tmp_path, runtime)
 
 	assert result.exit_code == 124
-	assert result.failure == AgentFailure(kind=AgentFailureKind.TIMEOUT)
+	assert result.failure == AgentFailure(cause=AgentFailureCause.TIMEOUT)
 
 
 def test_runner_records_no_failure_for_a_zero_exit_code(tmp_path: Path) -> None:
@@ -253,9 +253,9 @@ def test_runner_records_no_failure_for_a_zero_exit_code(tmp_path: Path) -> None:
 	assert agent_exit_error(result) == "agent exited with code 0"
 
 
-def test_report_shows_the_failure_kind_next_to_the_status(tmp_path: Path) -> None:
+def test_report_shows_the_failure_cause_next_to_the_status(tmp_path: Path) -> None:
 	now = datetime.now(timezone.utc)
-	failure = AgentFailure(kind=AgentFailureKind.USAGE_LIMIT, message="You've hit your limit.")
+	failure = AgentFailure(cause=AgentFailureCause.USAGE_LIMIT, message="You've hit your limit.")
 	agent = AgentResult(model="test-model", exit_code=1, failure=failure)
 	result = RunResult(
 		id="test",

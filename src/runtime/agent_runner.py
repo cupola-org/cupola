@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from constants import AGENT_FAILURE_MESSAGE_MAX_CHARS, AGENT_SUMMARY_MAX_CHARS
-from models import AgentFailure, AgentFailureKind, AgentResult
+from models import AgentFailure, AgentFailureCause, AgentResult
 from trace_viewer.exporter import (
 	final_text,
 	redact_secrets,
@@ -93,7 +93,7 @@ _TIMEOUT_EXIT_CODES = frozenset({124, 137})
 # an agent_error.
 _FAILURE_PATTERNS = (
 	(
-		AgentFailureKind.USAGE_LIMIT,
+		AgentFailureCause.USAGE_LIMIT,
 		re.compile(
 			r"usage limit|hit your (usage )?limit|(hour|weekly|daily|monthly) limit|"
 			r"rate.?limit|quota|too many requests|credit balance|out of credits|"
@@ -102,22 +102,22 @@ _FAILURE_PATTERNS = (
 		),
 	),
 	(
-		AgentFailureKind.PROVIDER_CAPACITY,
+		AgentFailureCause.PROVIDER_CAPACITY,
 		re.compile(
 			r"at capacity|overloaded|server is busy|temporarily unavailable|service unavailable",
 			re.IGNORECASE,
 		),
 	),
 	(
-		AgentFailureKind.SAFETY_FILTER,
+		AgentFailureCause.SAFETY_FILTER,
 		re.compile(r"cybersecurity|flagged|usage polic|content polic|safety|violat", re.IGNORECASE),
 	),
 )
-# Claude Code's api_error_status values that name a failure kind.
-_HTTP_STATUS_KINDS = {
-	429: AgentFailureKind.USAGE_LIMIT,
-	503: AgentFailureKind.PROVIDER_CAPACITY,
-	529: AgentFailureKind.PROVIDER_CAPACITY,
+# Claude Code's api_error_status values that name a failure cause.
+_HTTP_STATUS_CAUSES = {
+	429: AgentFailureCause.USAGE_LIMIT,
+	503: AgentFailureCause.PROVIDER_CAPACITY,
+	529: AgentFailureCause.PROVIDER_CAPACITY,
 }
 
 
@@ -303,10 +303,10 @@ def run_agent(
 	failure: AgentFailure | None = None
 	if timed_out and exit_code != 0:
 		failure = AgentFailure(
-			kind=AgentFailureKind.TIMEOUT, message=log.failure.message if log.failure else None
+			cause=AgentFailureCause.TIMEOUT, message=log.failure.message if log.failure else None
 		)
 	elif exit_code != 0:
-		failure = log.failure or AgentFailure(kind=AgentFailureKind.UNKNOWN)
+		failure = log.failure or AgentFailure(cause=AgentFailureCause.UNKNOWN)
 	return AgentResult(
 		model=model,
 		exit_code=exit_code,
@@ -320,13 +320,13 @@ def run_agent(
 def agent_exit_error(result: AgentResult) -> str:
 	"""Returns the run's error text for an agent that exited with a nonzero code.
 
-	It names the failure kind and quotes its message, such as
+	It names the failure cause and quotes its message, such as
 	"agent exited with code 1 (usage_limit): You've hit your usage limit.".
 	"""
 	text = f"agent exited with code {result.exit_code}"
 	if result.failure is None:
 		return text
-	text += f" ({result.failure.kind.value})"
+	text += f" ({result.failure.cause.value})"
 	return f"{text}: {result.failure.message}" if result.failure.message else text
 
 
@@ -356,11 +356,11 @@ def _logged_failure(lines: Sequence[str], secrets: Mapping[str, str]) -> AgentFa
 
 	The failure is the last Codex or ZCode turn.failed, or Claude Code result with is_error,
 	unless a later turn or result succeeded. Without one, it is the last error event, which Codex
-	and DSH write. The kind comes from _FAILURE_PATTERNS, then from Claude Code's
+	and DSH write. The cause comes from _FAILURE_PATTERNS, then from Claude Code's
 	api_error_status and refusal stop reason. A Claude Code rate_limit_event whose status is not
 	allowed makes an unmatched or missing failure a usage_limit.
 	"""
-	final: tuple[str, AgentFailureKind | None] | None = None
+	final: tuple[str, AgentFailureCause | None] | None = None
 	error_message: str | None = None
 	rate_limit: str | None = None
 	for raw_line in lines:
@@ -383,22 +383,22 @@ def _logged_failure(lines: Sequence[str], secrets: Mapping[str, str]) -> AgentFa
 			rate_limit = _rate_limit_failure(_as_dict(payload.get("rate_limit_info")))
 
 	message, hint = final if final is not None else (error_message, None)
-	kind = _failure_kind(message, hint) if message else None
-	if rate_limit is not None and kind in {None, AgentFailureKind.AGENT_ERROR}:
-		kind = AgentFailureKind.USAGE_LIMIT
+	cause = _failure_cause(message, hint) if message else None
+	if rate_limit is not None and cause in {None, AgentFailureCause.AGENT_ERROR}:
+		cause = AgentFailureCause.USAGE_LIMIT
 		message = message or rate_limit
-	if kind is None:
+	if cause is None:
 		return None
-	return AgentFailure(kind=kind, message=_short_message(message or "", secrets))
+	return AgentFailure(cause=cause, message=_short_message(message or "", secrets))
 
 
-def _claude_result_failure(payload: Mapping[str, Any]) -> tuple[str, AgentFailureKind | None]:
-	"""The message and the kind its status suggests, for a Claude Code result with is_error."""
+def _claude_result_failure(payload: Mapping[str, Any]) -> tuple[str, AgentFailureCause | None]:
+	"""The message and the cause its status suggests, for a Claude Code result with is_error."""
 	message = str(payload.get("result") or payload.get("subtype") or "result is an error")
 	if payload.get("stop_reason") == "refusal":
-		return message, AgentFailureKind.SAFETY_FILTER
+		return message, AgentFailureCause.SAFETY_FILTER
 	status = payload.get("api_error_status")
-	return message, _HTTP_STATUS_KINDS.get(status) if isinstance(status, int) else None
+	return message, _HTTP_STATUS_CAUSES.get(status) if isinstance(status, int) else None
 
 
 def _rate_limit_failure(info: Mapping[str, Any]) -> str | None:
@@ -419,11 +419,11 @@ def _rate_limit_failure(info: Mapping[str, Any]) -> str | None:
 	return text
 
 
-def _failure_kind(message: str, hint: AgentFailureKind | None) -> AgentFailureKind:
-	for kind, pattern in _FAILURE_PATTERNS:
+def _failure_cause(message: str, hint: AgentFailureCause | None) -> AgentFailureCause:
+	for cause, pattern in _FAILURE_PATTERNS:
 		if pattern.search(message):
-			return kind
-	return hint or AgentFailureKind.AGENT_ERROR
+			return cause
+	return hint or AgentFailureCause.AGENT_ERROR
 
 
 def _short_message(message: str, secrets: Mapping[str, str]) -> str | None:

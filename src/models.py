@@ -321,7 +321,7 @@ class PromptBundle(_Model):
 	initial_prompt: str
 
 
-class AgentFailureKind(str, Enum):
+class AgentFailureCause(str, Enum):
 	"""Why an agent exited with a nonzero code, as its log or the time limit shows."""
 
 	# The account's usage limit, quota or rate limit.
@@ -330,7 +330,7 @@ class AgentFailureKind(str, Enum):
 	PROVIDER_CAPACITY = "provider_capacity"
 	# The provider refused or flagged the request, such as for cybersecurity risk.
 	SAFETY_FILTER = "safety_filter"
-	# The harness reported an error that none of the other kinds matches.
+	# The harness reported an error that none of the other causes matches.
 	AGENT_ERROR = "agent_error"
 	# The run's time limit stopped the agent.
 	TIMEOUT = "timeout"
@@ -339,7 +339,7 @@ class AgentFailureKind(str, Enum):
 
 
 class AgentFailure(_Model):
-	kind: AgentFailureKind
+	cause: AgentFailureCause
 	# The provider's or harness's message, on one line, redacted and cut short, or None when the
 	# log has none.
 	message: str | None = None

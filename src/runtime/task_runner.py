@@ -348,7 +348,7 @@ class _TaskRunner:
 		"""Runs the agent, stops its container and captures what the monitors recorded.
 
 		The monitors stop and the support directory is cleared when the agent fails too. A nonzero
-		exit code is written to error, with the failure kind and message run_agent found. With commit_before_oracle, a Docker run takes the Docker
+		exit code is written to error, with the failure cause and message run_agent found. With commit_before_oracle, a Docker run takes the Docker
 		snapshot after the capture. It does nothing when an earlier step failed, and records
 		failures and interrupts as prepare_task does.
 		"""
