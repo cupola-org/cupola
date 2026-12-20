@@ -10,11 +10,11 @@ they fail when a field of `commands.jsonl` or a line kind of
 
 When you run a task, Cupola writes its files to two directories under the
 task-runs directory (`~/.cache/cupola/task-runs` by default), and `cupola task
-noop --all` adds a third.
+noop --all` adds a third outside it.
 
 - the **run directory**, `<task-runs-dir>/<task>/<start time>/`, or the directory you pass with `--save-path`
 - the **monitor directory**, `<task-runs-dir>/<task>/monitor/<run token>/`, only when you use `cupola task monitor` or pass `--trajectory-audit`
-- the **noop directory**, `<task-runs-dir>/noop/<start time>/`, only when you use `cupola task noop --all`, named by the time the command started, so it sorts before the runs it summarizes
+- the **noop directory**, `~/.cache/cupola/noop/<start time>/`, only when you use `cupola task noop --all`, named by the time the command started and kept out of the task-runs directory, so that nothing which lists runs takes `noop` for a task
 
 Three programs write most of the monitor directory, namely (1) the **broker**,
 which runs on the host and records each shell the agent starts, (2) the **shell

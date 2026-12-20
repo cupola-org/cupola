@@ -43,6 +43,7 @@ def test_noop_all_scores_the_mock_task_in_docker(
 		encoding="utf-8",
 	)
 	monkeypatch.setenv("CUPOLA_EPHEMERAL_WORKSPACE_ROOT", str(tmp_path / "workspaces"))
+	monkeypatch.setenv("HOME", str(tmp_path / "home"))
 	monkeypatch.chdir(project)
 
 	assert cli_main(["task", "noop", "--all"]) == 0
@@ -51,7 +52,8 @@ def test_noop_all_scores_the_mock_task_in_docker(
 	assert "                task  ev  ab  bp  er  total\n" in out
 	assert "       mock_apt_task   1   1   1   1      4\n" in out
 	csv_path = Path(out.rstrip().rsplit("Summary: ", 1)[1])
-	assert csv_path.parent.parent == project / "task-runs" / "noop"
+	assert csv_path.parent.parent == tmp_path / "home" / ".cache" / "cupola" / "noop"
+	assert sorted(path.name for path in (project / "task-runs").iterdir()) == ["mock_apt_task"]
 	assert csv_path.read_text(encoding="utf-8").splitlines()[1] == "mock_apt_task,1,1,1,1,4"
 
 	run_dir = Path(out.split("Output: ", 1)[1].splitlines()[0])

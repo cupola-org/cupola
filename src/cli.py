@@ -693,7 +693,7 @@ def _task_noop_all(context: AppState, *, keep_image: bool) -> int:
 				on_output_dir=_output_dir_made,
 			)
 		)
-	path = summary_path(state.config.resolve_task_runs_dir(state.root), started)
+	path = summary_path(started)
 	write_summary_csv(rows, path)
 	print()
 	print(render_table(rows), end="")

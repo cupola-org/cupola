@@ -128,10 +128,13 @@ def test_csv_has_full_names_and_error_rows(tmp_path: Path) -> None:
 	)
 
 
-def test_summary_goes_under_the_task_runs_directory(tmp_path: Path) -> None:
+def test_summary_goes_to_the_cache_outside_the_task_runs_directory(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	monkeypatch.setenv("HOME", str(tmp_path))
 	started = datetime(2026, 12, 20, 4, 5, 6, 7, tzinfo=timezone.utc)
-	assert summary_path(tmp_path, started) == (
-		tmp_path / "noop" / "2026-12-20_04-05-06_000007" / "noop_summary.csv"
+	assert summary_path(started) == (
+		tmp_path / ".cache" / "cupola" / "noop" / "2026-12-20_04-05-06_000007" / "noop_summary.csv"
 	)
 
 

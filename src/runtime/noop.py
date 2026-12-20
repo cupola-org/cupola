@@ -15,13 +15,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from config import AppState
-from constants import NOOP_AGENT, ORACLE_RESULT_FILENAME, OraclePhaseName
+from constants import NOOP_AGENT, NOOP_SUMMARY_ROOT, ORACLE_RESULT_FILENAME, OraclePhaseName
 from evaluator.authoring.validate import validate_task_bundle
 from evaluator.loader import load_task_spec
 from evaluator.registry import TaskListing, list_tasks
 from models import RunOptions, RuntimeMode
 from project_config import ProjectState
-from utils import safe_name
 
 from .task_runner import run_task
 from .tasks import run_config_from_manifest
@@ -111,10 +110,13 @@ def write_summary_csv(rows: Sequence[NoopRow], path: Path) -> None:
 				writer.writerow([row.task, *row.scores, row.total])
 
 
-def summary_path(runs_root: Path, started: datetime) -> Path:
-	"""Returns <task-runs-dir>/noop/<start time>/noop_summary.csv, named like a run directory."""
+def summary_path(started: datetime) -> Path:
+	"""Returns ~/.cache/cupola/noop/<start time>/noop_summary.csv, the time named like a run directory.
+
+	It is outside the task-runs directory, so nothing that lists runs takes noop for a task.
+	"""
 	stamp = started.astimezone(timezone.utc).strftime("%Y-%m-%d_%H-%M-%S_%f")
-	return runs_root / safe_name(NOOP_AGENT) / stamp / NOOP_SUMMARY_FILENAME
+	return Path(NOOP_SUMMARY_ROOT).expanduser() / stamp / NOOP_SUMMARY_FILENAME
 
 
 def noop_options(task_dir: Path, *, keep_image: bool) -> RunOptions:
