@@ -12,7 +12,7 @@ import subprocess
 import sys
 import uuid
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -142,6 +142,9 @@ class DockerRuntime:
 	saved_image_deleted: bool = False
 	snapshot_failed: bool = False
 	workspace_in_snapshot: bool = False
+	# The IDs of the images docker commit made for the snapshot, which are Cupola's own and not
+	# what the agent left on the host daemon.
+	committed_images: list[str] = field(default_factory=list)
 	path_separator: str = ":"
 
 	def _docker_run_command(self, session: RunSession) -> list[str]:
@@ -348,6 +351,7 @@ class DockerRuntime:
 			)
 
 		self.saved_image = tag
+		self.committed_images.append(result.stdout.strip())
 		self.snapshot_failed = False
 		logger.info("committed docker container %s to %s", self.container_id, tag)
 		if session.run_spec.runtime.include_workspace_in_snapshot:
@@ -399,7 +403,7 @@ class DockerRuntime:
 				f"{session.host_workspace}/.",
 				f"{container}:{session.runtime_workspace}",
 			)
-			docker("commit", container, tag)
+			self.committed_images.append(docker("commit", container, tag))
 		finally:
 			subprocess.run(["docker", "rm", "-f", container], capture_output=True, check=False)
 		self.workspace_in_snapshot = True

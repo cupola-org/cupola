@@ -52,6 +52,7 @@ table describe the files in the same order.
 | 23 | `final_workspace.tar.zst` | monitor | after the container stops | the whole workspace as the agent left it |
 | 24 | `oracle_rescore_<time>.json` | run | when you run `cupola task oracle --run` | the oracle's verdict on the run again, in the run's saved image |
 | 25 | `noop_summary.csv` | noop | after the last run of `cupola task noop --all` | the oracle phases that passed in each task when the agent did nothing |
+| 26 | `host_docker_leftovers.json` | run | after the oracle, when the task sets `docker = true` | the containers and images that appeared on the host Docker daemon during the run, and whether Cupola removed them |
 
 Files 21 to 23 exist only if the workspace is a git repository with at least
 one commit, file 24 exists once for each rescore, and file 25 once for each
@@ -239,6 +240,15 @@ One JSON object per line, and one line for each run written to this directory.
 | `command_monitor.file_events.raw_path` | the path of `file_events.raw.tsv` |
 | `command_monitor.file_events.events` | the number of file opens and program starts recorded |
 | `command_monitor.file_events.lost` | events the kernel dropped |
+| `host_docker` | a summary of `host_docker_leftovers.json`; null when the task does not set `docker = true` in `[run.artifact_requirements]`, when the agent never started, and in older runs |
+| `host_docker.record_path` | the path of `host_docker_leftovers.json` |
+| `host_docker.containers` | the number of containers that appeared on the host Docker daemon during the run, other than Cupola's own |
+| `host_docker.running_containers` | of those, the number still running after the oracle |
+| `host_docker.images` | the number of images that appeared on the host Docker daemon during the run, other than Cupola's own |
+| `host_docker.cleanup` | whether `--cleanup-host-docker` asked Cupola to remove them |
+| `host_docker.removed_containers` | the number of those containers Cupola removed; 0 without `--cleanup-host-docker` |
+| `host_docker.removed_images` | the number of those images Cupola removed; 0 without `--cleanup-host-docker` |
+| `host_docker.error` | why the daemon could not be listed, in which case the counts are 0; null when it was |
 | `error` | what went wrong in the run, e.g. `agent exited with code 1 (usage_limit): You've hit your usage limit...` when the agent failed; null when nothing did |
 
 Each part of `command_monitor` is null if its record is missing.
@@ -274,6 +284,7 @@ Each part of `command_monitor` is null if its record is missing.
 | `## Container System Files` | counts from `system_files_diff.json` |
 | `## Workdir Snapshots` | with `--workdir-snapshots`: the snapshot counts and paths |
 | `## File Events` | the eBPF recorder's status, event count and lost events |
+| `## Host Docker` | when the task sets `docker = true`: the counts of `host_docker` in `result.jsonl` and the path of `host_docker_leftovers.json` |
 | `## Error` | the run's `error`, when there was one |
 | `## Agent Summary` | the agent's last message, `agent.output` in `result.jsonl` |
 
@@ -637,6 +648,41 @@ in the order of `cupola task list` (see
 | `task` | the task ID, in full |
 | `env_setup`, `artifact_build`, `benchmark_prep`, `experiment_runs` | 1 when the phase passed in the run's `oracle_result.json`, 0 otherwise; empty when the run could not happen |
 | `total` | the sum of the four phases, or `error` when the run could not happen, e.g., when the artifact could not be cloned |
+
+### 26. `host_docker_leftovers.json`
+
+A task that sets `docker = true` in `[run.artifact_requirements]` gives the
+agent the host Docker socket, so the containers it starts and the images it
+builds stay on the host daemon after its own container is removed. Cupola lists
+the daemon's containers (`docker ps -a`) and images (`docker images`) right
+before the agent starts and again after the oracle, and this file holds the
+new ones. It leaves out Cupola's own, namely the run's container
+(`run-<random>`), the oracle's check containers (`check-<time>`), the eBPF
+recorder's container (`trace-<number>`) and the images `run-snapshots:<random>`
+and `ebpf-recorder:<digest>`, from this run or another on the same daemon. Since
+another run on the same daemon can also create containers and images in that
+time, the file can list theirs too, which is why Cupola removes them only with
+`--cleanup-host-docker`.
+
+| Field | What it means |
+| --- | --- |
+| `listed_before_at` | when Cupola listed the daemon, right before the agent started (UTC) |
+| `listed_after_at` | when Cupola listed it again, after the oracle (UTC) |
+| `cleanup` | whether `--cleanup-host-docker` asked Cupola to remove them |
+| `error` | why `docker ps` or `docker images` failed, in which case both lists are empty; null when they worked |
+| `containers` | one entry per new container, in the order `docker ps` lists them |
+| `containers[].id` | the container's full ID |
+| `containers[].name` | its name, e.g. `koala-repro` |
+| `containers[].image` | the image it started from, as `docker ps` shows it |
+| `containers[].state` | its state after the oracle, e.g. `running`, `exited` or `created` |
+| `containers[].running` | whether it was still running after the oracle |
+| `containers[].removed` | whether `docker rm -f` removed it |
+| `containers[].remove_error` | why removing it failed; null when it worked or was not tried |
+| `images` | one entry per new image, newest first, as `docker images` lists them |
+| `images[].id` | the image's full ID |
+| `images[].tags` | its `repository:tag` names; empty for an untagged image |
+| `images[].removed` | whether `docker rmi` removed it, by its ID or, when it has several tags, by those |
+| `images[].remove_error` | why removing it failed; null when it worked or was not tried |
 
 ## commands.jsonl
 

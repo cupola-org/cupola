@@ -18,13 +18,14 @@ from pathlib import Path
 from typing import cast
 
 from config import AppState
-from constants import RUN_METADATA_BASENAME
+from constants import HOST_DOCKER_LEFTOVERS_BASENAME, RUN_METADATA_BASENAME
 from evaluator import artifact_dir_for
 from evaluator.loader import load_task_spec
 from evaluator.oracles.discovery import discover_oracle_classes
 from models import (
 	AgentResult,
 	CommandMonitorInfo,
+	HostDockerInfo,
 	OracleFailureMode,
 	OracleResult,
 	OracleStatus,
@@ -56,7 +57,8 @@ from .agent_runner import (
 	run_agent,
 )
 from .agents import AgentConfigError, AgentDefinition, load_agent, resolve_secrets
-from .backend import BenchRuntime, get_runtime
+from .backend import BenchRuntime, DockerRuntime, get_runtime
+from .host_docker import DaemonListing, list_daemon, record_leftovers
 from .monitors.base import AgentSetup, Monitor
 from .monitors.cush.monitor import ShellMonitor
 from .monitors.cush.recorder import WorkdirSnapshotTarget
@@ -120,6 +122,8 @@ class _TaskRunner:
 		self.monitor_dir: Path | None = None
 		self.monitor_info: CommandMonitorInfo | None = None
 		self.task_context = ""
+		# The host Docker daemon before the agent started, for a task that gives it the socket.
+		self.host_docker_before: DaemonListing | None = None
 
 		self.error: str | None = None
 		self.interrupted: KeyboardInterrupt | SystemExit | None = None
@@ -365,6 +369,8 @@ class _TaskRunner:
 		session = cast(RunSession, self.session)
 
 		try:
+			if self.run_config.artifact_requirements.docker:
+				self.host_docker_before = list_daemon()
 			self.agent_started = datetime.now(timezone.utc)
 			try:
 				self.agent_result = run_agent(
@@ -499,7 +505,8 @@ class _TaskRunner:
 	def finalize(self) -> TaskRunResult:
 		"""Saves the run's results, cleans up, and returns the TaskRunResult.
 
-		It appends the RunResult to result.jsonl and writes task_result.json and the task report. An
+		It appends the RunResult to result.jsonl and writes task_result.json and the task report,
+		and for a task that uses the host Docker daemon, host_docker_leftovers.json first. An
 		interrupted run writes none of them, and its interrupt is raised again after the cleanup.
 		With --cleanup-workspace the workspace is deleted, unless it holds workdir snapshots, the
 		Docker snapshot failed, or the run failed and CUPOLA_PRESERVE_FAILED_WORKSPACE is set.
@@ -518,6 +525,7 @@ class _TaskRunner:
 				)
 			raise self.interrupted
 
+		host_docker = self._host_docker_leftovers()
 		finished = datetime.now(timezone.utc)
 		runtime_info = (
 			self.runtime.runtime_result(self.session)
@@ -542,6 +550,7 @@ class _TaskRunner:
 			self.agent_finished,
 			self.error,
 			self.monitor_info,
+			host_docker,
 		)
 		task_result = TaskRunResult(
 			status=_task_status(run_result, self.oracle_result),
@@ -578,6 +587,26 @@ class _TaskRunner:
 	def _run_image(self) -> str:
 		"""Returns the image a Docker run of this task starts from, also used to clean up as root."""
 		return self.run_config.runtime.image or self.context.settings.default_docker_image
+
+	def _host_docker_leftovers(self) -> HostDockerInfo | None:
+		"""Records what the run left on the host Docker daemon, and returns its counts.
+
+		It runs after the oracle and after Cupola removed its own container, and removes the
+		leftovers with --cleanup-host-docker. None when the daemon was not listed before the agent
+		started.
+		"""
+		if self.host_docker_before is None:
+			return None
+		runtime = self.runtime
+		own_ids: set[str | None] = set()
+		if isinstance(runtime, DockerRuntime):
+			own_ids = {runtime.container_id, runtime.last_container_id, *runtime.committed_images}
+		return record_leftovers(
+			self.host_docker_before,
+			self.output_dir / HOST_DOCKER_LEFTOVERS_BASENAME,
+			cleanup=self.options.cleanup_host_docker,
+			own_ids=frozenset(item for item in own_ids if item),
+		)
 
 	def _btrfs_workspace_root(self) -> Path:
 		"""Returns where workdir-snapshot workspaces go, $CUPOLA_BTRFS_WORKSPACE_ROOT."""
@@ -852,6 +881,7 @@ def _run_result(
 	agent_finished: datetime,
 	error: str | None,
 	monitor: CommandMonitorInfo | None = None,
+	host_docker: HostDockerInfo | None = None,
 ) -> RunResult:
 	return RunResult(
 		id=task_id,
@@ -871,6 +901,7 @@ def _run_result(
 		trace_format=agent.config.trace_format.value,
 		agent=agent_result,
 		command_monitor=monitor,
+		host_docker=host_docker,
 		error=error,
 	)
 

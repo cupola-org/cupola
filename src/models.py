@@ -453,6 +453,58 @@ class CommandMonitorInfo(_Model):
 	file_events: FileEventsInfo | None = None
 
 
+class HostDockerContainer(_Model):
+	"""A container that appeared on the host Docker daemon during the run."""
+
+	id: str
+	name: str
+	image: str
+	# Docker's state, such as running, exited or created.
+	state: str
+	running: bool
+	removed: bool = False
+	# Why docker rm failed, or None.
+	remove_error: str | None = None
+
+
+class HostDockerImage(_Model):
+	"""An image that appeared on the host Docker daemon during the run."""
+
+	id: str
+	# The repository:tag names, empty for an untagged image.
+	tags: list[str] = Field(default_factory=list)
+	removed: bool = False
+	# Why docker rmi failed, or None.
+	remove_error: str | None = None
+
+
+class HostDockerLeftovers(_Model):
+	"""What host_docker_leftovers.json holds, for a task that gives the agent the Docker socket."""
+
+	# When the daemon was listed, before the agent started and after the oracle.
+	listed_before_at: datetime | None = None
+	listed_after_at: datetime | None = None
+	# Whether --cleanup-host-docker asked to remove them.
+	cleanup: bool = False
+	# Why the daemon could not be listed, in which case containers and images are empty.
+	error: str | None = None
+	containers: list[HostDockerContainer] = Field(default_factory=list)
+	images: list[HostDockerImage] = Field(default_factory=list)
+
+
+class HostDockerInfo(_Model):
+	"""The counts of host_docker_leftovers.json that RunResult keeps."""
+
+	record_path: str
+	containers: int = 0
+	running_containers: int = 0
+	images: int = 0
+	cleanup: bool = False
+	removed_containers: int = 0
+	removed_images: int = 0
+	error: str | None = None
+
+
 class RunResult(_Model):
 	id: str
 	status: RunStatus
@@ -471,6 +523,9 @@ class RunResult(_Model):
 	trace_format: str | None = None
 	agent: AgentResult
 	command_monitor: CommandMonitorInfo | None = None
+	# What the run left on the host Docker daemon. None when the task does not set
+	# artifact_requirements.docker, when the agent never started, and in older runs.
+	host_docker: HostDockerInfo | None = None
 	error: str | None = None
 
 	@property
@@ -518,6 +573,9 @@ class RunOptions(_Model):
 	file_events: FileEventsMode = "filtered"
 	trajectory_audit: bool = False
 	oracle_fail_fast: bool = False
+	# Remove what the run left on the host Docker daemon, for a task that sets
+	# artifact_requirements.docker. Without it, the leftovers are only recorded.
+	cleanup_host_docker: bool = False
 
 
 class UpstreamSourceType(str, Enum):
