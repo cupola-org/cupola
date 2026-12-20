@@ -261,9 +261,7 @@ def run_agent(
 		or the host stopped the agent, or else the last failure in the log, or unknown.
 	"""
 	reasoning_effort = agent.config.reasoning_effort
-	_write_private(
-		host_support_dir / SUPPORT_SUBDIR / PROMPT_FILE, _prompt_for_agent(agent, prompt)
-	)
+	_write_private(host_support_dir / SUPPORT_SUBDIR / PROMPT_FILE, prompt_for_agent(agent, prompt))
 	env = _agent_env(
 		agent,
 		model=model,
@@ -507,14 +505,10 @@ def clear_agent_support_dir(runtime: BenchRuntime, runtime_support_dir: str) -> 
 		)
 
 
-def agent_prompt_append(agent: AgentDefinition) -> str | None:
-	"""Returns the prompt_append of the agent's agent.toml as the agent gets it, or None if empty."""
-	return (agent.config.prompt_append or "").strip() or None
-
-
-def _prompt_for_agent(agent: AgentDefinition, prompt: str) -> str:
-	append = agent_prompt_append(agent)
-	if append is None:
+def prompt_for_agent(agent: AgentDefinition, prompt: str) -> str:
+	"""Returns the text the agent gets, the prompt followed by its agent.toml's prompt_append."""
+	append = (agent.config.prompt_append or "").strip()
+	if not append:
 		return prompt
 	return f"{prompt.rstrip()}\n\n{append}"
 

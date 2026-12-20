@@ -30,7 +30,7 @@ def test_the_prompt_file_holds_what_the_agent_received(
 	(agent_dir / "agent.toml").write_text(toml, encoding="utf-8")
 	received_path = tmp_path / "received.txt"
 	(agent_dir / "agent.sh").write_text(
-		f"printf '%s' \"$PROMPT\" > '{received_path}'\n", encoding="utf-8"
+		f"cp \"$AGENT_SUPPORT_DIR/support/prompt.txt\" '{received_path}'\n", encoding="utf-8"
 	)
 	state = load_project_config(project)
 	context = AppState(project_state=state, settings=resolve_settings(state))
@@ -43,8 +43,6 @@ def test_the_prompt_file_holds_what_the_agent_received(
 		save_path=output_dir,
 	)
 
-	saved = next(output_dir.glob("run_prompt_*.md")).read_text(encoding="utf-8")
-	assert ("## Agent Append" in saved) == (append is not None)
-	body = saved.split("## System Prompt\n\n", 1)[1]
-	body = body.replace("## Initial Prompt\n\n", "").replace("## Agent Append\n\n", "")
-	assert body.strip() == received_path.read_text(encoding="utf-8")
+	saved = next(output_dir.glob("run_prompt_*.md")).read_bytes()
+	assert saved == received_path.read_bytes()
+	assert saved.decode("utf-8").endswith(f"\n\n{append}") == (append is not None)

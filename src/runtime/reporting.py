@@ -21,7 +21,6 @@ from constants import (
 )
 from models import (
 	FileEventsInfo,
-	PromptBundle,
 	RunResult,
 	RuntimeInfo,
 	TaskRunResult,
@@ -89,26 +88,10 @@ def monitor_trace_dir(task_id: str, *, root: Path, run_token: str) -> Path:
 	return (root / safe_name(task_id) / MONITOR_DIRNAME / run_token).resolve()
 
 
-def write_prompt_file(
-	prompt_path: Path, prompt_bundle: PromptBundle, agent_append: str | None = None
-) -> None:
-	"""Writes the prompt the agent gets, with the text its agent.toml adds as a last section.
-
-	Args:
-		agent_append: The agent's prompt_append from agent_prompt_append, or None when it has none.
-	"""
+def write_prompt_file(prompt_path: Path, prompt: str) -> None:
+	"""Writes the prompt the agent gets, from prompt_for_agent, unchanged."""
 	prompt_path.parent.mkdir(parents=True, exist_ok=True)
-	text = (
-		"# Prompt Bundle\n\n"
-		f"- Profile: `{prompt_bundle.profile.value}`\n\n"
-		"## System Prompt\n\n"
-		f"{prompt_bundle.system_prompt}\n\n"
-		"## Initial Prompt\n\n"
-		f"{prompt_bundle.initial_prompt}\n"
-	)
-	if agent_append is not None:
-		text += f"\n## Agent Append\n\n{agent_append}\n"
-	prompt_path.write_text(text, encoding="utf-8")
+	prompt_path.write_text(prompt, encoding="utf-8")
 
 
 def append_run_result(output_dir: Path, result: RunResult) -> None:

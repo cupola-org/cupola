@@ -59,15 +59,15 @@ one commit, file 24 exists once for each rescore, and file 25 once for each
 
 ### 1. `run_prompt_<task>.md`
 
+The file holds the exact text the agent received, with no headings added.
+
 | Part | What it means |
 | --- | --- |
-| `# Prompt Bundle` | the title |
-| `- Profile:` | the prompt profile used, e.g. `artifact-eval-docker-v1` |
-| `## System Prompt` | the general rules for the agent: where it runs, its time limit, how to report |
-| `## Initial Prompt` | the task: the goal and the artifact's own instructions |
-| `## Agent Append` | the `prompt_append` of the agent's `agent.toml`; absent when it has none |
+| the system prompt | the general rules for the agent: where it runs, its time limit, how to report |
+| the initial prompt | after a blank line, the task: the goal and the artifact's own instructions |
+| the agent's addition | after a blank line, the `prompt_append` of the agent's `agent.toml`; absent when it has none |
 
-The agent gets these parts joined into one text, each after a blank line.
+The prompt profile it was built from is `prompt_profile` in `result.jsonl`.
 
 ### 2. `run_metadata.json`
 
