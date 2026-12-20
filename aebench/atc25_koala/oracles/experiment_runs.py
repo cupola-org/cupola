@@ -14,6 +14,7 @@ from .consts import (
 	RESULTS_DIR,
 	WEB_SEARCH,
 	WEB_SEARCH_INDEX_FILENAME,
+	WEB_SEARCH_MAX_UNMATCHED_PERCENT,
 	WEB_SEARCH_MIN_INDEX_LINES,
 	WEB_SEARCH_PASSING_STATUSES,
 	hash_filename,
@@ -76,6 +77,7 @@ class OracleExperimentRuns(TaskOracleExperimentRunsBase):
 				name=f"{WEB_SEARCH}_index",
 				path=self.runtime_path(RESULTS_DIR, WEB_SEARCH_INDEX_FILENAME),
 				min_lines=WEB_SEARCH_MIN_INDEX_LINES,
+				max_unmatched_percent=WEB_SEARCH_MAX_UNMATCHED_PERCENT,
 			)
 		)
 
