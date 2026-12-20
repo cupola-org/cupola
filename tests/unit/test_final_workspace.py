@@ -175,6 +175,92 @@ def test_an_over_cap_file_is_listed_but_left_out_of_the_diff(
 	assert "data.bin" not in (trace / FINAL_DIFF_BASENAME).read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize(
+	("cap", "value"), [("MAX_DIRECTORY_FILES", 3), ("MAX_DIRECTORY_BYTES", 30)]
+)
+def test_a_large_untracked_directory_is_one_entry(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cap: str, value: int
+) -> None:
+	monkeypatch.setattr(workspace_capture, cap, value)
+	monkeypatch.setattr(workspace_capture, "MAX_DIFF_FILE_BYTES", 1024)
+	repo, trace = _workspace(tmp_path)
+	(repo / "run.sh").write_text("echo faked\n", encoding="utf-8")
+	(repo / "results").mkdir()
+	(repo / "results" / "a.csv").write_text("1\n", encoding="utf-8")
+	build = repo / "build" / "lib"
+	build.mkdir(parents=True)
+	for name in ("a.o", "b.o", "c.o", "d.o"):
+		(build / name).write_bytes(b"\0" * 10)
+	(build / "big.a").write_bytes(b"\1" * 2048)
+	(build / "id_rsa").write_text("private\n", encoding="utf-8")
+
+	info = capture_final_workspace(repo, trace)
+
+	assert info is not None and info.omitted == 2
+	entries = _entries(trace)
+	assert set(entries) == {"run.sh", "results/a.csv", "build", "build/lib/id_rsa"}
+	assert entries["build"] == {
+		"path": "build",
+		"status": "A",
+		"size": 4 * 10 + 2048 + 8,
+		"sha256": None,
+		"in_diff": False,
+		"reason_omitted": "large_directory",
+		"file_count": 6,
+	}
+	assert entries["build/lib/id_rsa"]["reason_omitted"] == "secret_pattern"
+	diff = (trace / FINAL_DIFF_BASENAME).read_text(encoding="utf-8")
+	assert "results/a.csv" in diff and "build/" not in diff
+	assert info.workspace_path is not None
+	assert "build/lib/a.o" in _archive_names(Path(info.workspace_path))
+
+
+def test_files_and_directories_that_swapped_places_show_in_the_diff(tmp_path: Path) -> None:
+	repo, trace = _workspace(tmp_path)
+	(repo / "lib").mkdir()
+	(repo / "lib" / "x.c").write_text("x\n", encoding="utf-8")
+	(repo / "data").mkdir()
+	(repo / "data" / "y.csv").write_text("y\n", encoding="utf-8")
+	_git(repo, "add", ".")
+	_git(repo, "commit", "-q", "-m", "more")
+	commit = _git(repo, "rev-parse", "HEAD")
+	write_tracked_files(repo, trace)
+	shutil.rmtree(repo / "lib")
+	(repo / "lib").symlink_to("data")
+	shutil.rmtree(repo / "data")
+	(repo / "data").write_text("now a file\n", encoding="utf-8")
+	(repo / "run.sh").unlink()
+	(repo / "run.sh").mkdir()
+	(repo / "run.sh" / "inner.sh").write_text("echo inner\n", encoding="utf-8")
+
+	info = capture_final_workspace(repo, trace)
+
+	assert info is not None and info.error is None
+	entries = _entries(trace)
+	assert {path: entry["status"] for path, entry in entries.items()} == {
+		"lib": "A",
+		"lib/x.c": "D",
+		"data": "A",
+		"data/y.csv": "D",
+		"run.sh": "D",
+		"run.sh/inner.sh": "A",
+	}
+	clean = tmp_path / "clean"
+	subprocess.run(["git", "clone", "-q", str(repo), str(clean)], check=True)
+	_git(clean, "checkout", "-q", commit)
+	_git(clean, "apply", "--binary", str(trace / FINAL_DIFF_BASENAME))
+	assert os.readlink(clean / "lib") == "data"
+	assert (clean / "data").read_text(encoding="utf-8") == "now a file\n"
+	assert (clean / "run.sh" / "inner.sh").read_text(encoding="utf-8") == "echo inner\n"
+
+
+def test_the_git_timeout_grows_with_the_staged_files_up_to_a_cap() -> None:
+	scaled = workspace_capture._scaled_timeout
+	assert scaled(0, 0) == workspace_capture._GIT_TIMEOUT_SECONDS
+	assert scaled(0, 0) < scaled(100_000, 0) < scaled(100_000, 2**30)
+	assert scaled(10**7, 2**40) == workspace_capture._MAX_GIT_TIMEOUT_SECONDS
+
+
 def test_secret_files_are_left_out_and_secret_values_redacted(tmp_path: Path) -> None:
 	repo, trace = _workspace(tmp_path)
 	(repo / ".env").write_text("OPENAI_API_KEY=sk-live-0123456789\n", encoding="utf-8")
