@@ -17,7 +17,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -225,7 +225,12 @@ class BrokerProcess:
 			return
 
 	def command_count(self) -> int:
-		return sum(1 for _record in self._end_records())
+		"""Commands the agent started.
+
+		A command the broker stopped before its child was spawned never ran, so it is left out, as in
+		in_flight_count.
+		"""
+		return sum(1 for record in self._end_records() if not _never_started(record))
 
 	def in_flight_count(self) -> int:
 		"""Commands still running when the broker stopped.
@@ -236,7 +241,7 @@ class BrokerProcess:
 		return sum(
 			1
 			for record in self._end_records()
-			if record.get("end_reason") == "broker_shutdown" and record.get("child_pid") is not None
+			if record.get("end_reason") == "broker_shutdown" and not _never_started(record)
 		)
 
 	def request_workdir_snapshot(self, kind: str) -> dict[str, object]:
@@ -318,6 +323,11 @@ def _recv_exactly(client: socket.socket, size: int) -> bytes:
 			raise RuntimeError("the command broker closed the connection")
 		data += chunk
 	return bytes(data)
+
+
+def _never_started(record: Mapping[str, object]) -> bool:
+	"""Whether the broker stopped the command before its child was spawned."""
+	return record.get("end_reason") == "broker_shutdown" and record.get("child_pid") is None
 
 
 def verify_monitoring(runtime: BenchRuntime, broker: BrokerProcess) -> None:
