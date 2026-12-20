@@ -266,9 +266,7 @@ def run_agent(
 		exit code gets a failure only when the agent ended waiting for a wakeup, agent_waiting.
 	"""
 	reasoning_effort = agent.config.reasoning_effort
-	_write_private(
-		host_support_dir / SUPPORT_SUBDIR / PROMPT_FILE, _prompt_for_agent(agent, prompt)
-	)
+	_write_private(host_support_dir / SUPPORT_SUBDIR / PROMPT_FILE, prompt_for_agent(agent, prompt))
 	env = _agent_env(
 		agent,
 		model=model,
@@ -540,7 +538,8 @@ def clear_agent_support_dir(runtime: BenchRuntime, runtime_support_dir: str) -> 
 		)
 
 
-def _prompt_for_agent(agent: AgentDefinition, prompt: str) -> str:
+def prompt_for_agent(agent: AgentDefinition, prompt: str) -> str:
+	"""Returns the text the agent gets, the prompt followed by its agent.toml's prompt_append."""
 	append = (agent.config.prompt_append or "").strip()
 	if not append:
 		return prompt

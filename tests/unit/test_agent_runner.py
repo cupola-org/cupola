@@ -23,12 +23,12 @@ from runtime import agent_runner
 from runtime.agent_runner import (
 	_agent_env,
 	_agent_shell_command,
-	_prompt_for_agent,
 	_timeout_command,
 	check_agent_requirements,
 	install_workdir_snapshot_hook,
 	prepare_agent_runtime,
 	prepare_agent_support_dir,
+	prompt_for_agent,
 	read_agent_log,
 	run_agent,
 )
@@ -142,12 +142,12 @@ def test_timeout_lookup_reports_runtime_failure(
 
 def test_agent_without_prompt_append_gets_the_prompt_unchanged(tmp_path: Path) -> None:
 	agent = _write_agent(tmp_path / "plain", "true\n")
-	assert _prompt_for_agent(agent, "do the task") == "do the task"
+	assert prompt_for_agent(agent, "do the task") == "do the task"
 
 
 def test_prompt_append_follows_a_blank_line(tmp_path: Path) -> None:
 	agent = _write_agent(tmp_path / "append", "true\n", 'prompt_append = "Be brief."\n')
-	assert _prompt_for_agent(agent, "do the task\n") == "do the task\n\nBe brief."
+	assert prompt_for_agent(agent, "do the task\n") == "do the task\n\nBe brief."
 
 
 def test_docker_agent_runs_as_unprivileged_user() -> None:
