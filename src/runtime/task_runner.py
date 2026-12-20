@@ -398,7 +398,7 @@ class _TaskRunner:
 					session.runtime_agent_support_dir,
 				)
 
-			if self.agent_result.exit_code != 0:
+			if self.agent_result.exit_code != 0 or self.agent_result.failure is not None:
 				self.error = agent_exit_error(self.agent_result)
 
 			# Stop the agent and keep its runtime for scoring.
