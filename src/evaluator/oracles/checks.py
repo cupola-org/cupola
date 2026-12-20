@@ -180,7 +180,7 @@ class VersionCheck(BaseCheck):
 		group, the group holds the version text, and otherwise the whole match does. The first
 		major.minor or major.minor.patch number in that text is the version, and a missing patch
 		counts as 0. The check fails if the command cannot run, times out, exits nonzero or prints
-		no version in range.
+		no version in range. The message names the version it found, in range or not.
 		"""
 		executable = self.cmd[0]
 		try:
@@ -265,7 +265,10 @@ class VersionCheck(BaseCheck):
 				returncode=proc.returncode,
 			)
 		return CheckResult.success(
-			stdout=proc.stdout, stderr=proc.stderr, returncode=proc.returncode
+			f"{executable!r} version {self._format_version(found_version)} satisfies {self._format_requirement()}",
+			stdout=proc.stdout,
+			stderr=proc.stderr,
+			returncode=proc.returncode,
 		)
 
 

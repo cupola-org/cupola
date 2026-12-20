@@ -85,6 +85,7 @@ def test_version_check_success() -> None:
 	chk = checks.VersionCheck(name="tool", cmd=["tool"], min_version=(1, 2, 0))
 	result = chk.check(executor)
 	assert result.ok is True
+	assert result.message == "'tool' version 1.2.3 satisfies >= 1.2.0"
 
 
 def test_version_check_failure_for_low_version() -> None:
