@@ -338,6 +338,7 @@ the rest.
 | `depth` | how many recorded shells lie above this one; 0 at the top |
 | `parent_link` | how the parent was found: `live`, `closed`, `adopted` or `none` |
 | `orphans` | `end` only: processes the shell left running, each with `pid`, `start_ticks`, `pname`, `still_running` |
+| `held_open` | `end` only: the streams, `stdout` or `stderr`, that a process the shell left running still held open 200 ms after the shell exited, so what it wrote later is not in the record |
 | `complete` | `end` only: whether the shell monitor reported the end itself |
 | `end_reason` | `end` only: how the record ended: the shell monitor reported it, the shell monitor went away, or the broker stopped |
 | `exit_code` | `end` only: the shell's exit code; null if a signal ended it |
@@ -631,6 +632,7 @@ has only an `end` line. The shell monitor reports most fields, and
 | `parent_command_id`, `root_command_id`, `depth` | start, end | the nearest recorded command among the ancestors, the top of that chain, and the depth below it (0 at the top) |
 | `parent_link` | start, end | how the parent was found: `live` (its shell still running), `closed`, `adopted` (an orphan it adopted), or `none`. All four are null for a shell monitor that sent no ancestry |
 | `orphans` | end | `{pid, start_ticks, pname, still_running}` of each process the command left running, adopted by the shell monitor; null unless the shell monitor is a subreaper. `still_running` is false for a process that was gone 100 ms after the command ended, such as a short background job or a process that was only shutting down, and such processes are still reported. An orphan another command already owns says so in `command_id`, or in `inherited_from` if that command had adopted it |
+| `held_open` | end | the captured streams, `stdout` or `stderr`, that a process the command left running (such as `nohup ./run.sh &` without a redirection) still held open 200 ms after the real shell exited. The shell monitor stops reading them then, so the call returns as it would without monitoring, and a detached process forwards their later output to the agent but not to `stdout` and `stderr` here. Empty if every writer closed them in time, null if the shell monitor sent no end |
 | `complete`, `end_reason` | end | whether the shell monitor reported the end; `end_frame`, `disconnect` (the shell monitor went away), or `broker_shutdown` |
 | `exit_code`, `signal`, `return_code` | end | how the child ended; `return_code` is the exit code, or 128 + the signal |
 | `stdout`, `stderr` | end | `{capture, bytes_received, bytes_kept, path}`: `capture` is `captured`, `truncated` (past 16 MiB), `skipped_tty` or `none`; `path` is relative to the monitor directory (`stream/<command_id>/stdout.log`) |

@@ -139,6 +139,14 @@ socket mounted (as in the container that the oracle starts from that snapshot),
 it execs the preserved real shell and passes its output and exit status through
 unchanged.
 
+cush passes the command's output to the agent through pipes of its own, so it
+can record that output, and it returns as soon as the real shell exits, as bash
+would. A job that the command leaves running, as in `make && nohup ./run.sh &`,
+inherits those pipes and can hold them open long after the shell has exited, so
+cush reads them for only 200 ms more, records what it read and names the streams
+still held in the record's `held_open`. A detached process then forwards what
+the job writes later to the agent, so the job never writes into a closed pipe.
+
 Command monitoring requires `runtime.mode = "docker"`, and if cush cannot be
 installed or the probe fails, the run stops with an error.
 
@@ -217,6 +225,12 @@ wrapped, so `sh -c` and most `make` recipe lines do not appear in
 `commands.jsonl`. Neither do commands in nested containers, since a task with
 `artifact_requirements.docker = true` can start its own containers, which have
 neither cush nor the socket.
+
+Output that a background job writes more than 200 ms after its shell exits
+reaches the agent but not the trace, and `held_open` in the record says which
+streams it could have arrived on. The process that forwards it is a second
+`cush`, which an outer shell monitor that is a subreaper can list among its
+orphans.
 
 The agent can also defeat the monitor, as it runs with passwordless sudo and
 could put the original bash back itself or delete the preserved copy (which
