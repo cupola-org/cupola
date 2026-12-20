@@ -14,13 +14,27 @@ from pydantic import ValidationError
 
 from constants import RUN_METADATA_BASENAME
 from evaluator.authoring.task_spec import task_spec_to_toml
-from models import PrepareConfig, RuntimeMode, TaskManifest
+from models import (
+	AgentResult,
+	CommandMonitorInfo,
+	PrepareConfig,
+	PromptProfile,
+	RunResult,
+	RunStatus,
+	RuntimeInfo,
+	RuntimeMode,
+	TaskManifest,
+)
+from runtime.monitors.workspace.monitor import WorkspaceMonitor
+from runtime.reporting import write_run_report
 from runtime.task_runner import _TaskRunner
 from runtime.workspace import remove_prepared_paths
 from runtime.workspace_capture import (
 	FINAL_FILES_BASENAME,
 	TRACKED_FILES_BASENAME,
+	TRACKED_FILES_DIFF_BASENAME,
 	capture_final_workspace,
+	check_tracked_files,
 	write_tracked_files,
 )
 
@@ -157,3 +171,90 @@ def test_run_metadata_records_the_removed_paths(tmp_path: Path) -> None:
 
 	metadata = json.loads((tmp_path / RUN_METADATA_BASENAME).read_text(encoding="utf-8"))
 	assert metadata["removed_before_run"] == ["out/a.csv"]
+
+
+def test_the_check_records_the_final_state_of_each_removed_path(tmp_path: Path) -> None:
+	repo = _repo(tmp_path)
+	(repo / "data").mkdir()
+	(repo / "data" / "c.csv").write_text("x\n4\n", encoding="utf-8")
+	_git(repo, "add", "data")
+	_git(repo, "commit", "-q", "-m", "data")
+	(repo / "notes.txt").write_text("untracked\n", encoding="utf-8")
+	trace = tmp_path / "trace"
+	trace.mkdir()
+	removed = remove_prepared_paths(repo, ["out", "kept.csv", "data/c.csv", "notes.txt"])
+	write_tracked_files(repo, trace)
+	# The agent writes a.csv again as committed, b.csv with new content and notes.txt again.
+	(repo / "out").mkdir()
+	(repo / "out" / "a.csv").write_text("x\n1\n", encoding="utf-8")
+	(repo / "out" / "b.csv").write_text("x\n9\n", encoding="utf-8")
+	(repo / "notes.txt").write_text("again\n", encoding="utf-8")
+
+	check = check_tracked_files(repo, trace, removed)
+
+	assert check is not None
+	diff = json.loads((trace / TRACKED_FILES_DIFF_BASENAME).read_text(encoding="utf-8"))
+	assert diff["removed_before_run"] == {
+		"data/c.csv": "absent",
+		"kept.csv": "absent",
+		"notes.txt": "present",
+		"out/a.csv": "same_as_commit",
+		"out/b.csv": "differs_from_commit",
+	}
+	assert (check.deleted_count, check.modified_count) == (0, 0)
+	assert check.removed_before_run == {
+		"absent": 2,
+		"differs_from_commit": 1,
+		"present": 1,
+		"same_as_commit": 1,
+	}
+
+
+def test_the_check_records_nothing_removed_when_the_task_removes_nothing(tmp_path: Path) -> None:
+	repo = _repo(tmp_path)
+	trace = tmp_path / "trace"
+	trace.mkdir()
+	write_tracked_files(repo, trace)
+
+	check = check_tracked_files(repo, trace)
+
+	assert check is not None and check.removed_before_run == {}
+	diff = json.loads((trace / TRACKED_FILES_DIFF_BASENAME).read_text(encoding="utf-8"))
+	assert diff["removed_before_run"] == {}
+
+
+def test_the_workspace_monitor_and_report_show_the_removed_paths(tmp_path: Path) -> None:
+	repo = _repo(tmp_path)
+	trace = tmp_path / "trace"
+	trace.mkdir()
+	removed = remove_prepared_paths(repo, ["out"])
+	write_tracked_files(repo, trace)
+	(repo / "out").mkdir()
+	(repo / "out" / "a.csv").write_text("x\n1\n", encoding="utf-8")
+	monitor = WorkspaceMonitor(trace, workspace=repo, secrets=dict, removed_before_run=removed)
+
+	monitor.capture(None)
+	info = monitor.report(CommandMonitorInfo(run_token="t", trace_path="commands.jsonl"))
+
+	assert info is not None and info.tracked_files is not None
+	assert info.tracked_files.removed_before_run == {"absent": 1, "same_as_commit": 1}
+	now = datetime.now(timezone.utc)
+	result = RunResult(
+		id="t",
+		status=RunStatus.SUCCESS,
+		started_at=now,
+		finished_at=now,
+		duration_ms=0,
+		workspace_path=str(repo),
+		output_dir=str(tmp_path),
+		summary_path=str(tmp_path / "report.md"),
+		prompt_profile=PromptProfile.ARTIFACT_EVAL_DOCKER_V1,
+		runtime=RuntimeInfo(mode=RuntimeMode.DOCKER),
+		agent_kind="mock",
+		agent=AgentResult(model="m", exit_code=0),
+		command_monitor=info,
+	)
+	write_run_report(tmp_path / "report.md", result)
+
+	report = (tmp_path / "report.md").read_text(encoding="utf-8")
+	assert "- Removed before run: `2` (`1` absent, `1` same as commit)\n" in report

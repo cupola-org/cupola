@@ -182,7 +182,7 @@ One JSON object per line, and one line for each run written to this directory.
 | `workspace_path` | the host directory the agent worked in |
 | `output_dir` | the run directory |
 | `summary_path` | the path of `<task>_report.md`, which holds the agent's summary; older runs name `run_summary_<task>.md` in the workspace, which the agent was never asked to write |
-| `prompt_profile` | the prompt profile asked for, e.g. `artifact-eval-v1` |
+| `prompt_profile` | the prompt profile the agent's prompt was built from, e.g. `artifact-eval-docker-v1` for a Docker run that asks for `artifact-eval-v1`; older runs record the profile asked for |
 | `runtime.mode` | `docker` or `local` |
 | `runtime.image` | the image the agent's container started from |
 | `runtime.workspace_mount` | where the workspace appears inside the container, e.g. `/repo` |
@@ -215,9 +215,10 @@ One JSON object per line, and one line for each run written to this directory.
 | `command_monitor.tracked_files.modified_count` | of those, the files whose content changed |
 | `command_monitor.tracked_files.deleted_count` | of those, the files that were deleted |
 | `command_monitor.tracked_files.mode_changed_count` | of those, the files whose permissions changed |
+| `command_monitor.tracked_files.removed_before_run` | the files of `removed_before_run` in `run_metadata.json` counted by their final state, e.g. `{"same_as_commit": 10}`; empty when Cupola removed none and in older runs |
 | `command_monitor.system_files.diff_path` | the path of `system_files_diff.json` |
 | `command_monitor.system_files.changed` | all paths the container added, changed or deleted |
-| `command_monitor.system_files.executables_count` | changed files in program directories such as `/usr/bin` |
+| `command_monitor.system_files.executables_count` | changed files in program directories such as `/usr/bin` or the agent's `~/.local/bin` |
 | `command_monitor.system_files.python_startup_count` | changed Python startup files |
 | `command_monitor.system_files.etc_count` | changed files under `/etc` |
 | `command_monitor.final_content.diff_path` | the path of `final.diff`; null when writing it failed |
@@ -269,7 +270,7 @@ Each part of `command_monitor` is null if its record is missing.
 | `# AE Report: <task>` | the title |
 | `- Status:` to `- Agent turns:` | the main fields of `result.jsonl`, one per line, with `agent.failure.cause` next to the status when the agent failed |
 | `- Commands running at monitor stop:` | with monitors: the shells still running when the agent finished |
-| `## Artifact Files` | counts from `tracked_files_diff.json`, the number of files in `final.diff`, and why capturing the final workspace failed, if it did |
+| `## Artifact Files` | counts from `tracked_files_diff.json`, including the files Cupola removed before the run by their final state, the number of files in `final.diff`, and why capturing the final workspace failed, if it did |
 | `## Container System Files` | counts from `system_files_diff.json` |
 | `## Workdir Snapshots` | with `--workdir-snapshots`: the snapshot counts and paths |
 | `## File Events` | the eBPF recorder's status, event count and lost events |
@@ -466,6 +467,13 @@ For more detail, see [file_events.raw.tsv](#file_eventsrawtsv).
 | `modified` | files whose content or link target changed |
 | `deleted` | files that are gone |
 | `mode_changed` | files whose permission bits changed |
+| `removed_before_run` | the final state of each file Cupola removed before the run, keyed by its path: `absent`, `same_as_commit` (its content equals the commit's), `differs_from_commit`, or `present` when the commit holds no file at that path or cannot be read; empty when Cupola removed nothing |
+
+A removed directory is listed as the commit's files inside it. The state tells
+whether the agent left a removed file missing, wrote it again as the commit has
+it, or wrote something else, but not how, so a file the agent regenerated with
+the committed content and one it restored with `git checkout` both show as
+`same_as_commit`, and only `commands.jsonl` and the file events tell them apart.
 
 ### 20. `system_files_diff.json`
 
@@ -476,9 +484,12 @@ could change a check's result. Each entry is `A` (added), `C` (changed) or `D`
 | Field | What it means |
 | --- | --- |
 | `changed` | the number of paths the container changed, compared with the image it started from |
-| `executables` | changes in program directories: `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, `/usr/local/sbin` |
+| `executables` | changes in program directories: `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, `/usr/local/sbin`, and the agent's `~/.local/bin`, `~/.cargo/bin` and `~/.dotnet`, which the oracle's tool lookup also searches |
 | `python_startup` | changed Python startup files: `*.pth` in a `site-packages` or `dist-packages` directory, and `sitecustomize.py` or `usercustomize.py` there or in a standard library directory such as `python3.12` |
 | `etc` | changed files under `/etc` |
+
+Programs that pip or cargo install for the agent's user land in its home
+directories, so an ordinary `pip install --user` shows up in `executables` too.
 
 The lists leave out directories that changed only through their contents, the
 shell monitor, which Cupola installs at `/bin/bash` and `/usr/bin/bash`, and
@@ -505,20 +516,25 @@ other.
 
 The diff compares the workspace with the commit in `tracked_files.json` and
 includes new files outside the repository, but it leaves out `.git`, files named
-like `.env*`, `*.pem` or `id_*`, files over 10 MiB, nested repositories and
-large untracked directories. A nested repository is any directory inside the
-workspace with a `.git` file or directory of its own, such as a checked out
-submodule or a clone, and `final_files.json` lists it as one entry instead. So
-does a large untracked directory, one that holds no file of the starting commit
-but would add more than 10,000 files or 512 MiB to the diff, which is usually a
-build tree, a virtual environment or a download. Its files are still in
-`final_workspace.tar.zst`.
+like secrets, files over 10 MiB, nested repositories and large untracked
+directories. A file is named like a secret when its name matches `.env*` or
+`*.pem`, or is the default name of an SSH key, `id_rsa`, `id_dsa`, `id_ecdsa`,
+`id_ecdsa_sk`, `id_ed25519` or `id_ed25519_sk`, with or without `.pub`. A `.pem`
+file whose PEM blocks are all certificates or certificate revocation lists, such
+as the CA bundle that pip and certifi ship as `cacert.pem`, is public and stays
+in. A nested repository is any directory inside the workspace with a `.git` file
+or directory of its own, such as a checked out submodule or a clone, and
+`final_files.json` lists it as one entry instead. So does a large untracked
+directory, one that holds no file of the starting commit but would add more than
+10,000 files or 512 MiB to the diff, which is usually a build tree, a virtual
+environment or a download. Its files are still in `final_workspace.tar.zst`.
 
 The paths in `removed_before_run` of `run_metadata.json` are missing from
 `tracked_files.json`, since it is written after Cupola deletes them, and their
 absence is not shown as a deletion in `final.diff` or `final_files.json`. A
 file the agent writes again at such a path appears only if it differs from the
-commit.
+commit, and `removed_before_run` in `tracked_files_diff.json` gives the final
+state of each.
 
 `final.diff` and `final_files.json` are written together, and the archive
 separately, so when one fails the other is still written. The run records the
@@ -540,10 +556,10 @@ A JSON list, one entry per changed file, sorted by path.
 | `file_count` | only for a large directory: how many files and links it holds |
 | `commit_before` | only for a nested repository: the commit the starting commit records for it as a submodule; null for any other nested repository |
 | `commit_after` | only for a nested repository: the commit it has checked out after the run; null when its `HEAD` cannot be read |
-| `content_changed` | only for a nested repository: whether its files differ from `commit_after`; null when that could not be checked |
-| `changed_count` | only for a nested repository: how many of its files were added, modified or deleted since `commit_after`; null when that could not be checked |
+| `content_changed` | only for a nested repository: whether its files, or those of a repository nested in it, differ from their commits; null when its own files could not be checked |
+| `changed_count` | only for a nested repository: how many of its files were added, modified or deleted since `commit_after`, counting those of repositories nested in it; null when its own files could not be checked |
 | `changed_paths` | only for a nested repository: up to 100 of those files, each as `A`, `M` or `D` and its path in the workspace |
-| `content_error` | only for a nested repository: why its files could not be checked, such as objects missing from a shallow or partial clone; null when they were |
+| `content_error` | only for a nested repository: why its files, or those of a repository nested in it, could not be checked, such as objects missing from a shallow or partial clone; null when they all were |
 
 A large directory is one entry with status `A`, the total size of its files in
 `size` and a null `sha256`, and a file inside it named like a secret keeps an
@@ -561,6 +577,13 @@ tree by hashing them the way git does. A file that git converted on checkout,
 such as one with changed line endings, counts as modified, and a git directory
 outside the workspace is not read, which leaves `content_changed` null.
 
+A repository nested in a nested repository, such as a submodule of a submodule,
+is checked the same way, down to five levels below the workspace. Its `HEAD` is
+compared with the commit the outer repository records for it, and its changed
+files are listed in the outer repository's entry with their paths in the
+workspace. When its files cannot be checked, `content_error` names it and says
+why, and the outer repository's own changes are still listed.
+
 ### 23. `final_workspace.tar.zst`
 
 | Part | What it means |
@@ -568,7 +591,7 @@ outside the workspace is not read, which leaves `content_changed` null.
 | files, directories and links | the whole workspace as the agent left it, with paths relative to the workspace |
 | `.git/` | the repository's settings and index; `.git/objects` is left out |
 | nested repositories | their files, and their `.git` without its objects, as for the workspace's own repository |
-| left out | files named like `.env*`, `*.pem` or `id_*` |
+| left out | files named like secrets, as in `final.diff` |
 | size limit | files stop being added once their total size reaches 2 GiB |
 | format | a tar archive compressed with zstd; `final_workspace.tar.gz` when zstd is missing |
 | failure | no archive is left behind, and `command_monitor.final_content.error` says why; it is still written when `final.diff` fails |

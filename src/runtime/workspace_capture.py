@@ -18,10 +18,12 @@ import subprocess
 import tarfile
 import tempfile
 import traceback
+from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from evaluator.oracles.tool_lookup import HOME_TOOL_DIRS
 from models import FinalContentInfo, SystemFilesCheck, TrackedFilesCheck
 from trace_viewer.exporter import redact_secrets
 
@@ -50,8 +52,21 @@ MAX_DIRECTORY_BYTES = 512 * 1024 * 1024
 MAX_WORKSPACE_ARCHIVE_BYTES = 2 * 1024 * 1024 * 1024
 # At most this many changed files of a nested repository are listed in final_files.json.
 MAX_NESTED_CHANGED_PATHS = 100
-# Matched against basenames. Matching files are left out of the diff and archive.
-SECRET_FILE_PATTERNS = (".env*", "*.pem", "id_*")
+# Repositories nested in a nested repository have their files checked down to this many levels below
+# the workspace. Deeper ones are compared by their HEAD only.
+MAX_NESTED_DEPTH = 5
+# The default names of SSH keys, private ones and the .pub that goes with each.
+_SSH_KEY_NAMES = ("id_rsa", "id_dsa", "id_ecdsa", "id_ecdsa_sk", "id_ed25519", "id_ed25519_sk")
+# Matched against basenames. Matching files are left out of the diff and archive, except a .pem file
+# that holds only certificates, such as the CA bundle pip and certifi ship, which is public.
+SECRET_FILE_PATTERNS = (
+	".env*",
+	"*.pem",
+	*_SSH_KEY_NAMES,
+	*(f"{name}.pub" for name in _SSH_KEY_NAMES),
+)
+_PEM_LABEL = re.compile(rb"-----BEGIN ([A-Z0-9 ]+)-----")
+_PUBLIC_PEM_LABELS = frozenset({b"CERTIFICATE", b"TRUSTED CERTIFICATE", b"X509 CRL"})
 # The workspace's repository belongs to the agent, so none of its config, hooks or attributes may
 # run anything on the host.
 _SAFE_GIT_OPTIONS = (
@@ -121,10 +136,13 @@ def write_tracked_files(workspace: Path, trace_dir: Path) -> Path:
 	return target
 
 
-def check_tracked_files(workspace: Path, trace_dir: Path) -> TrackedFilesCheck | None:
+def check_tracked_files(
+	workspace: Path, trace_dir: Path, removed_before_run: Sequence[str] = ()
+) -> TrackedFilesCheck | None:
 	"""Compares every tracked file against its recorded checksum and permission bits.
 
-	A file whose content and mode both changed appears in both lists.
+	A file whose content and mode both changed appears in both lists. The files Cupola removed
+	before the run are missing from the recorded list, so each is compared with the commit instead.
 	"""
 	try:
 		recorded = json.loads((trace_dir / TRACKED_FILES_BASENAME).read_text(encoding="utf-8"))
@@ -144,6 +162,7 @@ def check_tracked_files(workspace: Path, trace_dir: Path) -> TrackedFilesCheck |
 		# A list written before modes were recorded has none to compare.
 		if "mode" in before and after["mode"] != before["mode"]:
 			mode_changed.append(rel)
+	removed = _removed_states(workspace, recorded.get("commit"), removed_before_run)
 
 	diff_path = trace_dir / TRACKED_FILES_DIFF_BASENAME
 	diff_path.write_text(
@@ -153,6 +172,7 @@ def check_tracked_files(workspace: Path, trace_dir: Path) -> TrackedFilesCheck |
 				"modified": modified,
 				"deleted": deleted,
 				"mode_changed": mode_changed,
+				"removed_before_run": removed,
 			},
 			indent=1,
 		),
@@ -164,7 +184,47 @@ def check_tracked_files(workspace: Path, trace_dir: Path) -> TrackedFilesCheck |
 		modified_count=len(modified),
 		deleted_count=len(deleted),
 		mode_changed_count=len(mode_changed),
+		removed_before_run=dict(sorted(Counter(removed.values()).items())),
 	)
+
+
+def _removed_states(
+	workspace: Path, commit: str | None, removed_before_run: Sequence[str]
+) -> dict[str, str]:
+	"""Returns the final state of each file Cupola removed before the run, keyed by its path.
+
+	Each of the commit's files at or under a removed path is absent, same_as_commit or
+	differs_from_commit. A removed path the commit holds no file at, or any removed path when the
+	commit cannot be read, is absent or present.
+	"""
+	if not removed_before_run:
+		return {}
+	tree: dict[str, tuple[str, str]] = {}
+	objects = workspace / ".git" / "objects"
+	if commit and objects.is_dir():
+		try:
+			with tempfile.TemporaryDirectory(prefix="cupola-removed-") as scratch:
+				git = _GitCall(Path(scratch), workspace, objects)
+				tree = _tree_entries(git("ls-tree", "-r", "-z", "--full-tree", commit))
+		except (OSError, RuntimeError, subprocess.SubprocessError):
+			logger.warning("failed to list commit %s of %s", commit, workspace, exc_info=True)
+	states: dict[str, str] = {}
+	for root in removed_before_run:
+		inside = [rel for rel in tree if rel == root or rel.startswith(root + "/")]
+		for rel in inside or [root]:
+			path = workspace / rel
+			try:
+				info = os.lstat(path)
+			except OSError:
+				states[rel] = "absent"
+				continue
+			if rel not in tree or commit is None:
+				states[rel] = "present"
+			elif _object_of(workspace, path, info, len(commit))[1] == tree[rel][1]:
+				states[rel] = "same_as_commit"
+			else:
+				states[rel] = "differs_from_commit"
+	return dict(sorted(states.items()))
 
 
 def capture_final_workspace(
@@ -415,7 +475,12 @@ def _nested_entries(
 	for rel in nested:
 		commit_before = gitlinks.get(rel)
 		commit_after, changes, problem = _nested_state(workspace, rel)
-		if commit_before is not None and commit_before == commit_after and changes == []:
+		if (
+			commit_before is not None
+			and commit_before == commit_after
+			and changes == []
+			and problem is None
+		):
 			continue
 		tracked = commit_before is not None or any(path.startswith(rel + "/") for path in baseline)
 		entries.append(
@@ -438,13 +503,27 @@ def _nested_entries(
 
 
 def _nested_state(workspace: Path, rel: str) -> tuple[str | None, list[str] | None, str | None]:
-	"""Returns a nested repository's commit, its changed files and why either is unknown.
+	"""Returns a nested repository's commit, its changed files and why they are not all known.
+
+	The changed files include those of repositories nested in it. When its own files could be
+	checked but some nested in it could not, the changes come with the reason.
+	"""
+	commit, changes, problem = _repository_state(workspace, workspace / rel, 1)
+	if changes is None:
+		return commit, None, problem
+	return commit, [f"{status} {rel}/{path}" for status, path in changes], problem
+
+
+def _repository_state(
+	workspace: Path, repository: Path, depth: int
+) -> tuple[str | None, list[tuple[str, str]] | None, str | None]:
+	"""Returns the commit, changes and problems of a repository depth levels below the workspace.
 
 	No git command runs in the nested repository, whose config and attributes the agent controls.
 	HEAD is read from its files, the commit's tree is listed by a scratch repository that borrows
-	its objects, and the files on disk are hashed in Python.
+	its objects, and the files on disk are hashed in Python. Each change is A, M or D and a path in
+	the repository.
 	"""
-	repository = workspace / rel
 	located = _nested_git_dir(repository, workspace)
 	if located is None:
 		return None, None, "no readable git directory inside the workspace"
@@ -457,8 +536,10 @@ def _nested_state(workspace: Path, rel: str) -> tuple[str | None, list[str] | No
 			listing = git("ls-tree", "-r", "-z", "--full-tree", commit)
 	except (OSError, RuntimeError, subprocess.SubprocessError) as error:
 		return commit, None, f"objects of {commit} missing or unreadable, {error}"
-	changes = _tree_changes(workspace, repository, _tree_entries(listing), len(commit))
-	return commit, [f"{status} {rel}/{path}" for status, path in changes], None
+	changes, problems = _tree_changes(
+		workspace, repository, _tree_entries(listing), len(commit), depth
+	)
+	return commit, changes, "; ".join(problems) or None
 
 
 def _tree_entries(listing: bytes) -> dict[str, tuple[str, str]]:
@@ -473,10 +554,20 @@ def _tree_entries(listing: bytes) -> dict[str, tuple[str, str]]:
 
 
 def _tree_changes(
-	workspace: Path, repository: Path, tree: Mapping[str, tuple[str, str]], id_length: int
-) -> list[tuple[str, str]]:
-	"""Returns (A, M or D, path) for each file of the repository that differs from the tree."""
+	workspace: Path,
+	repository: Path,
+	tree: Mapping[str, tuple[str, str]],
+	id_length: int,
+	depth: int,
+) -> tuple[list[tuple[str, str]], list[str]]:
+	"""Returns (A, M or D, path) for each file of the repository that differs from the tree.
+
+	A repository nested in this one is compared by its HEAD, as a submodule, and by its own files,
+	whose changes are listed with their paths in this repository. The second list says why the
+	files of a repository nested in this one could not be checked.
+	"""
 	changes: list[tuple[str, str]] = []
+	problems: list[str] = []
 	seen: set[str] = set()
 	for rel, info in _walk_files(repository):
 		seen.add(rel)
@@ -484,11 +575,24 @@ def _tree_changes(
 			changes.append(("A", rel))
 		elif _object_of(workspace, repository / rel, info, id_length) != tree[rel]:
 			changes.append(("M", rel))
+		if not stat.S_ISDIR(info.st_mode):
+			continue
+		inner = os.path.relpath(repository / rel, workspace)
+		if depth >= MAX_NESTED_DEPTH:
+			problems.append(f"{inner} is nested too deep to check its files")
+			continue
+		_, inner_changes, problem = _repository_state(workspace, repository / rel, depth + 1)
+		if inner_changes is None:
+			problems.append(f"{inner}, {problem}")
+		else:
+			changes.extend((status, f"{rel}/{path}") for status, path in inner_changes)
+			if problem is not None:
+				problems.append(problem)
 	for rel, (mode, _) in tree.items():
 		# An empty directory is a submodule that was never checked out.
 		if rel not in seen and not (mode == "160000" and (repository / rel).is_dir()):
 			changes.append(("D", rel))
-	return sorted(changes, key=lambda change: change[1])
+	return sorted(changes, key=lambda change: change[1]), problems
 
 
 def _object_of(
@@ -578,9 +682,27 @@ def _unchanged(path: Path, baseline: Mapping[str, object] | None) -> bool:
 	)
 
 
-def _is_secret(rel: str) -> bool:
-	name = os.path.basename(rel)
-	return any(fnmatch.fnmatchcase(name, pattern) for pattern in SECRET_FILE_PATTERNS)
+def _is_secret(path: Path) -> bool:
+	"""Whether the file is named like a secret and is not a .pem file of certificates only."""
+	name = path.name
+	if not any(fnmatch.fnmatchcase(name, pattern) for pattern in SECRET_FILE_PATTERNS):
+		return False
+	return not (name.endswith(".pem") and _holds_only_certificates(path))
+
+
+def _holds_only_certificates(path: Path) -> bool:
+	"""Whether the file is a regular file of PEM blocks that are all certificates or CRLs.
+
+	A file over the diff's size cap, or one that cannot be read, counts as holding more.
+	"""
+	try:
+		info = os.lstat(path)
+		if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_DIFF_FILE_BYTES:
+			return False
+		labels = set(_PEM_LABEL.findall(path.read_bytes()))
+	except OSError:
+		return False
+	return bool(labels) and labels <= _PUBLIC_PEM_LABELS
 
 
 def _walk_files(workspace: Path) -> Iterator[tuple[str, os.stat_result]]:
@@ -629,7 +751,7 @@ def _final_paths(workspace: Path) -> tuple[dict[str, int], dict[str, str], list[
 			nested.append(rel)
 			continue
 		sizes[rel] = info.st_size
-		if _is_secret(rel):
+		if _is_secret(workspace / rel):
 			omitted[rel] = "secret_pattern"
 		elif stat.S_ISREG(info.st_mode) and info.st_size > MAX_DIFF_FILE_BYTES:
 			omitted[rel] = "over_cap"
@@ -780,7 +902,7 @@ def _fill_archive(archive: tarfile.TarFile, workspace: Path) -> None:
 		for name in sorted(subdirectories) + sorted(filenames):
 			path = os.path.join(directory, name)
 			rel = os.path.normpath(os.path.join(rel_dir, name))
-			if _is_secret(rel):
+			if _is_secret(Path(path)):
 				continue
 			try:
 				info = os.lstat(path)
@@ -799,11 +921,15 @@ def _fill_archive(archive: tarfile.TarFile, workspace: Path) -> None:
 		logger.warning("final workspace archive is capped; %d files left out", skipped)
 
 
-def check_system_files(container: str, trace_dir: Path) -> SystemFilesCheck | None:
+def check_system_files(
+	container: str, trace_dir: Path, home: str | None = None
+) -> SystemFilesCheck | None:
 	"""Records the executables, Python startup hooks and /etc files the container changed.
 
 	Each entry is the kind docker diff reports, A added, C changed or D deleted, and the path,
-	relative to the image the container started from.
+	relative to the image the container started from. The executables include those in the tool
+	directories of the agent's home, such as ~/.local/bin, since the oracle's tool lookup searches
+	them too.
 	"""
 	try:
 		result = subprocess.run(
@@ -827,6 +953,9 @@ def check_system_files(container: str, trace_dir: Path) -> SystemFilesCheck | No
 	]
 	# A directory is listed as changed whenever an entry inside it is.
 	parents = {os.path.dirname(path) for _, path in entries}
+	executable_dirs = set(_EXECUTABLE_DIRS)
+	if home is not None:
+		executable_dirs.update(str(PurePosixPath(home) / rel) for rel in HOME_TOOL_DIRS)
 	executables: list[str] = []
 	python_startup: list[str] = []
 	etc: list[str] = []
@@ -834,7 +963,7 @@ def check_system_files(container: str, trace_dir: Path) -> SystemFilesCheck | No
 		if path in parents or path in _CUPOLA_INSTALLED_PATHS:
 			continue
 		entry = f"{kind} {path}"
-		if os.path.dirname(path) in _EXECUTABLE_DIRS:
+		if os.path.dirname(path) in executable_dirs:
 			executables.append(entry)
 		elif _is_python_startup_hook(path):
 			python_startup.append(entry)

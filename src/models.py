@@ -397,6 +397,9 @@ class TrackedFilesCheck(_Model):
 	modified_count: int = 0
 	deleted_count: int = 0
 	mode_changed_count: int = 0
+	# The files Cupola removed before the run, counted by their final state, such as
+	# {"same_as_commit": 10}. Empty when it removed none.
+	removed_before_run: dict[str, int] = Field(default_factory=dict)
 
 
 class SystemFilesCheck(_Model):

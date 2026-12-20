@@ -19,7 +19,14 @@ from constants import (
 	TOOL_OUTPUT_DIRNAME,
 	TRANSCRIPT_BASENAME,
 )
-from models import FileEventsInfo, PromptBundle, RunResult, RuntimeInfo, TaskRunResult
+from models import (
+	FileEventsInfo,
+	PromptBundle,
+	RunResult,
+	RuntimeInfo,
+	TaskRunResult,
+	TrackedFilesCheck,
+)
 from utils import safe_name
 
 
@@ -179,6 +186,7 @@ def write_run_report(report_path: Path, result: RunResult) -> None:
 				f"- Modified: `{tracked.modified_count}`",
 				f"- Deleted: `{tracked.deleted_count}`",
 				f"- Mode changed: `{tracked.mode_changed_count}`",
+				*_removed_line(tracked),
 				f"- Diff: `{tracked.diff_path}`",
 			]
 		)
@@ -227,6 +235,21 @@ def write_run_report(report_path: Path, result: RunResult) -> None:
 		lines.extend(["", "## Error", "", result.error])
 	lines.extend(["", "## Agent Summary", "", result.agent.output or "(No summary captured)"])
 	report_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _removed_line(tracked: TrackedFilesCheck) -> list[str]:
+	"""Returns the report line on the files Cupola removed before the run, or none if it removed none.
+
+	The line counts them by their final state.
+	"""
+	if not tracked.removed_before_run:
+		return []
+	total = sum(tracked.removed_before_run.values())
+	states = ", ".join(
+		f"`{count}` {state.replace('_', ' ')}"
+		for state, count in tracked.removed_before_run.items()
+	)
+	return [f"- Removed before run: `{total}` ({states})"]
 
 
 def status_text(status: str, result: RunResult) -> str:
