@@ -366,7 +366,7 @@ the rest.
 | `monitors.file_snapshot.modified` | files whose size, modification time, inode or file type changed, and files whose ctime or permissions alone changed if their SHA-256 differs from the last one known (from `tracked_files.json` or an earlier command), so a hard link or `chown` does not count but a same-size edit that puts the old modification time back does; a file with no known checksum is only hashed for next time, and one with a known checksum that cannot be hashed again (too large or out of time) is listed |
 | `monitors.file_snapshot.deleted` | files the shell deleted |
 | `monitors.file_snapshot.mode_changed` | files whose permissions alone changed, such as 0664 to 0644, and whose content is not known to have changed; with `tracked+untracked`, files in `tracked_files.json` only |
-| `monitors.file_snapshot.created_untracked` | created files outside `tracked_files.json` |
+| `monitors.file_snapshot.created_untracked` | created files outside `tracked_files.json`, which include files written again at the paths of `removed_before_run` in `run_metadata.json`, since `tracked_files.json` is written after Cupola deletes them |
 | `monitors.file_snapshot.modified_untracked` | changed files outside `tracked_files.json` |
 | `monitors.file_snapshot.deleted_untracked` | deleted files outside `tracked_files.json` |
 | `monitors.file_snapshot.mode_changed_untracked` | files outside `tracked_files.json` whose permissions alone changed |
@@ -376,7 +376,7 @@ the rest.
 | `monitors.file_snapshot.watched` | the number of files in the workspace after the shell ended |
 | `monitors.file_snapshot.changed_before_start` | changes between the two listings left out because the file, or the directory of a deleted file, last changed before the shell started |
 | `monitors.file_snapshot.changed_after_end` | changes left out because the file last changed after the shell ended |
-| `monitors.file_snapshot.total_overlapping` | how many other shells ran while this one did, leaving out its own ancestors and descendants; when it is above 0, some listed changes may be theirs |
+| `monitors.file_snapshot.total_overlapping` | how many other shells ran while this one did, leaving out its own ancestors and descendants, and counting those that ended less than 20 ms before it started, since a change dated up to 20 ms before the start can still be the shell's, as ctime lags; when it is above 0, some listed changes may be theirs |
 | `monitors.file_snapshot.overlapping_command_ids` | the `command_id` of the first 20 of those shells, in the order they started |
 | `monitors.file_snapshot.truncated` | whether any list was cut at 100 paths |
 | `monitors.file_snapshot.omitted_dirs` | for each list that was cut, the number of paths left out in each directory, for the 50 directories with the most |
