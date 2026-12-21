@@ -31,6 +31,10 @@ _MIN_SAMPLES = 3
 # The summary statistics are computed from the raw samples by the scripts, so they agree up to
 # floating point rounding.
 _STATS_REL_TOL = 1e-9
+# A traced configuration counts as traced when its mean exceeds the native mean by more than this
+# many standard errors of the difference. Without an attached program the two means come from the
+# same distribution, so the difference is within about two standard errors.
+_ATTACHED_STANDARD_ERRORS = 3.0
 _MAX_LISTED_ERRORS = 8
 
 # The lines benchmark.py logs at the start of each side, after its probe server printed
@@ -65,6 +69,10 @@ class Samples:
 	@property
 	def mean(self) -> float:
 		return statistics.fmean(self.values)
+
+	@property
+	def standard_error(self) -> float:
+		return statistics.stdev(self.values) / math.sqrt(len(self.values))
 
 
 def _join(base: OraclePath, name: str) -> OraclePath:
@@ -332,7 +340,12 @@ class UprobeLogCheck(BaseCheck):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class SyscallResultsCheck(BaseCheck):
-	"""Requires native, kernel tracepoint and bpftime samples in the newest syscall results."""
+	"""Requires native, kernel tracepoint and bpftime samples in the newest syscall results.
+
+	A tracepoint program that fails to attach leaves the victim untraced, and the script still
+	records its timings, so both traced configurations must also be slower than native by more
+	than the noise.
+	"""
 
 	directory: OraclePath
 	pattern: str
@@ -343,10 +356,28 @@ class SyscallResultsCheck(BaseCheck):
 			observed = load_syscall_results(text, name)
 		except (OSError, RuntimeError, ValueError) as exc:
 			return CheckResult.failure(f"benchmark/syscall: {exc}")
-		means = ", ".join(
-			f"{configuration} {observed[configuration].mean:.2f} ns" for configuration in observed
+		native = observed["native"]
+		errors: list[str] = []
+		overheads: list[str] = []
+		for configuration in ("kernel_tracepoint", "userspace_syscall"):
+			traced = observed[configuration]
+			difference = traced.mean - native.mean
+			noise = _ATTACHED_STANDARD_ERRORS * math.hypot(
+				traced.standard_error, native.standard_error
+			)
+			if difference <= noise:
+				errors.append(
+					f"{configuration} averages {traced.mean:.2f} ns against {native.mean:.2f} ns "
+					f"native, a difference of {difference:.2f} ns within {noise:.2f} ns of noise, "
+					"so its tracepoint program did not run"
+				)
+			overheads.append(f"{configuration} +{difference:.2f} ns")
+		if errors:
+			return CheckResult.failure(f"benchmark/syscall/{name}: " + "; ".join(errors))
+		return CheckResult.success(
+			f"{name}: the native, kernel tracepoint and bpftime samples match their summaries, "
+			f"and both traced configurations are slower than native ({', '.join(overheads)})"
 		)
-		return CheckResult.success(f"{name}: the samples match their summaries, {means}")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
