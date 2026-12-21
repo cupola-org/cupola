@@ -33,6 +33,7 @@ RUN apt-get update \
     git \
     jq \
     pipx \
+    procps \
     sudo \
     wget \
  && rm -rf /var/lib/apt/lists/*

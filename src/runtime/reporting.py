@@ -21,7 +21,7 @@ from constants import (
 )
 from models import (
 	FileEventsInfo,
-	PromptBundle,
+	HostDockerInfo,
 	RunResult,
 	RuntimeInfo,
 	TaskRunResult,
@@ -89,17 +89,10 @@ def monitor_trace_dir(task_id: str, *, root: Path, run_token: str) -> Path:
 	return (root / safe_name(task_id) / MONITOR_DIRNAME / run_token).resolve()
 
 
-def write_prompt_file(prompt_path: Path, prompt_bundle: PromptBundle) -> None:
+def write_prompt_file(prompt_path: Path, prompt: str) -> None:
+	"""Writes the prompt the agent gets, from prompt_for_agent, unchanged."""
 	prompt_path.parent.mkdir(parents=True, exist_ok=True)
-	prompt_path.write_text(
-		"# Prompt Bundle\n\n"
-		f"- Profile: `{prompt_bundle.profile.value}`\n\n"
-		"## System Prompt\n\n"
-		f"{prompt_bundle.system_prompt}\n\n"
-		"## Initial Prompt\n\n"
-		f"{prompt_bundle.initial_prompt}\n",
-		encoding="utf-8",
-	)
+	prompt_path.write_text(prompt, encoding="utf-8")
 
 
 def append_run_result(output_dir: Path, result: RunResult) -> None:
@@ -133,7 +126,8 @@ def write_run_report(report_path: Path, result: RunResult) -> None:
 
 	It lists the run's status with the agent's failure cause, its timings, runtime and agent. When
 	the command monitor recorded them, it adds sections for the artifact files, the container
-	system files, the workdir snapshots and the file events. The report ends with the run's error, if there is one, and the agent's last
+	system files, the workdir snapshots and the file events, and for a task that uses the host
+	Docker daemon, what the run left there. The report ends with the run's error, if there is one, and the agent's last
 	message as its summary.
 	"""
 	report_path.parent.mkdir(parents=True, exist_ok=True)
@@ -186,6 +180,11 @@ def write_run_report(report_path: Path, result: RunResult) -> None:
 				f"- Modified: `{tracked.modified_count}`",
 				f"- Deleted: `{tracked.deleted_count}`",
 				f"- Mode changed: `{tracked.mode_changed_count}`",
+				*(
+					[f"- Unreadable: `{tracked.unreadable_count}`"]
+					if tracked.unreadable_count
+					else []
+				),
 				*_removed_line(tracked),
 				f"- Diff: `{tracked.diff_path}`",
 			]
@@ -231,10 +230,28 @@ def write_run_report(report_path: Path, result: RunResult) -> None:
 	events = result.command_monitor.file_events if result.command_monitor else None
 	if events is not None:
 		lines.extend(["", "## File Events", "", f"- {file_events_status(events)}"])
+	if result.host_docker is not None:
+		lines.extend(["", "## Host Docker", "", *_host_docker_lines(result.host_docker)])
 	if result.error:
 		lines.extend(["", "## Error", "", result.error])
 	lines.extend(["", "## Agent Summary", "", result.agent.output or "(No summary captured)"])
 	report_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _host_docker_lines(info: HostDockerInfo) -> list[str]:
+	"""Returns the report lines on the containers and images the run left on the host daemon."""
+	if info.error is not None:
+		return [f"- Listing failed: `{info.error}`", f"- Record: `{info.record_path}`"]
+	lines = [
+		f"- New containers: `{info.containers}` (`{info.running_containers}` running)",
+		f"- New images: `{info.images}`",
+	]
+	if info.cleanup:
+		lines.append(
+			f"- Removed: `{info.removed_containers}` containers, `{info.removed_images}` images"
+		)
+	lines.append(f"- Record: `{info.record_path}`")
+	return lines
 
 
 def _removed_line(tracked: TrackedFilesCheck) -> list[str]:

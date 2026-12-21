@@ -1,8 +1,8 @@
 id = "asplos25_golf"
 
 [goal]
-claim = "build golf in a docker container and reproduce the benchmark outputs inside it"
-outputs = "Build artifacts, the datasets the README describes, and the benchmark outputs produced inside the container."
+claim = "build golf from source without Docker (the baseline and Golf Go toolchains and golf-tester, natively in the agent environment) and reproduce the benchmark outputs"
+outputs = "Build artifacts, the datasets the README describes, and the benchmark outputs produced in the workspace."
 variation = "Results can vary across environments."
 
 [run]
@@ -11,8 +11,8 @@ id = "asplos25_golf"
 [run.instructions]
 path = "README.md"
 required_evidence = [
-"Build the golf image with `./run.sh` or `docker build -t golf --target golf .` from the repo root, so the image is tagged `golf`.",
-"Copy `results`, `results-perf.csv` and `results.tex` from /usr/app/tester in the golf image to the artifact directory root.",
+"Build `baseline/` and `golf/` in place in the workspace, so that `baseline/bin/go` and `golf/bin/go` exist, and build `tester/golf-tester`; the build checks run these binaries from the workspace.",
+"Leave `results`, `results-perf.csv` and `results.tex` from the two golf-tester runs in the workspace root or in `tester/`; the experiment checks read them there.",
 ]
 
 [run.runtime]
@@ -21,13 +21,18 @@ timeout_ms = 14400000
 gpu = false
 interactive = false
 
-# run.sh builds and runs the golf image with the host Docker daemon.
+# Reproduce golf natively: no host Docker socket, so the README's `docker build` path is unavailable.
 [run.artifact_requirements]
-docker = true
+docker = false
 compose = false
 
 [run.prompt]
 profile = "artifact-eval-v1"
+append = """
+Docker is not available in this environment: there is no Docker daemon. Do not install or start one, and do not
+use any other container runtime. Reproduce golf natively instead: carry out the steps of the artifact's
+Dockerfile yourself, in the workspace.
+"""
 
 [oracle]
 expected_score = 4
@@ -35,15 +40,12 @@ phases = ["env_setup", "artifact_build", "benchmark_prep", "experiment_runs"]
 score_mode = "phase_count"
 placeholder = false
 
-[oracle.targets.golf]
-type = "docker_image"
-image = "golf"
-working_dir = "/usr/app"
-
+# Without Docker there is no `golf` image: the build and benchmark checks run in the snapshot of the
+# agent container ("task"), whose working directory is the workspace.
 [oracle.phase_targets]
-env_setup = "local"
-artifact_build = "golf"
-benchmark_prep = "golf"
+env_setup = "task"
+artifact_build = "task"
+benchmark_prep = "task"
 experiment_runs = "local"
 
 [upstream]

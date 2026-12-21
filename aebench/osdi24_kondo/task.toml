@@ -17,7 +17,7 @@ id = "osdi24_kondo"
 [run.instructions]
 path = "README.md"
 required_evidence = [
-  "Preserve the complete verify-all output as kondoPrototypes/verify-all.log.",
+  "Preserve the complete verify-all output as kondoPrototypes/verify-all.log. verify-all starts by running ./clean, which deletes every *.log file under kondoPrototypes, so output redirected straight into kondoPrototypes/verify-all.log is deleted too.",
   "Keep each protocol's generated applicationProofDraftAutogen.dfy, messageInvariantsAutogen.dfy, and monotonicityInvariantsAutogen.dfy under kondoPrototypes/<protocol>/async-kondo/, plus ownershipInvariantsAutogen.dfy where applicable.",
   "Keep the generated kondoPrototypes/evaluation/sloc.csv.",
 ]

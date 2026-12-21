@@ -119,6 +119,10 @@ _HTTP_STATUS_CAUSES = {
 	503: AgentFailureCause.PROVIDER_CAPACITY,
 	529: AgentFailureCause.PROVIDER_CAPACITY,
 }
+# Claude Code tools that schedule a prompt for later in the same session. In --print mode the CLI
+# exits when the turn ends, so an agent whose last tool call is one of them stopped while it waited.
+# Both Claude agents disallow them in agent.sh, and this catches a harness that still offers them.
+_WAKEUP_TOOLS = frozenset({"ScheduleWakeup", "CronCreate"})
 
 
 class AgentLog(NamedTuple):
@@ -258,12 +262,11 @@ def run_agent(
 	Returns:
 		The agent's exit code, with its turn count and last message read from output_path by
 		read_agent_log. A nonzero exit code also gets a failure, the time limit when GNU timeout
-		or the host stopped the agent, or else the last failure in the log, or unknown.
+		or the host stopped the agent, or else the last failure in the log, or unknown. A zero
+		exit code gets a failure only when the agent ended waiting for a wakeup, agent_waiting.
 	"""
 	reasoning_effort = agent.config.reasoning_effort
-	_write_private(
-		host_support_dir / SUPPORT_SUBDIR / PROMPT_FILE, _prompt_for_agent(agent, prompt)
-	)
+	_write_private(host_support_dir / SUPPORT_SUBDIR / PROMPT_FILE, prompt_for_agent(agent, prompt))
 	env = _agent_env(
 		agent,
 		model=model,
@@ -307,6 +310,8 @@ def run_agent(
 		)
 	elif exit_code != 0:
 		failure = log.failure or AgentFailure(cause=AgentFailureCause.UNKNOWN)
+	elif log.failure is not None and log.failure.cause == AgentFailureCause.AGENT_WAITING:
+		failure = log.failure
 	return AgentResult(
 		model=model,
 		exit_code=exit_code,
@@ -318,7 +323,7 @@ def run_agent(
 
 
 def agent_exit_error(result: AgentResult) -> str:
-	"""Returns the run's error text for an agent that exited with a nonzero code.
+	"""Returns the run's error text for an agent that exited with a nonzero code or has a failure.
 
 	It names the failure cause and quotes its message, such as
 	"agent exited with code 1 (usage_limit): You've hit your usage limit.".
@@ -358,11 +363,14 @@ def _logged_failure(lines: Sequence[str], secrets: Mapping[str, str]) -> AgentFa
 	unless a later turn or result succeeded. Without one, it is the last error event, which Codex
 	and DSH write. The cause comes from _FAILURE_PATTERNS, then from Claude Code's
 	api_error_status and refusal stop reason. A Claude Code rate_limit_event whose status is not
-	allowed makes an unmatched or missing failure a usage_limit.
+	allowed makes an unmatched or missing failure a usage_limit. With no failure, a successful
+	Claude Code result whose last tool call was one of _WAKEUP_TOOLS gives agent_waiting.
 	"""
 	final: tuple[str, AgentFailureCause | None] | None = None
 	error_message: str | None = None
 	rate_limit: str | None = None
+	last_tool: str | None = None
+	waiting_on: str | None = None
 	for raw_line in lines:
 		_, _, payload = split_trace_line(raw_line)
 		if payload is None:
@@ -377,6 +385,11 @@ def _logged_failure(lines: Sequence[str], secrets: Mapping[str, str]) -> AgentFa
 			final = None
 		elif event_type == "result" and isinstance(payload.get("is_error"), bool):
 			final = _claude_result_failure(payload) if payload["is_error"] else None
+			waiting_on = (
+				None if payload["is_error"] or last_tool not in _WAKEUP_TOOLS else last_tool
+			)
+		elif event_type == "assistant" and payload.get("parent_tool_use_id") is None:
+			last_tool = _last_tool_name(payload) or last_tool
 		elif event_type == "error":
 			error_message = str(payload.get("message") or "") or error_message
 		elif event_type == "rate_limit_event":
@@ -387,9 +400,27 @@ def _logged_failure(lines: Sequence[str], secrets: Mapping[str, str]) -> AgentFa
 	if rate_limit is not None and cause in {None, AgentFailureCause.AGENT_ERROR}:
 		cause = AgentFailureCause.USAGE_LIMIT
 		message = message or rate_limit
+	if cause is None and waiting_on is not None:
+		cause = AgentFailureCause.AGENT_WAITING
+		message = (
+			f"the agent ended its turn after calling {waiting_on}, "
+			"but a non-interactive run never wakes it"
+		)
 	if cause is None:
 		return None
 	return AgentFailure(cause=cause, message=_short_message(message or "", secrets))
+
+
+def _last_tool_name(payload: Mapping[str, Any]) -> str | None:
+	"""The name of the last tool a Claude Code assistant event calls, or None when it calls none."""
+	content = _as_dict(payload.get("message")).get("content")
+	blocks = content if isinstance(content, list) else []
+	names = [
+		str(block.get("name"))
+		for block in blocks
+		if isinstance(block, dict) and block.get("type") == "tool_use"
+	]
+	return names[-1] if names else None
 
 
 def _claude_result_failure(payload: Mapping[str, Any]) -> tuple[str, AgentFailureCause | None]:
@@ -507,7 +538,8 @@ def clear_agent_support_dir(runtime: BenchRuntime, runtime_support_dir: str) -> 
 		)
 
 
-def _prompt_for_agent(agent: AgentDefinition, prompt: str) -> str:
+def prompt_for_agent(agent: AgentDefinition, prompt: str) -> str:
+	"""Returns the text the agent gets, the prompt followed by its agent.toml's prompt_append."""
 	append = (agent.config.prompt_append or "").strip()
 	if not append:
 		return prompt

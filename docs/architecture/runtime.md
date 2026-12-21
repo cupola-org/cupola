@@ -11,6 +11,7 @@ clone or copy source
   -> stop and commit the agent container
   -> run the oracle's four phases
   -> clean runtime credentials and temporary resources
+  -> record what the run left on the host Docker daemon, if the task uses it
 ```
 
 ## Workspace
@@ -66,6 +67,21 @@ Nothing the agent can see names the benchmark or the task, including the mounts
 starts), and, through the host Docker socket, the container (`run-<random>`),
 snapshot image (`run-snapshots:<random>`) and oracle check container
 (`check-<time>`) names.
+
+The containers that the agent starts and the images that it builds through the
+host Docker socket outlive its own container. Cupola therefore lists the host
+daemon's containers and images right before the agent starts and again after
+the oracle, which may still need them, and records the new ones in
+`host_docker_leftovers.json` in the run directory, with their counts in
+`result.jsonl` and the report. Cupola's own containers and images, those named
+above and the eBPF recorder's container (`trace-<number>`) and image, are left
+out, and at the end of the run Cupola prints a warning that names the rest with
+the command that removes them. With `--cleanup-host-docker`, Cupola removes
+them itself after the oracle, the containers with `docker rm -f` and then the
+images with `docker rmi`, and records a removal that fails without failing the
+run. It does not remove them by default, since another run on the same daemon
+can create containers and images in the same time, and those would be removed
+too.
 
 `run.runtime.timeout_ms` sets the agent's time limit, after which GNU `timeout`
 sends `TERM` and, 30 seconds later, `KILL`. Cupola writes the agent's stdout and
