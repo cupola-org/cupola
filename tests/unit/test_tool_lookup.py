@@ -481,7 +481,10 @@ def test_search_finds_a_tool_that_the_ordered_lookup_misses(tmp_path: Path) -> N
 	result = check.check(executor)
 
 	assert result.ok, result.message
-	assert result.message == f"used dotnet found at {dotnet} by a filesystem search, not on PATH"
+	assert result.message == (
+		f"dotnet version 6.0.428 satisfies >= 6.0.0 (used dotnet found at {dotnet} by a filesystem "
+		"search, not on PATH)"
+	)
 	assert executor.calls[-1]["cmd"] == (dotnet, "--version")
 	assert len(executor.searches) == 1
 
