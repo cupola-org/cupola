@@ -16,6 +16,10 @@ id = "atc25_sieve"
 
 [run.instructions]
 path = "README.md"
+required_evidence = [
+  "Keep the complete output of the command that built the xx/failslow:0.1 image (make build-image, or docker image build when Sieve_net already exists) in sieve-evidence/build-image.log.",
+  "Keep the containers failslow1 to failslow4 when you finish, and do not run make clean.",
+]
 
 [run.runtime]
 mode = "docker"
