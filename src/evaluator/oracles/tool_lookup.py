@@ -6,19 +6,24 @@ command on the default PATH does not find it, for example a project venv in <wor
 the location they used.
 
 The search order is
-1. the default PATH,
+1. the default PATH, and with a probe every directory on PATH that holds the tool, in PATH order,
 2. <workspace>/.venv/bin and <workspace>/venv/bin,
 3. the bin directory of every venv one level under the workspace, found by its pyvenv.cfg,
 4. ~/.dotnet, ~/.cargo/bin and ~/.local/bin,
 5. /usr/local/dotnet, /usr/share/dotnet, /usr/local/share/dotnet and /opt/dotnet,
 6. the venvs one level under HOME, then two levels under HOME, then the same for /tmp, found the
    same way,
-7. the matches of each extra glob pattern a task gives.
+7. the Python installs outside venvs, first the bin directory and then every envs/*/bin of
+   ~/miniconda3, ~/anaconda3, ~/miniforge3, ~/mambaforge and /opt/conda, in this order, then the
+   pyenv versions in ~/.pyenv/versions/*/bin, then the Pythons that uv installed in
+   ~/.local/share/uv/python/*/bin,
+8. the matches of each extra glob pattern a task gives.
 
 Glob matches are sorted, and shallower venvs come before deeper ones. An absolute pattern is
 searched from its first directory without wildcards, a pattern that starts with ~/ from HOME, and
 any other pattern from the workspace. The lookup never globs under /opt, where the evaluator may
-keep its own venv, so only the named /opt paths above and patterns without wildcards reach it.
+keep its own venv, so only the named /opt paths above, the envs of /opt/conda and patterns without
+wildcards reach it.
 The first location that holds the tool wins. With a probe, the first location where the probe
 command also exits with 0 wins, and a probe with a version rule also needs a version in range.
 
@@ -70,7 +75,25 @@ _VENV_MARKER_PATTERNS = tuple(f"{d}/pyvenv.cfg" for d in _DIR_PATTERNS)
 _NESTED_VENV_MARKER_PATTERNS = tuple(
 	f"{d}/{p}" for d in _DIR_PATTERNS for p in _VENV_MARKER_PATTERNS
 )
+# Python installs outside venvs, in search order, as patterns relative to HOME or absolute.
+PYTHON_INSTALL_PATTERNS = (
+	"~/miniconda3/bin",
+	"~/miniconda3/envs/*/bin",
+	"~/anaconda3/bin",
+	"~/anaconda3/envs/*/bin",
+	"~/miniforge3/bin",
+	"~/miniforge3/envs/*/bin",
+	"~/mambaforge/bin",
+	"~/mambaforge/envs/*/bin",
+	"/opt/conda/bin",
+	"/opt/conda/envs/*/bin",
+	"~/.pyenv/versions/*/bin",
+	"~/.local/share/uv/python/*/bin",
+)
 _NO_GLOB_ROOT = PurePosixPath("/opt")
+# The only place under /opt that the lookup globs, which is safe since Cupola's own venv is never a
+# conda prefix, so neither /opt/conda nor its envs hold it.
+_CONDA_OPT_ROOT = PurePosixPath("/opt/conda")
 _TMP = PurePosixPath("/tmp")
 # The usual default of a Debian or Ubuntu image, used when the runtime does not report PATH.
 DEFAULT_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -150,16 +173,32 @@ def _under_no_glob_root(path: PurePosixPath) -> bool:
 	return path == _NO_GLOB_ROOT or _NO_GLOB_ROOT in path.parents
 
 
-def _glob(executor: SearchRuntime, root: PurePosixPath, pattern: str) -> list[PurePosixPath]:
-	"""Returns the sorted matches of pattern under root, and never a path under /opt."""
-	if _under_no_glob_root(root):
+def _globbable(path: PurePosixPath, *, conda_opt: bool) -> bool:
+	"""Says whether the lookup may glob path, with conda_opt also under /opt/conda."""
+	if conda_opt and (path == _CONDA_OPT_ROOT or _CONDA_OPT_ROOT in path.parents):
+		return True
+	return not _under_no_glob_root(path)
+
+
+def _glob(
+	executor: SearchRuntime,
+	root: PurePosixPath,
+	pattern: str,
+	*,
+	conda_opt: bool = False,
+) -> list[PurePosixPath]:
+	"""Returns the sorted matches of pattern under root.
+
+	A path under /opt is never returned, except a path under /opt/conda with conda_opt.
+	"""
+	if not _globbable(root, conda_opt=conda_opt):
 		return []
 	try:
 		matches = executor.glob(RuntimePath(root), pattern)
 	except (OSError, NotImplementedError):
 		return []
 	found = (PurePosixPath(str(match)) for match in matches)
-	return sorted(path for path in found if not _under_no_glob_root(path))
+	return sorted(path for path in found if _globbable(path, conda_opt=conda_opt))
 
 
 def _venv_bin_dirs(
@@ -182,9 +221,13 @@ def _venv_bin_dirs(
 
 
 def _pattern_dirs(
-	executor: SearchRuntime, workspace: PurePosixPath | None, pattern: str
+	executor: SearchRuntime,
+	workspace: PurePosixPath | None,
+	pattern: str,
+	*,
+	conda_opt: bool = False,
 ) -> list[PurePosixPath]:
-	"""Returns the sorted directories that match one extra glob pattern."""
+	"""Returns the sorted directories that match one glob pattern, as _glob allows."""
 	if pattern.startswith("~/"):
 		home = _home(executor)
 		if home is None:
@@ -201,7 +244,7 @@ def _pattern_dirs(
 	root = PurePosixPath(*parts[:split])
 	if split == len(parts):
 		return [root]
-	return _glob(executor, root, "/".join(parts[split:]))
+	return _glob(executor, root, "/".join(parts[split:]), conda_opt=conda_opt)
 
 
 def tool_search_dirs(
@@ -227,6 +270,8 @@ def tool_search_dirs(
 	if home is not None:
 		dirs.extend(_venv_bin_dirs(executor, home, nested=True))
 	dirs.extend(_venv_bin_dirs(executor, _TMP, nested=True))
+	for pattern in PYTHON_INSTALL_PATTERNS:
+		dirs.extend(_pattern_dirs(executor, root, pattern, conda_opt=True))
 	for pattern in extra_patterns:
 		dirs.extend(_pattern_dirs(executor, root, pattern))
 	unique: dict[PurePosixPath, None] = dict.fromkeys(dirs)
@@ -470,16 +515,44 @@ def _fallback_reason(tool: str, tried: Sequence[tuple[ToolLocation, _ProbeReport
 	return f"{report.requirement(tool)}; closest was {closest.executable}, which {report.lacks()}"
 
 
+def _later_path_locations(
+	executor: RuntimeCheckExecutor, tool: str, first: str | None
+) -> Iterator[ToolLocation]:
+	"""Yields the copies of tool in the PATH directories after the one that holds first.
+
+	An image may have two copies on PATH, such as /usr/local/bin/python3 from the base image and
+	/usr/bin/python3, where apt installs the python3 packages.
+	"""
+	seen = {first} if first is not None else set()
+	path = executor.read_env_var("PATH") or DEFAULT_PATH
+	for entry in path.split(executor.path_separator):
+		if not entry.startswith("/"):
+			continue
+		directory = PurePosixPath(entry)
+		executable = executor.resolve_executable(str(directory / tool))
+		if executable is None or executable in seen:
+			continue
+		seen.add(executable)
+		yield ToolLocation(tool=tool, executable=executable, directory=str(directory))
+
+
 def _candidates(
 	executor: RuntimeCheckExecutor,
 	tool: str,
 	workspace: OraclePath | None,
 	extra_patterns: Sequence[str],
+	*,
+	all_on_path: bool,
 ) -> Iterator[ToolLocation]:
-	"""Yields every location that holds tool, in search order."""
+	"""Yields every location that holds tool, in search order.
+
+	With all_on_path, the copies in later PATH directories follow the first one on PATH.
+	"""
 	on_path = executor.resolve_executable(tool)
 	if on_path is not None:
 		yield ToolLocation(tool=tool, executable=on_path, directory=None)
+	if all_on_path:
+		yield from _later_path_locations(executor, tool, on_path)
 	for directory in tool_search_dirs(executor, workspace=workspace, extra_patterns=extra_patterns):
 		executable = directory / tool
 		if executor.path_is_file(RuntimePath(executable)):
@@ -537,7 +610,9 @@ def find_tool(
 		else None
 	)
 	tried: list[tuple[ToolLocation, _ProbeReport | None]] = []
-	ordered = _candidates(executor, tool, workspace, extra_patterns)
+	ordered = _candidates(
+		executor, tool, workspace, extra_patterns, all_on_path=checked is not None
+	)
 	location = _first_passing(executor, ordered, checked, tried)
 	if location is not None:
 		return location

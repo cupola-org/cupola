@@ -64,6 +64,10 @@ class _FakeExecutor(LocalRuntimeCheckExecutor):
 	def _under_root(self, path: OraclePath) -> bool:
 		return Path(str(path)).is_relative_to(self.root)
 
+	def glob(self, path: OraclePath, pattern: str) -> list[Path]:
+		# Only globs under root, so a conda install on the test machine never counts.
+		return super().glob(path, pattern) if self._under_root(path) else []
+
 	def resolve_executable(
 		self, executable: str, *, env: Mapping[str, str] | None = None
 	) -> str | None:
@@ -127,6 +131,14 @@ def test_search_dirs_follow_the_documented_order(tmp_path: Path) -> None:
 	(tmp / "not-a-venv" / "bin").mkdir(parents=True)
 	for name in ("tools-b", "tools-a"):
 		(tmp_path / "extra" / name / "bin").mkdir(parents=True)
+	for rel in (
+		"miniconda3/envs/b/bin",
+		"miniconda3/envs/a/bin",
+		"mambaforge/envs/x/bin",
+		".pyenv/versions/3.11.9/bin",
+		".local/share/uv/python/cpython-3.12.8-linux-x86_64-gnu/bin",
+	):
+		(home / rel).mkdir(parents=True)
 
 	dirs = tool_search_dirs(
 		executor,
@@ -151,6 +163,16 @@ def test_search_dirs_follow_the_documented_order(tmp_path: Path) -> None:
 		f"{tmp}/nbenv/bin",
 		f"{tmp}/z-env/bin",
 		f"{tmp}/calchas.qpvD1H/.venv/bin",
+		f"{home}/miniconda3/bin",
+		f"{home}/miniconda3/envs/a/bin",
+		f"{home}/miniconda3/envs/b/bin",
+		f"{home}/anaconda3/bin",
+		f"{home}/miniforge3/bin",
+		f"{home}/mambaforge/bin",
+		f"{home}/mambaforge/envs/x/bin",
+		"/opt/conda/bin",
+		f"{home}/.pyenv/versions/3.11.9/bin",
+		f"{home}/.local/share/uv/python/cpython-3.12.8-linux-x86_64-gnu/bin",
 		f"{tmp_path}/extra/tools-a/bin",
 		f"{tmp_path}/extra/tools-b/bin",
 		f"{home}/opt/bin",
@@ -192,6 +214,47 @@ def test_probe_skips_a_path_python_without_the_packages(tmp_path: Path) -> None:
 	assert location is not None
 	assert location.executable == venv_python
 	assert [call["cmd"][0] for call in executor.calls] == ["/usr/bin/python3", venv_python]
+
+
+def _two_pythons_on_path(tmp_path: Path) -> tuple[_FakeExecutor, str, str]:
+	"""Returns an executor whose PATH holds a python3 in local/bin and then one in usr/bin."""
+	first = _touch(tmp_path / "local" / "bin" / "python3")
+	second = _touch(tmp_path / "usr" / "bin" / "python3")
+	executor = _FakeExecutor(tmp_path, on_path={"python3": first})
+	executor.env["PATH"] = f"{tmp_path}/local/bin:{tmp_path}/usr:{tmp_path}/usr/bin/"
+	return executor, first, second
+
+
+def test_probe_tries_every_python_on_path_in_path_order(tmp_path: Path) -> None:
+	executor, first, second = _two_pythons_on_path(tmp_path)
+	executor.passing = {second}
+
+	location = find_tool(executor, "python3", probe=("-c", "import x"))
+
+	assert location is not None
+	assert (location.executable, location.directory) == (second, f"{tmp_path}/usr/bin")
+	assert path_env(executor, location)["PATH"].startswith(f"{tmp_path}/usr/bin:")
+	assert [call["cmd"][0] for call in executor.calls] == [first, second]
+
+
+def test_without_a_probe_the_first_python_on_path_is_used(tmp_path: Path) -> None:
+	executor, first, _ = _two_pythons_on_path(tmp_path)
+
+	location = find_tool(executor, "python3")
+
+	assert location is not None
+	assert (location.executable, location.directory) == (first, None)
+	assert executor.calls == []
+
+
+def test_probe_failing_on_every_path_python_falls_back_to_the_first(tmp_path: Path) -> None:
+	executor, first, second = _two_pythons_on_path(tmp_path)
+
+	location = find_tool(executor, "python3", probe=("-c", "import x"))
+
+	assert location is not None
+	assert (location.executable, location.directory) == (first, None)
+	assert [call["cmd"][0] for call in executor.calls] == [first, second]
 
 
 def test_probe_failing_everywhere_falls_back_to_the_first_location(tmp_path: Path) -> None:
@@ -261,6 +324,50 @@ def test_dotnet_is_found_in_a_system_directory(tmp_path: Path) -> None:
 	)
 
 
+@pytest.mark.parametrize(
+	"install",
+	[
+		"miniconda3/envs/ae/bin",
+		"anaconda3/bin",
+		".pyenv/versions/3.10.14/bin",
+		".local/share/uv/python/cpython-3.10.16-linux-x86_64-gnu/bin",
+	],
+)
+def test_python_installs_outside_venvs_are_found(tmp_path: Path, install: str) -> None:
+	python = _touch(tmp_path / "home" / install / "python3")
+	executor = _FakeExecutor(tmp_path, on_path={"python3": "/usr/bin/python3"})
+	executor.passing = {python}
+
+	location = find_tool(
+		executor, "python3", workspace=RuntimePath.from_parts("."), probe=("-c", "import x")
+	)
+
+	assert location is not None
+	assert (location.executable, location.directory) == (python, str(Path(python).parent))
+	assert [call["cmd"][0] for call in executor.calls] == ["/usr/bin/python3", python]
+
+
+def test_python_installs_outside_venvs_still_need_the_probe(tmp_path: Path) -> None:
+	modules = ("numpy", "matplotlib")
+	conda = _touch(tmp_path / "home" / "miniconda3" / "envs" / "ae" / "bin" / "python3")
+	uv = _touch(tmp_path / "home" / ".local/share/uv/python/cpython-3.12.8/bin/python3")
+	executor = _FakeExecutor(tmp_path, on_path={"python3": "/usr/bin/python3"})
+	executor.outputs = {
+		"/usr/bin/python3": _probe_output(modules, modules),
+		conda: _probe_output(modules, modules),
+		uv: _probe_output(modules, ("matplotlib",)),
+	}
+
+	location = find_tool(executor, "python3", probe=python_probe(modules, min_version=(3, 6)))
+
+	assert location is not None
+	assert location.executable == "/usr/bin/python3"
+	assert location.fallback_reason == (
+		"no python3 is Python 3.6 or newer and imports all of numpy, matplotlib; closest was "
+		f"{uv}, which lacks matplotlib"
+	)
+
+
 class _OptExecutor(_FakeExecutor):
 	"""Shows a venv under /opt to every glob and records the glob roots."""
 
@@ -287,8 +394,29 @@ def test_a_venv_under_opt_is_never_found(tmp_path: Path) -> None:
 	dirs = tool_search_dirs(executor, extra_patterns=patterns)
 
 	assert location is None
-	assert not any(root == "/opt" or root.startswith("/opt/") for root in executor.glob_roots)
+	opt_roots = {root for root in executor.glob_roots if root == "/opt" or root.startswith("/opt/")}
+	assert opt_roots == {"/opt/conda/envs"}
 	assert "/opt/artevalbench/.venv/bin" not in [str(d) for d in dirs]
+
+
+class _CondaOptExecutor(_FakeExecutor):
+	"""Shows a conda env in /opt/conda/envs to the glob of that directory."""
+
+	def glob(self, path: OraclePath, pattern: str) -> list[Path]:
+		return [Path("/opt/conda/envs/ae/bin")] if str(path) == "/opt/conda/envs" else []
+
+
+def test_a_conda_env_under_opt_conda_is_found(tmp_path: Path) -> None:
+	executor = _CondaOptExecutor(tmp_path)
+	executor.extra_files = {"/opt/conda/envs/ae/bin/python3"}
+
+	location = find_tool(executor, "python3")
+
+	assert location is not None
+	assert (location.executable, location.directory) == (
+		"/opt/conda/envs/ae/bin/python3",
+		"/opt/conda/envs/ae/bin",
+	)
 
 
 @pytest.mark.parametrize(
