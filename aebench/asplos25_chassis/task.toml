@@ -1,9 +1,9 @@
 id = "asplos25_chassis"
 
-[case_brief]
-core_claim = "Build Chassis and reproduce the authors' reduced 81-benchmark target-aware speed/accuracy evaluation against Clang and Herbie from ASPLOS 2025."
-acceptable_evidence = "The released reduced evaluation covers the 81 Hamming and mathematics benchmark identities, all 12 Clang configurations, and nine targets on x86-64 or eight on ARM (AVX omitted). Require aggregate measured runtime/accuracy comparisons against Herbie 2.0.2 using both directly supported and desugared baseline programs for each supported target, and against the nondominated Clang configurations, plus Figures 7-9 and the cost/time plot. Aggregate over the common measured benchmark intersection used by the authors' plotting method, and report the contributing benchmark count per target, including any timeout or unsupported-program exclusions."
-allowed_tolerance = "Use the authors' reduced evaluation with seed 1. Require at least 1.05x speedup at equal or lower aggregate error at a point on each supported target's Herbie frontier and the Clang frontier. Aggregate summed measured runtime and error with the released artifact's convex Pareto helper; exact published speedup factors are not required. ARM validation covers eight targets and is not a nine-target reproduction."
+[goal]
+claim = "Build Chassis and reproduce the authors' reduced 81-benchmark target-aware speed/accuracy evaluation against Clang and Herbie from ASPLOS 2025."
+outputs = "The released reduced evaluation covers the 81 Hamming and mathematics benchmark identities, all 12 Clang configurations, and nine targets on x86-64 or eight on ARM (AVX omitted). Require aggregate measured runtime/accuracy comparisons against Herbie 2.0.2 using both directly supported and desugared baseline programs for each supported target, and against the nondominated Clang configurations, plus Figures 7-9 and the cost/time plot. Aggregate over the common measured benchmark intersection used by the authors' plotting method, and report the contributing benchmark count per target, including any timeout or unsupported-program exclusions."
+variation = "Use the authors' reduced evaluation with seed 1. Require at least 1.05x speedup at equal or lower aggregate error at a point on each supported target's Herbie frontier and the Clang frontier. Aggregate summed measured runtime and error with the released artifact's convex Pareto helper; exact published speedup factors are not required. ARM validation covers eight targets and is not a nine-target reproduction."
 
 [paper]
 title = "Target-Aware Implementation of Real Expressions"
@@ -30,6 +30,10 @@ timeout_ms = 43200000
 gpu = false
 interactive = false
 snapshot_timeout_seconds = 900
+
+[run.artifact_requirements]
+docker = false
+compose = false
 
 [run.prompt]
 profile = "artifact-eval-v1"
