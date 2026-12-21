@@ -133,6 +133,7 @@ def evaluate(reference: dict, output: Path, targets: set[str], revision: str) ->
 	clang_baselines = {flags: [0.0, 0.0] for flags in CLANG_FLAGS}
 	coverage = {target: 0 for target in targets}
 	timeouts = {target: [] for target in targets}
+	avx_crashes = []
 	baseline_failures = {}
 	for suite, names in reference.items():
 		baseline = json.loads(
@@ -169,7 +170,17 @@ def evaluate(reference: dict, output: Path, targets: set[str], revision: str) ->
 			improve = report[target]["improve"]
 			improved = rows(improve, names, target, improve=True)
 			compared = rows(report[target]["compare"]["baseline"], names, target, improve=False)
-			raw = json.loads((output / f"{suite}-1" / target / "herbie.json").read_text())
+			raw_path = output / f"{suite}-1" / target / "herbie.json"
+			if not raw_path.exists():
+				# improve.py ends the AVX search without a report when Herbie crashes on it with seed
+				# 1, and the evaluation goes on with no AVX programs for the suite.
+				if target == "avx" and not any(row["platform_cores"] for row in improved):
+					avx_crashes.append(suite)
+					continue
+				raise ValueError(
+					f"{suite}/{target}: {raw_path} is missing, so the search never ended"
+				)
+			raw = json.loads(raw_path.read_text())
 			if (
 				raw["commit"] != revision
 				or raw["seed"] != "1"
@@ -230,8 +241,13 @@ def evaluate(reference: dict, output: Path, targets: set[str], revision: str) ->
 						if row["platform_cores"]:
 							clang_baselines[tuple(flags)][0] += t
 							clang_baselines[tuple(flags)][1] += e
+	excluded = {}
+	if avx_crashes:
+		excluded["avx"] = f"the AVX search crashed with seed 1 on {', '.join(avx_crashes)}"
 	results = {}
 	for target, groups in sorted(comparisons.items()):
+		if target in excluded:
+			continue
 		if not coverage[target]:
 			raise ValueError(f"{target}: no comparable measured benchmarks")
 		chassis, supported, desugared = frontiers(groups)
@@ -242,6 +258,7 @@ def evaluate(reference: dict, output: Path, targets: set[str], revision: str) ->
 		"benchmarks": sum(map(len, reference.values())),
 		"targets": sorted(targets),
 		"comparable_benchmarks": coverage,
+		"excluded_targets": excluded,
 		"chassis_timeouts": timeouts,
 		"baseline_failures": baseline_failures,
 		"herbie_aggregate_speedup": results,
