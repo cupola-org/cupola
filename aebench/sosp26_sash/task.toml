@@ -11,6 +11,7 @@ sha256 = "55769b02f0774dfeefb3e61fefdc6351b3343ef5f2edeb1af347c3c2ae0582c7"
 title = "Ahead-of-Time Analysis of Shell Program Effects"
 version = "SOSP 2026 ACM DL PDF (doi:10.1145/3830418.3843861)"
 venue = "SOSP 2026"
+notes = "The ACM DL refuses scripted downloads. The authors post a copy at https://atlas.cs.brown.edu/pdf/sash:sosp:2026.pdf, a different file with SHA-256 21968e056f9e31176ddaf60756173e8dfa81057a99828bf2abd383b1a3bdd61e."
 
 [run]
 id = "sosp26_sash"
