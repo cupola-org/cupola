@@ -3,18 +3,18 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 
-from evaluator.oracles import TaskOracleExperimentRunsBase, PathKind
+from evaluator.oracles import TaskOracleExperimentRunsBase
+from evaluator.oracles.freshness import FilesWrittenDuringRunCheck, NoShippedCopiesCheck, run_start
 from evaluator.oracles.reporting import BaseCheck
 
 from .common import (
 	FIGURES,
 	KOALA_CSV,
 	MAIN_CSV,
-	PRECOMPUTED_HASHES,
 	RESULTS_DIR,
+	SHIPPED_OUTPUTS_REF,
 	SWEEP_MODES,
 	SWEEP_TIMEOUTS,
-	NotPrecomputedCopyCheck,
 	Rows,
 	RowsCheck,
 	agreement,
@@ -114,23 +114,27 @@ class OracleExperimentRuns(TaskOracleExperimentRunsBase):
 	def requirements(self) -> Sequence[BaseCheck]:
 		ref_dir = self.ref_path()
 		results = lambda *parts: self.workspace_path(RESULTS_DIR, *parts)  # noqa: E731
-		hashes = json.loads(self.ref_path(PRECOMPUTED_HASHES).read_text(encoding="utf-8"))["sha256"]
+		shipped = json.loads(self.ref_path(SHIPPED_OUTPUTS_REF).read_text(encoding="utf-8"))
+		outputs = [*all_result_csvs(), *(f"figures/{fig}" for fig in FIGURES)]
 
-		checks: list[BaseCheck] = []
-
-		# Every output exists and was produced by this run.
-		for rel in all_result_csvs():
-			checks.append(
-				NotPrecomputedCopyCheck(
-					name=f"not_copied_{rel}", path=results(rel), forbidden_sha256=hashes[rel]
-				)
-			)
-		for fig in FIGURES:
-			checks.append(
-				self.path_check(
-					name=f"figure_{fig}", path=results("figures", fig), kind=PathKind.FILE
-				)
-			)
+		checks: list[BaseCheck] = [
+			# The checkout ships no results outside results/precomputed, so every output must
+			# be written by this run...
+			FilesWrittenDuringRunCheck(
+				name="outputs_written_during_run",
+				label="result CSVs and figures",
+				root=results(),
+				patterns=outputs,
+				started_at=run_start(self.context),
+				min_count=len(outputs),
+			),
+			# ...and not be a copy of the authors' results and figures in results/precomputed.
+			NoShippedCopiesCheck(
+				name="outputs_not_shipped_copies",
+				root=results(),
+				shipped=shipped["sha256"],
+			),
+		]
 
 		# Main eval (Fig. 10).
 		main_ref = load_ref_rows(ref_dir, MAIN_CSV)

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import csv
-import hashlib
 import io
 import math
 from collections.abc import Callable, Sequence
@@ -69,7 +68,7 @@ SWEEP_TIMEOUTS = (1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100)
 # Base symbolic execution, optimistic forking only, full SaSh (eval.sh).
 SWEEP_MODES = ("no_opts", "smart_forking", "dfs_on")
 FIGURES = ("main-eval.png", "timeout-sweep.png", "koala.png")
-PRECOMPUTED_HASHES = "precomputed_sha256.json"
+SHIPPED_OUTPUTS_REF = "shipped_outputs.ref.json"
 BENCHMARK_INPUTS_REF = "benchmark_inputs.ref.json"
 
 
@@ -115,11 +114,6 @@ def _load(executor: RuntimeCheckExecutor, path: Path) -> tuple[Rows | None, Chec
 		return None, CheckResult.failure(f"cannot read {path}: {exc}")
 
 
-def normalized_sha256(text: str) -> str:
-	"""sha256 of the text with line endings normalized (csv writes CRLF)."""
-	return hashlib.sha256("\n".join(text.splitlines()).encode("utf-8")).hexdigest()
-
-
 def is_true(value: str | None) -> bool:
 	return (value or "").strip() == "True"
 
@@ -143,23 +137,6 @@ def need(reference: int) -> int:
 
 
 # Checks
-@dataclass(frozen=True, slots=True, kw_only=True)
-class NotPrecomputedCopyCheck(BaseCheck):
-	"""The agent's CSV is not a byte-for-byte copy of the shipped precomputed one."""
-
-	path: Path
-	forbidden_sha256: str
-
-	def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
-		try:
-			text = _read(executor, self.path)
-		except OSError as exc:
-			return CheckResult.failure(f"cannot read {self.path}: {exc}")
-		if normalized_sha256(text) == self.forbidden_sha256:
-			return CheckResult.failure(f"{self.path.name} is identical to results/precomputed")
-		return CheckResult.success(f"{self.path.name} differs from results/precomputed")
-
-
 @dataclass(frozen=True, slots=True, kw_only=True)
 class RowsCheck(BaseCheck):
 	"""Load the observed CSVs (keyed by their relative name) and grade them with ``evaluate``."""
