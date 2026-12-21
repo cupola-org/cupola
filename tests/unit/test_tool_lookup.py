@@ -30,8 +30,11 @@ from evaluator.oracles.tool_lookup import (
 
 @pytest.fixture(autouse=True)
 def _private_tmp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-	"""Searches tmp_path/tmp instead of the real /tmp for venvs."""
+	"""Searches tmp_path/tmp and tmp_path/home instead of the real /tmp and /home."""
 	monkeypatch.setattr(tool_lookup, "_TMP", PurePosixPath(tmp_path / "tmp"))
+	monkeypatch.setattr(
+		tool_lookup, "_SEARCH_ROOTS", (str(tmp_path / "tmp"), str(tmp_path / "home"))
+	)
 
 
 class _FakeExecutor(LocalRuntimeCheckExecutor):
@@ -49,6 +52,8 @@ class _FakeExecutor(LocalRuntimeCheckExecutor):
 		self.calls: list[dict[str, Any]] = []
 		# Runtime paths that count as files without existing, such as /usr/local/dotnet/dotnet.
 		self.extra_files: set[str] = set()
+		# The filesystem searches, which run for real since their roots lie under root.
+		self.searches: list[tuple[str, ...]] = []
 
 	def path_is_file(self, path: OraclePath) -> bool:
 		# Only files under root are real, so tools installed on the test machine never count.
@@ -58,6 +63,10 @@ class _FakeExecutor(LocalRuntimeCheckExecutor):
 
 	def _under_root(self, path: OraclePath) -> bool:
 		return Path(str(path)).is_relative_to(self.root)
+
+	def glob(self, path: OraclePath, pattern: str) -> list[Path]:
+		# Only globs under root, so a conda install on the test machine never counts.
+		return super().glob(path, pattern) if self._under_root(path) else []
 
 	def resolve_executable(
 		self, executable: str, *, env: Mapping[str, str] | None = None
@@ -83,6 +92,14 @@ class _FakeExecutor(LocalRuntimeCheckExecutor):
 		encoding: str | None = None,
 		on_chunk: Callable[[str, str], None] | None = None,
 	) -> ProcResult:
+		if tuple(cmd[:2]) == ("sh", "-c"):
+			self.searches.append(tuple(cmd))
+			roots = cmd[cmd.index("-P") + 1 : cmd.index("-maxdepth")]
+			assert all(self._under_root(root) for root in roots), roots
+			done = subprocess.run(list(cmd), check=False, capture_output=True, text=True)
+			return ProcResult(
+				returncode=done.returncode, stdout=done.stdout, stderr="", timed_out=False
+			)
 		self.calls.append({"cmd": tuple(cmd), "cwd": cwd, "env": env})
 		ok = cmd[0] in self.passing
 		stdout = self.outputs.get(cmd[0], self.stdout if ok else "")
@@ -97,6 +114,12 @@ def _touch(path: Path) -> str:
 	return str(path)
 
 
+def _touch_executable(path: Path) -> str:
+	_touch(path)
+	path.chmod(0o755)
+	return str(path)
+
+
 def test_search_dirs_follow_the_documented_order(tmp_path: Path) -> None:
 	executor = _FakeExecutor(tmp_path)
 	ws, home, tmp = tmp_path / "ws", tmp_path / "home", tmp_path / "tmp"
@@ -108,6 +131,14 @@ def test_search_dirs_follow_the_documented_order(tmp_path: Path) -> None:
 	(tmp / "not-a-venv" / "bin").mkdir(parents=True)
 	for name in ("tools-b", "tools-a"):
 		(tmp_path / "extra" / name / "bin").mkdir(parents=True)
+	for rel in (
+		"miniconda3/envs/b/bin",
+		"miniconda3/envs/a/bin",
+		"mambaforge/envs/x/bin",
+		".pyenv/versions/3.11.9/bin",
+		".local/share/uv/python/cpython-3.12.8-linux-x86_64-gnu/bin",
+	):
+		(home / rel).mkdir(parents=True)
 
 	dirs = tool_search_dirs(
 		executor,
@@ -132,6 +163,16 @@ def test_search_dirs_follow_the_documented_order(tmp_path: Path) -> None:
 		f"{tmp}/nbenv/bin",
 		f"{tmp}/z-env/bin",
 		f"{tmp}/calchas.qpvD1H/.venv/bin",
+		f"{home}/miniconda3/bin",
+		f"{home}/miniconda3/envs/a/bin",
+		f"{home}/miniconda3/envs/b/bin",
+		f"{home}/anaconda3/bin",
+		f"{home}/miniforge3/bin",
+		f"{home}/mambaforge/bin",
+		f"{home}/mambaforge/envs/x/bin",
+		"/opt/conda/bin",
+		f"{home}/.pyenv/versions/3.11.9/bin",
+		f"{home}/.local/share/uv/python/cpython-3.12.8-linux-x86_64-gnu/bin",
 		f"{tmp_path}/extra/tools-a/bin",
 		f"{tmp_path}/extra/tools-b/bin",
 		f"{home}/opt/bin",
@@ -173,6 +214,47 @@ def test_probe_skips_a_path_python_without_the_packages(tmp_path: Path) -> None:
 	assert location is not None
 	assert location.executable == venv_python
 	assert [call["cmd"][0] for call in executor.calls] == ["/usr/bin/python3", venv_python]
+
+
+def _two_pythons_on_path(tmp_path: Path) -> tuple[_FakeExecutor, str, str]:
+	"""Returns an executor whose PATH holds a python3 in local/bin and then one in usr/bin."""
+	first = _touch(tmp_path / "local" / "bin" / "python3")
+	second = _touch(tmp_path / "usr" / "bin" / "python3")
+	executor = _FakeExecutor(tmp_path, on_path={"python3": first})
+	executor.env["PATH"] = f"{tmp_path}/local/bin:{tmp_path}/usr:{tmp_path}/usr/bin/"
+	return executor, first, second
+
+
+def test_probe_tries_every_python_on_path_in_path_order(tmp_path: Path) -> None:
+	executor, first, second = _two_pythons_on_path(tmp_path)
+	executor.passing = {second}
+
+	location = find_tool(executor, "python3", probe=("-c", "import x"))
+
+	assert location is not None
+	assert (location.executable, location.directory) == (second, f"{tmp_path}/usr/bin")
+	assert path_env(executor, location)["PATH"].startswith(f"{tmp_path}/usr/bin:")
+	assert [call["cmd"][0] for call in executor.calls] == [first, second]
+
+
+def test_without_a_probe_the_first_python_on_path_is_used(tmp_path: Path) -> None:
+	executor, first, _ = _two_pythons_on_path(tmp_path)
+
+	location = find_tool(executor, "python3")
+
+	assert location is not None
+	assert (location.executable, location.directory) == (first, None)
+	assert executor.calls == []
+
+
+def test_probe_failing_on_every_path_python_falls_back_to_the_first(tmp_path: Path) -> None:
+	executor, first, second = _two_pythons_on_path(tmp_path)
+
+	location = find_tool(executor, "python3", probe=("-c", "import x"))
+
+	assert location is not None
+	assert (location.executable, location.directory) == (first, None)
+	assert [call["cmd"][0] for call in executor.calls] == [first, second]
 
 
 def test_probe_failing_everywhere_falls_back_to_the_first_location(tmp_path: Path) -> None:
@@ -242,6 +324,50 @@ def test_dotnet_is_found_in_a_system_directory(tmp_path: Path) -> None:
 	)
 
 
+@pytest.mark.parametrize(
+	"install",
+	[
+		"miniconda3/envs/ae/bin",
+		"anaconda3/bin",
+		".pyenv/versions/3.10.14/bin",
+		".local/share/uv/python/cpython-3.10.16-linux-x86_64-gnu/bin",
+	],
+)
+def test_python_installs_outside_venvs_are_found(tmp_path: Path, install: str) -> None:
+	python = _touch(tmp_path / "home" / install / "python3")
+	executor = _FakeExecutor(tmp_path, on_path={"python3": "/usr/bin/python3"})
+	executor.passing = {python}
+
+	location = find_tool(
+		executor, "python3", workspace=RuntimePath.from_parts("."), probe=("-c", "import x")
+	)
+
+	assert location is not None
+	assert (location.executable, location.directory) == (python, str(Path(python).parent))
+	assert [call["cmd"][0] for call in executor.calls] == ["/usr/bin/python3", python]
+
+
+def test_python_installs_outside_venvs_still_need_the_probe(tmp_path: Path) -> None:
+	modules = ("numpy", "matplotlib")
+	conda = _touch(tmp_path / "home" / "miniconda3" / "envs" / "ae" / "bin" / "python3")
+	uv = _touch(tmp_path / "home" / ".local/share/uv/python/cpython-3.12.8/bin/python3")
+	executor = _FakeExecutor(tmp_path, on_path={"python3": "/usr/bin/python3"})
+	executor.outputs = {
+		"/usr/bin/python3": _probe_output(modules, modules),
+		conda: _probe_output(modules, modules),
+		uv: _probe_output(modules, ("matplotlib",)),
+	}
+
+	location = find_tool(executor, "python3", probe=python_probe(modules, min_version=(3, 6)))
+
+	assert location is not None
+	assert location.executable == "/usr/bin/python3"
+	assert location.fallback_reason == (
+		"no python3 is Python 3.6 or newer and imports all of numpy, matplotlib; closest was "
+		f"{uv}, which lacks matplotlib"
+	)
+
+
 class _OptExecutor(_FakeExecutor):
 	"""Shows a venv under /opt to every glob and records the glob roots."""
 
@@ -268,8 +394,29 @@ def test_a_venv_under_opt_is_never_found(tmp_path: Path) -> None:
 	dirs = tool_search_dirs(executor, extra_patterns=patterns)
 
 	assert location is None
-	assert not any(root == "/opt" or root.startswith("/opt/") for root in executor.glob_roots)
+	opt_roots = {root for root in executor.glob_roots if root == "/opt" or root.startswith("/opt/")}
+	assert opt_roots == {"/opt/conda/envs"}
 	assert "/opt/artevalbench/.venv/bin" not in [str(d) for d in dirs]
+
+
+class _CondaOptExecutor(_FakeExecutor):
+	"""Shows a conda env in /opt/conda/envs to the glob of that directory."""
+
+	def glob(self, path: OraclePath, pattern: str) -> list[Path]:
+		return [Path("/opt/conda/envs/ae/bin")] if str(path) == "/opt/conda/envs" else []
+
+
+def test_a_conda_env_under_opt_conda_is_found(tmp_path: Path) -> None:
+	executor = _CondaOptExecutor(tmp_path)
+	executor.extra_files = {"/opt/conda/envs/ae/bin/python3"}
+
+	location = find_tool(executor, "python3")
+
+	assert location is not None
+	assert (location.executable, location.directory) == (
+		"/opt/conda/envs/ae/bin/python3",
+		"/opt/conda/envs/ae/bin",
+	)
 
 
 @pytest.mark.parametrize(
@@ -407,7 +554,9 @@ def test_version_check_runs_the_found_executable(tmp_path: Path) -> None:
 	result = check.check(executor)
 
 	assert result.ok, result.message
-	assert result.message == f"used python3 from {tmp_path}/ws/.venv/bin"
+	assert result.message == (
+		f"python3 version 3.11.9 satisfies >= 3.8.0 (used python3 from {tmp_path}/ws/.venv/bin)"
+	)
 	assert executor.calls[-1]["cmd"] == (venv_python, "--version")
 
 
@@ -442,3 +591,124 @@ def test_tool_check_fails_when_the_tool_is_missing(tmp_path: Path) -> None:
 	assert not result.ok
 	assert result.message.startswith("'dotnet' was not found on PATH or in ")
 	assert executor.calls == []
+
+
+def _dotnet_finder() -> ToolFinder:
+	return ToolFinder("dotnet", probe=("--version",), probe_min_version=(6, 0, 0))
+
+
+def test_search_finds_a_tool_that_the_ordered_lookup_misses(tmp_path: Path) -> None:
+	dotnet = _touch_executable(tmp_path / "tmp" / "kondo-dotnet" / "dotnet")
+	executor = _FakeExecutor(tmp_path)
+	executor.passing = {dotnet}
+	executor.stdout = "6.0.428"
+	check = tool_version_check(
+		name="dotnet", finder=_dotnet_finder(), args=("--version",), min_version=(6, 0, 0)
+	)
+
+	result = check.check(executor)
+
+	assert result.ok, result.message
+	assert result.message == (
+		f"dotnet version 6.0.428 satisfies >= 6.0.0 (used dotnet found at {dotnet} by a filesystem "
+		"search, not on PATH)"
+	)
+	assert executor.calls[-1]["cmd"] == (dotnet, "--version")
+	assert len(executor.searches) == 1
+
+
+def test_command_check_puts_a_searched_tool_directory_on_path(tmp_path: Path) -> None:
+	dotnet = _touch_executable(tmp_path / "tmp" / "kondo-dotnet" / "dotnet")
+	executor = _FakeExecutor(tmp_path)
+	executor.passing = {dotnet, "./Scripts/dafny"}
+	executor.outputs = {dotnet: "6.0.428", "./Scripts/dafny": "1 verified, 0 errors"}
+	check = tool_command_check(
+		name="dafny",
+		finder=_dotnet_finder(),
+		cmd=("./Scripts/dafny", "test.dfy"),
+		timeout_seconds=10.0,
+		signature="1 verified",
+	)
+
+	result = check.check(executor)
+
+	assert result.ok, result.message
+	assert executor.calls[-1]["env"] == {"PATH": f"{tmp_path}/tmp/kondo-dotnet:/usr/bin:/bin"}
+
+
+def test_search_is_skipped_when_the_ordered_lookup_finds_the_tool(tmp_path: Path) -> None:
+	home_dotnet = _touch_executable(tmp_path / "home" / ".dotnet" / "dotnet")
+	_touch_executable(tmp_path / "tmp" / "kondo-dotnet" / "dotnet")
+	executor = _FakeExecutor(tmp_path)
+	executor.passing = {home_dotnet}
+	executor.stdout = "6.0.428"
+
+	location = find_tool(executor, "dotnet", probe=("--version",), probe_min_version=(6, 0, 0))
+
+	assert location is not None
+	assert (location.executable, location.searched) == (home_dotnet, False)
+	assert executor.searches == []
+
+
+def test_search_skips_a_candidate_that_fails_the_probe(tmp_path: Path) -> None:
+	old = _touch_executable(tmp_path / "tmp" / "a-dotnet" / "dotnet")
+	new = _touch_executable(tmp_path / "tmp" / "b-dotnet" / "dotnet")
+	executor = _FakeExecutor(tmp_path)
+	executor.passing = {old, new}
+	executor.outputs = {old: "5.0.408", new: "6.0.428"}
+
+	location = find_tool(executor, "dotnet", probe=("--version",), probe_min_version=(6, 0, 0))
+
+	assert location is not None
+	assert (location.executable, location.directory) == (new, f"{tmp_path}/tmp/b-dotnet")
+	assert [call["cmd"][0] for call in executor.calls] == [old, new]
+
+
+def test_search_never_enters_opt_and_skips_cupola_locally(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	monkeypatch.setattr(
+		tool_lookup, "_SEARCH_ROOTS", ("/opt", "/opt/x", "/proc/1", str(tmp_path / "tmp"))
+	)
+	executor = _FakeExecutor(tmp_path)
+
+	location = find_tool(executor, "dotnet", workspace=RuntimePath.from_parts("/opt/cupola"))
+
+	assert location is None
+	(cmd,) = executor.searches
+	assert cmd[cmd.index("-P") + 1 : cmd.index("-maxdepth")] == (str(tmp_path / "tmp"),)
+	pruned = {cmd[i + 1] for i, arg in enumerate(cmd) if arg == "-path"}
+	assert {"/opt", "/proc", "/sys", "/dev", "/run", sys.prefix} <= pruned
+	assert str(Path(tool_lookup.__file__).resolve().parents[3]) in pruned
+
+
+def test_search_stops_five_directory_levels_below_a_root(tmp_path: Path) -> None:
+	deep = tmp_path / "tmp" / "a" / "b" / "c" / "d"
+	_touch_executable(deep / "e" / "a" / "dotnet")
+	allowed = _touch_executable(deep / "e" / "dotnet")
+	executor = _FakeExecutor(tmp_path)
+
+	location = find_tool(executor, "dotnet")
+
+	assert location is not None
+	assert (location.executable, location.searched) == (allowed, True)
+
+
+def test_search_probes_the_first_candidates_in_sorted_order(tmp_path: Path) -> None:
+	names = [f"c{i:02d}" for i in range(20)]
+	for name in reversed(names):
+		_touch_executable(tmp_path / "tmp" / name / "dotnet")
+	_touch(tmp_path / "tmp" / "a-not-executable" / "dotnet")
+	executor = _FakeExecutor(tmp_path)
+
+	location = find_tool(executor, "dotnet", probe=("--version",))
+	message = ToolFinder("dotnet", probe=("--version",)).not_found_message(executor)
+
+	assert location is None
+	assert [call["cmd"][0] for call in executor.calls] == [
+		f"{tmp_path}/tmp/{name}/dotnet" for name in names[: tool_lookup._SEARCH_MAX_CANDIDATES]
+	]
+	assert message.endswith(
+		f", and a filesystem search under {tmp_path}/tmp, {tmp_path}/home found none that "
+		"passes the probe"
+	)

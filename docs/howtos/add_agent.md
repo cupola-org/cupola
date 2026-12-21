@@ -204,6 +204,10 @@ The script should follow these rules.
 - Start the CLI in its non-interactive mode with every permission prompt
   disabled, since the container is the sandbox, and turn off the CLI's own
   sandbox if it has one.
+- Turn off the CLI's tools that only work in a session that outlives the
+  turn, since the CLI exits when the agent ends its turn and nothing wakes it
+  later (`agents/claude/agent.sh` passes `--disallowedTools` for Claude Code's
+  `ScheduleWakeup` and `CronCreate`, among others).
 - Point the CLI's config directory at `$AGENT_STATE_DIR` (for example
   `CLAUDE_CONFIG_DIR`, `CODEX_HOME`). For `mode = "local"` tasks, `HOME` is your
   real home directory, so this prevents the run reading or changing your own

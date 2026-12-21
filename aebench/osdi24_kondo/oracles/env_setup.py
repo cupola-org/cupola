@@ -6,6 +6,8 @@ from evaluator.oracles import TaskOracleEnvSetupBase, PathKind
 from evaluator.oracles.reporting import BaseCheck
 from evaluator.oracles.tool_lookup import ToolFinder, python_probe, tool_version_check
 
+_DOTNET_MIN_VERSION = (6, 0, 0)
+
 
 class OracleEnvSetup(TaskOracleEnvSetupBase):
 	"""Confirm the documented Kondo toolchain and source tree are present."""
@@ -14,15 +16,22 @@ class OracleEnvSetup(TaskOracleEnvSetupBase):
 		"""Returns minimum version checks for dotnet 6, java and javac 17 and python3 3.6, a check that
 		make is on PATH, and checks for the local-dafny and kondoPrototypes directories.
 
-		dotnet is also found in ~/.dotnet, where dotnet-install.sh puts it, and python3 is the first
-		one of at least 3.6, on PATH or in a venv, as tool_lookup describes.
+		dotnet is also found in ~/.dotnet, where dotnet-install.sh puts it, or by the filesystem
+		search, such as in /tmp/kondo-dotnet, as tool_lookup describes. The lookup takes the first
+		dotnet whose --version is at least 6, and python3 is the first one of at least 3.6, on PATH
+		or in a venv.
 		"""
 		return (
 			tool_version_check(
 				name="dotnet",
-				finder=ToolFinder("dotnet", workspace=self.runtime_path()),
+				finder=ToolFinder(
+					"dotnet",
+					workspace=self.runtime_path(),
+					probe=("--version",),
+					probe_min_version=_DOTNET_MIN_VERSION,
+				),
 				args=("--version",),
-				min_version=(6, 0, 0),
+				min_version=_DOTNET_MIN_VERSION,
 			),
 			self.version_check(
 				name="java",

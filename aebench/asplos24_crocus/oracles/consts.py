@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-# Oracle 1, env_setup, checks the host side of the artifact, as in the asplos25_golf task.
+# Oracle 1, env_setup, checks the host side of the artifact.
 DOCKER_MIN_VERSION = (20, 10, 0)
 README_PATH = "README.md"
 DOCKERFILE_PATH = "Dockerfile"

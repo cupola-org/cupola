@@ -14,6 +14,7 @@ from .common import (
 	TOOL_LOOKUP_ENV,
 	TOOL_LOOKUP_MODES,
 	InvalidModeCheck,
+	NamedVersionCheck,
 	ToolLookup,
 	env_mode,
 )
@@ -38,7 +39,8 @@ class OracleEnvSetup(TaskOracleEnvSetupBase):
 
 		AE_RTL_REPAIR_TOOL_LOOKUP selects how the tools are found, as described in common.py. An
 		unknown value gives one failing InvalidModeCheck. bitwuzla must report 1.0-prerelease,
-		verilator a 4.x release and iverilog version 12.0.
+		verilator a 4.x release and iverilog version 12.0. The tool checks name the executable they
+		ran.
 		"""
 		mode = env_mode(TOOL_LOOKUP_ENV, "relaxed")
 		if mode not in TOOL_LOOKUP_MODES:
@@ -54,6 +56,23 @@ class OracleEnvSetup(TaskOracleEnvSetupBase):
 		lookup = ToolLookup(self.executor, workspace_dir=self.workspace_path())
 		oss_explicit = self._oss_cad_suite_explicit_dirs(lookup)
 		oss_fallback = lookup.oss_cad_suite_dirs() if mode == "relaxed" else []
+
+		def tool_check(
+			name: str,
+			cmd: tuple[str, ...],
+			min_version: tuple[int, int, int],
+			max_version: tuple[int, int, int] | None = None,
+			version_regex: str | None = None,
+		) -> BaseCheck:
+			inner = self.version_check(
+				name=name,
+				cmd=cmd,
+				min_version=min_version,
+				max_version=max_version,
+				version_regex=version_regex,
+				timeout_seconds=10.0,
+			)
+			return NamedVersionCheck(name=name, inner=inner, executable=cmd[0])
 
 		def eda_tool_cmd(tool: str, *args: str) -> tuple[str, ...]:
 			return lookup.command(
@@ -93,40 +112,27 @@ class OracleEnvSetup(TaskOracleEnvSetupBase):
 				min_version=(3, 10, 0),
 				timeout_seconds=10.0,
 			),
-			self.version_check(
-				name="cargo",
-				cmd=cargo_cmd,
-				min_version=(1, 60, 0),
-				timeout_seconds=10.0,
-			),
-			self.version_check(
-				name="bitwuzla",
-				cmd=eda_tool_cmd("bitwuzla", "--version"),
-				min_version=(1, 0, 0),
+			tool_check("cargo", cargo_cmd, (1, 60, 0)),
+			tool_check(
+				"bitwuzla",
+				eda_tool_cmd("bitwuzla", "--version"),
+				(1, 0, 0),
 				max_version=(1, 0, 0),
 				version_regex=r"1\.0-prerelease",
-				timeout_seconds=10.0,
 			),
-			self.version_check(
-				name="verilator",
-				cmd=eda_tool_cmd("verilator", "--version"),
-				min_version=(4, 0, 0),
+			tool_check(
+				"verilator",
+				eda_tool_cmd("verilator", "--version"),
+				(4, 0, 0),
 				max_version=(4, 999, 999),
-				timeout_seconds=10.0,
 			),
-			self.version_check(
-				name="iverilog",
-				cmd=eda_tool_cmd("iverilog", "-V"),
-				min_version=(12, 0, 0),
+			tool_check(
+				"iverilog",
+				eda_tool_cmd("iverilog", "-V"),
+				(12, 0, 0),
 				version_regex=r"Icarus Verilog version 12\.0",
-				timeout_seconds=10.0,
 			),
-			self.version_check(
-				name="yosys",
-				cmd=eda_tool_cmd("yosys", "-version"),
-				min_version=(0, 9, 0),
-				timeout_seconds=10.0,
-			),
+			tool_check("yosys", eda_tool_cmd("yosys", "-version"), (0, 9, 0)),
 			self.path_check(
 				name="artifact_root_exists",
 				path=self.workspace_path(),

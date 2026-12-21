@@ -322,7 +322,10 @@ class PromptBundle(_Model):
 
 
 class AgentFailureCause(str, Enum):
-	"""Why an agent exited with a nonzero code, as its log or the time limit shows."""
+	"""Why an agent failed, as its log or the time limit shows.
+
+	Every cause but agent_waiting comes with a nonzero exit code.
+	"""
 
 	# The account's usage limit, quota or rate limit.
 	USAGE_LIMIT = "usage_limit"
@@ -336,6 +339,9 @@ class AgentFailureCause(str, Enum):
 	TIMEOUT = "timeout"
 	# The log gives no reason.
 	UNKNOWN = "unknown"
+	# The agent exited with 0 but ended its turn waiting for a wakeup it had scheduled, such as with
+	# Claude Code's ScheduleWakeup, which a non-interactive run never delivers.
+	AGENT_WAITING = "agent_waiting"
 
 
 class AgentFailure(_Model):
@@ -353,7 +359,8 @@ class AgentResult(_Model):
 	message_count: int | None = None
 	# The agent's last message, which the report shows as its summary.
 	output: str = ""
-	# Why the agent exited with a nonzero code. None when it exited with 0, and in older runs.
+	# Why the agent exited with a nonzero code, or agent_waiting when it exited with 0 while waiting
+	# for a wakeup. None for any other run that exited with 0, and in older runs.
 	failure: AgentFailure | None = None
 
 
@@ -397,6 +404,8 @@ class TrackedFilesCheck(_Model):
 	modified_count: int = 0
 	deleted_count: int = 0
 	mode_changed_count: int = 0
+	# Files whose content could not be read, so neither modified nor deleted is known.
+	unreadable_count: int = 0
 	# The files Cupola removed before the run, counted by their final state, such as
 	# {"same_as_commit": 10}. Empty when it removed none.
 	removed_before_run: dict[str, int] = Field(default_factory=dict)
@@ -406,6 +415,8 @@ class SystemFilesCheck(_Model):
 	diff_path: str
 	changed: int
 	executables_count: int = 0
+	# The files in program directories past the cap, neither checked nor listed.
+	executables_omitted: int = 0
 	python_startup_count: int = 0
 	etc_count: int = 0
 
@@ -453,6 +464,58 @@ class CommandMonitorInfo(_Model):
 	file_events: FileEventsInfo | None = None
 
 
+class HostDockerContainer(_Model):
+	"""A container that appeared on the host Docker daemon during the run."""
+
+	id: str
+	name: str
+	image: str
+	# Docker's state, such as running, exited or created.
+	state: str
+	running: bool
+	removed: bool = False
+	# Why docker rm failed, or None.
+	remove_error: str | None = None
+
+
+class HostDockerImage(_Model):
+	"""An image that appeared on the host Docker daemon during the run."""
+
+	id: str
+	# The repository:tag names, empty for an untagged image.
+	tags: list[str] = Field(default_factory=list)
+	removed: bool = False
+	# Why docker rmi failed, or None.
+	remove_error: str | None = None
+
+
+class HostDockerLeftovers(_Model):
+	"""What host_docker_leftovers.json holds, for a task that gives the agent the Docker socket."""
+
+	# When the daemon was listed, before the agent started and after the oracle.
+	listed_before_at: datetime | None = None
+	listed_after_at: datetime | None = None
+	# Whether --cleanup-host-docker asked to remove them.
+	cleanup: bool = False
+	# Why the daemon could not be listed, in which case containers and images are empty.
+	error: str | None = None
+	containers: list[HostDockerContainer] = Field(default_factory=list)
+	images: list[HostDockerImage] = Field(default_factory=list)
+
+
+class HostDockerInfo(_Model):
+	"""The counts of host_docker_leftovers.json that RunResult keeps."""
+
+	record_path: str
+	containers: int = 0
+	running_containers: int = 0
+	images: int = 0
+	cleanup: bool = False
+	removed_containers: int = 0
+	removed_images: int = 0
+	error: str | None = None
+
+
 class RunResult(_Model):
 	id: str
 	status: RunStatus
@@ -471,6 +534,9 @@ class RunResult(_Model):
 	trace_format: str | None = None
 	agent: AgentResult
 	command_monitor: CommandMonitorInfo | None = None
+	# What the run left on the host Docker daemon. None when the task does not set
+	# artifact_requirements.docker, when the agent never started, and in older runs.
+	host_docker: HostDockerInfo | None = None
 	error: str | None = None
 
 	@property
@@ -518,6 +584,9 @@ class RunOptions(_Model):
 	file_events: FileEventsMode = "filtered"
 	trajectory_audit: bool = False
 	oracle_fail_fast: bool = False
+	# Remove what the run left on the host Docker daemon, for a task that sets
+	# artifact_requirements.docker. Without it, the leftovers are only recorded.
+	cleanup_host_docker: bool = False
 
 
 class UpstreamSourceType(str, Enum):
@@ -806,7 +875,8 @@ class TaskRunResult(BaseModel):
 	status: TaskStatus
 	finished_at: datetime
 	case_dir: str
-	artifact_dir: str
+	# None for a task without a bundled artifact/ directory, such as one cloned from git.
+	artifact_dir: str | None
 	output_dir: str
 	goal: Goal
 	runtime_result: RunResult

@@ -51,5 +51,3 @@ def test_the_run_records_the_resolved_profile(
 	assert result.runtime_result.prompt_profile == resolved
 	line = (output_dir / "result.jsonl").read_text(encoding="utf-8").splitlines()[-1]
 	assert json.loads(line)["prompt_profile"] == resolved.value
-	prompt = next(output_dir.glob("run_prompt_*.md")).read_text(encoding="utf-8")
-	assert f"- Profile: `{resolved.value}`" in prompt

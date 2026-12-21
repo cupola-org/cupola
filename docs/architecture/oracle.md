@@ -20,7 +20,8 @@ BaseCheck                        (abstract, in oracles/reporting.py)
     ├── ListSimilarityCheck
     ├── ElementwiseEqualityCheck
     ├── ElementwiseSimilarityThresholdCheck
-    ├── WrittenDuringRunCheck    (this and the next in oracles/freshness.py)
+    ├── WrittenDuringRunCheck    (this and the next two in oracles/freshness.py)
+    ├── FilesWrittenDuringRunCheck
     ├── NoShippedCopiesCheck
     └── ... (custom checks for specific tasks)
 
@@ -99,7 +100,7 @@ The built-in checks are in `oracles/checks.py`, and any phase can use any of the
 
 | Check | What it does |
 | --- | --- |
-| `VersionCheck` | runs a command (e.g., `rustc --version`), picks the version out of its output and fails if it is below `min_version` or above `max_version` |
+| `VersionCheck` | runs a command (e.g., `rustc --version`), picks the version out of its output, fails if it is below `min_version` or above `max_version` and names the program and the version it found in its message (e.g., `rustc version 1.75.0 satisfies >= 1.70.0`) |
 | `EnvVarCheck` | checks that an environment variable matches `expected` (`EnvMatchMode` exact, contains or regex) |
 | `PathCheck` | checks that a path exists and, with `kind` (`PathKind`), that it is a file or a directory |
 | `CommandCheck` | runs a command with a timeout and fails on a nonzero exit, or if `signature` is set and the output does not contain it, which it finds even when the saved output is truncated |
@@ -109,23 +110,26 @@ The built-in checks are in `oracles/checks.py`, and any phase can use any of the
 | `ElementwiseEqualityCheck` | checks that two number sequences are equal at every position |
 | `ElementwiseSimilarityThresholdCheck` | checks that every pair of elements has a similarity of at least `threshold` |
 
-When the upstream repository commits the outputs that the oracle compares with `refs/`, the comparison passes before the agent runs anything. For such outputs, list them in `[run.prepare] remove` of `task.toml` (see [Adding a task](../howtos/add_task.md)) and add a `WrittenDuringRunCheck` (in `oracles/freshness.py`), which fails if the file was last modified before the agent started (`runtime_result.started_at`), e.g., after the agent restored it from git. It reads the modification time in whole seconds and fails when the oracle runs without a run result, and since a `touch` of the file also passes it, it shows only that the file changed during the run. When the artifact ships its outputs in an archive or a second repository, a `NoShippedCopiesCheck` fails if any output is byte for byte a shipped copy, given the SHA-256 of each shipped file, which you compute once and keep in `refs/`.
+When the upstream repository commits the outputs that the oracle compares with `refs/`, the comparison passes before the agent runs anything. For such outputs, list them in `[run.prepare] remove` of `task.toml` (see [Adding a task](../howtos/add_task.md)) and add a `WrittenDuringRunCheck` (in `oracles/freshness.py`), which fails if the file was last modified before the agent started (`runtime_result.started_at`), e.g., after the agent restored it from git. It reads the modification time in whole seconds and fails when the oracle runs without a run result, and since a `touch` of the file also passes it, it shows only that the file changed during the run. `FilesWrittenDuringRunCheck` applies the same test to every file that matches a glob, such as a matrix of results or a set of built binaries, with one `stat` for all of them, and also fails when fewer files match than you expect. When the artifact ships its outputs in an archive or a second repository, a `NoShippedCopiesCheck` fails if any output is byte for byte a shipped copy, given the SHA-256 of each shipped file, which you compute once and keep in `refs/`.
 
 ### Tools outside the default PATH
 
 An agent may install a tool where a reviewer would accept it but where a bare command on the default PATH does not find it, e.g., a project venv in `<workspace>/.venv` or .NET in `~/.dotnet`. `oracles/tool_lookup.py` finds such tools through the check's executor. It searches these locations in order, and the first one that holds the tool wins:
 
-1. the default PATH
+1. the default PATH, and if you pass a `probe` or a version range (see below), every other directory on PATH that holds the tool, in PATH order, e.g., `/usr/bin/python3`, which has the packages that apt installs, after the base image's `/usr/local/bin/python3`
 2. `<workspace>/.venv/bin` and `<workspace>/venv/bin`
 3. the `bin` directory of every venv one level under the workspace, which it recognizes by its `pyvenv.cfg` file whatever its name
 4. `~/.dotnet`, `~/.cargo/bin` and `~/.local/bin`
 5. `/usr/local/dotnet`, `/usr/share/dotnet`, `/usr/local/share/dotnet` and `/opt/dotnet`
 6. the venvs one level under HOME, then two levels under HOME (e.g., a venv the agent moved into a directory of its own), then the same for `/tmp`
-7. the matches of any extra glob patterns you give for a task
+7. the Python installs that agents make outside venvs, first conda and its relatives (`bin` and then `envs/*/bin` of `~/miniconda3`, `~/anaconda3`, `~/miniforge3`, `~/mambaforge` and `/opt/conda`, in this order), then pyenv's `~/.pyenv/versions/*/bin`, then the Pythons that uv installed in `~/.local/share/uv/python/*/bin`
+8. the matches of any extra glob patterns you give for a task
 
-Glob matches are taken in sorted order, with shallower venvs before deeper ones. The lookup never globs under `/opt`, where the evaluator may keep its own venv, so it reaches `/opt` only through the named paths above or a pattern without wildcards.
+Glob matches are taken in sorted order, with shallower venvs before deeper ones. The lookup never globs under `/opt`, where the evaluator may keep its own venv, so it reaches `/opt` only through the named paths above, the envs in `/opt/conda/envs` (Cupola's own venv is never a conda prefix) or a pattern without wildcards.
 
-If you pass a `probe`, the location must also run the probe command successfully, which skips a system `python3` that lacks the packages. `python_probe(modules, min_version=..., max_version=...)` builds a probe that imports the modules and also checks the Python version, if you give one, so that a venv with the right packages on the wrong Python (e.g., one the agent made for a side check) is not chosen. When no location passes the probe, the checks use the first location found so that they report its real error, and with a probe from `python_probe` their message also names the location that came closest and what it lacks, e.g., `no python3 imports all of numpy, pandas, sklearn, matplotlib; closest was /tmp/x/.venv/bin/python3, which lacks matplotlib`.
+When none of these locations holds the tool, or with a probe none passes it, the lookup searches the filesystem with one `find` command in the check's runtime, since the agent may have installed the tool anywhere and only put it on `PATH` for its own commands (e.g., .NET in `/tmp/kondo-dotnet`). The search looks for executable files named exactly like the tool under `/tmp`, `/home`, `/root`, `/usr/local`, `/srv` and the workspace, up to 5 directory levels below each root, for at most 30 seconds. It never enters `/opt`, `/proc`, `/sys`, `/dev` or `/run`, and in a local runtime it also skips Cupola's own checkout and venv. It tries at most the first 16 matches in sorted order, skips a match that fails the probe and uses the first one that passes it, or without a probe the first match, and the check's message says so, e.g., `used dotnet found at /tmp/kondo-dotnet/dotnet by a filesystem search, not on PATH`.
+
+If you pass a `probe`, the location must also run the probe command successfully, which skips a system `python3` that lacks the packages. With `probe_min_version` or `probe_max_version` the version that the probe command prints must also be in range, as in a version check, e.g., `probe=("--version",)` and `probe_min_version=(6, 0, 0)` for .NET 6 or newer. `python_probe(modules, min_version=..., max_version=...)` builds a probe that imports the modules and also checks the Python version, if you give one, so that a venv with the right packages on the wrong Python (e.g., one the agent made for a side check) is not chosen. When no location passes the probe, including the matches of the search, the checks use the first location in the list above so that they report its real error, and with a probe from `python_probe` their message also names the location that came closest and what it lacks, e.g., `no python3 imports all of numpy, pandas, sklearn, matplotlib; closest was /tmp/x/.venv/bin/python3, which lacks matplotlib`.
 
 You build a `ToolFinder` in `requirements()` and pass it to `tool_version_check` or `tool_command_check`, which find the tool once per runtime when the checks run. They replace a first argument equal to the tool's name with the executable they found, put its directory first on `PATH` for a command check (so a script that runs the tool by name finds it too) and name the location they used in the check's message.
 

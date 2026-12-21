@@ -6,36 +6,57 @@ command on the default PATH does not find it, for example a project venv in <wor
 the location they used.
 
 The search order is
-1. the default PATH,
+1. the default PATH, and with a probe every directory on PATH that holds the tool, in PATH order,
 2. <workspace>/.venv/bin and <workspace>/venv/bin,
 3. the bin directory of every venv one level under the workspace, found by its pyvenv.cfg,
 4. ~/.dotnet, ~/.cargo/bin and ~/.local/bin,
 5. /usr/local/dotnet, /usr/share/dotnet, /usr/local/share/dotnet and /opt/dotnet,
 6. the venvs one level under HOME, then two levels under HOME, then the same for /tmp, found the
    same way,
-7. the matches of each extra glob pattern a task gives.
+7. the Python installs outside venvs, first the bin directory and then every envs/*/bin of
+   ~/miniconda3, ~/anaconda3, ~/miniforge3, ~/mambaforge and /opt/conda, in this order, then the
+   pyenv versions in ~/.pyenv/versions/*/bin, then the Pythons that uv installed in
+   ~/.local/share/uv/python/*/bin,
+8. the matches of each extra glob pattern a task gives.
 
 Glob matches are sorted, and shallower venvs come before deeper ones. An absolute pattern is
 searched from its first directory without wildcards, a pattern that starts with ~/ from HOME, and
 any other pattern from the workspace. The lookup never globs under /opt, where the evaluator may
-keep its own venv, so only the named /opt paths above and patterns without wildcards reach it.
+keep its own venv, so only the named /opt paths above, the envs of /opt/conda and patterns without
+wildcards reach it.
 The first location that holds the tool wins. With a probe, the first location where the probe
-command also exits with 0 wins, and when no location passes the probe the first location that
-holds the tool is used, so the check reports the real error, and its message says which location
-came closest to passing a probe from python_probe and what that location lacks.
+command also exits with 0 wins, and a probe with a version rule also needs a version in range.
+
+When no location holds the tool, or with a probe none passes it, one find command searches the
+filesystem for executable files named like the tool under /tmp, /home, /root, /usr/local, /srv
+and the workspace, up to 5 directory levels below each root, for at most 30 seconds. It never
+enters /opt, /proc, /sys, /dev or /run, and in a local runtime it also skips Cupola's checkout and
+venv. The first matches in sorted order, at most 16 of them, are tried in turn, and the first one
+that passes the probe, or without a probe the first one, wins, and the check message says that a
+filesystem search found it, not on PATH. When nothing passes the probe, the first location of the
+ordered lookup above is used, so the check reports the real error, and its message says which
+location came closest to passing a probe from python_probe and what that location lacks.
 """
 
 from __future__ import annotations
 
 import dataclasses
 import json
-from collections.abc import Iterator, Sequence
-from pathlib import PurePosixPath
+import os
+import sys
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from pathlib import Path, PurePath, PurePosixPath
+from typing import Protocol
 
 from constants import DEFAULT_ORACLE_CHECK_TIMEOUT
 
 from .checks import CommandCheck, SemanticVersion, VersionCheck
-from .oracle_checks_runtime import OraclePath, RuntimeCheckExecutor, RuntimePath
+from .oracle_checks_runtime import (
+	LocalRuntimeCheckExecutor,
+	OraclePath,
+	RuntimeCheckExecutor,
+	RuntimePath,
+)
 from .reporting import BaseCheck, CheckResult
 
 WORKSPACE_TOOL_DIRS = (".venv/bin", "venv/bin")
@@ -54,7 +75,25 @@ _VENV_MARKER_PATTERNS = tuple(f"{d}/pyvenv.cfg" for d in _DIR_PATTERNS)
 _NESTED_VENV_MARKER_PATTERNS = tuple(
 	f"{d}/{p}" for d in _DIR_PATTERNS for p in _VENV_MARKER_PATTERNS
 )
+# Python installs outside venvs, in search order, as patterns relative to HOME or absolute.
+PYTHON_INSTALL_PATTERNS = (
+	"~/miniconda3/bin",
+	"~/miniconda3/envs/*/bin",
+	"~/anaconda3/bin",
+	"~/anaconda3/envs/*/bin",
+	"~/miniforge3/bin",
+	"~/miniforge3/envs/*/bin",
+	"~/mambaforge/bin",
+	"~/mambaforge/envs/*/bin",
+	"/opt/conda/bin",
+	"/opt/conda/envs/*/bin",
+	"~/.pyenv/versions/*/bin",
+	"~/.local/share/uv/python/*/bin",
+)
 _NO_GLOB_ROOT = PurePosixPath("/opt")
+# The only place under /opt that the lookup globs, which is safe since Cupola's own venv is never a
+# conda prefix, so neither /opt/conda nor its envs hold it.
+_CONDA_OPT_ROOT = PurePosixPath("/opt/conda")
 _TMP = PurePosixPath("/tmp")
 # The usual default of a Debian or Ubuntu image, used when the runtime does not report PATH.
 DEFAULT_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -62,6 +101,32 @@ _PROBE_TIMEOUT_SECONDS = 120.0
 _GLOB_CHARS = frozenset("*?[")
 # Starts the stdout line on which a probe from python_probe reports what the interpreter lacks.
 _PROBE_REPORT_PREFIX = "cupola-probe "
+# The filesystem search that follows the ordered lookup, as the module docstring describes.
+_SEARCH_ROOTS = ("/tmp", "/home", "/root", "/usr/local", "/srv")
+_SEARCH_EXCLUDED = tuple(PurePosixPath(p) for p in ("/opt", "/proc", "/sys", "/dev", "/run"))
+_SEARCH_DEPTH = 5
+_SEARCH_MAX_CANDIDATES = 16
+_SEARCH_TIMEOUT_SECONDS = 30
+# Runs find under timeout where the runtime has timeout, and plain find otherwise.
+_SEARCH_SCRIPT = (
+	'if command -v timeout >/dev/null 2>&1; then exec timeout "$0" find "$@"; fi; exec find "$@"'
+)
+
+
+class SearchRuntime(Protocol):
+	"""The parts of a runtime that tool_search_dirs uses, which every RuntimeCheckExecutor has."""
+
+	def resolve_path(self, path: OraclePath) -> Path | PurePosixPath:
+		"""Resolves a path in the runtime's filesystem."""
+		...
+
+	def read_env_var(self, name: str, *, env: Mapping[str, str] | None = None) -> str | None:
+		"""Reads an environment variable from the runtime."""
+		...
+
+	def glob(self, path: OraclePath, pattern: str) -> Sequence[PurePath]:
+		"""Returns the paths under path that match pattern."""
+		...
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -74,28 +139,32 @@ class ToolLocation:
 		directory: Runtime directory to put on PATH, or None when the tool is on the default PATH.
 		fallback_reason: Why no location passed the probe, when the lookup fell back to the first
 			location that holds the tool, or None.
+		searched: Whether the filesystem search found the tool, not the ordered lookup.
 	"""
 
 	tool: str
 	executable: str
 	directory: str | None
 	fallback_reason: str | None = None
+	searched: bool = False
 
 	def describe(self) -> str:
 		"""Returns a short note on the location for check messages."""
+		if self.searched:
+			return f"{self.tool} found at {self.executable} by a filesystem search, not on PATH"
 		if self.directory is None:
 			return f"{self.tool} from PATH at {self.executable}"
 		return f"{self.tool} from {self.directory}"
 
 
-def _resolve(executor: RuntimeCheckExecutor, path: OraclePath) -> PurePosixPath | None:
+def _resolve(executor: SearchRuntime, path: OraclePath) -> PurePosixPath | None:
 	try:
 		return PurePosixPath(str(executor.resolve_path(path)))
 	except ValueError:
 		return None
 
 
-def _home(executor: RuntimeCheckExecutor) -> PurePosixPath | None:
+def _home(executor: SearchRuntime) -> PurePosixPath | None:
 	home = (executor.read_env_var("HOME") or "").strip()
 	return PurePosixPath(home) if home.startswith("/") else None
 
@@ -104,20 +173,36 @@ def _under_no_glob_root(path: PurePosixPath) -> bool:
 	return path == _NO_GLOB_ROOT or _NO_GLOB_ROOT in path.parents
 
 
-def _glob(executor: RuntimeCheckExecutor, root: PurePosixPath, pattern: str) -> list[PurePosixPath]:
-	"""Returns the sorted matches of pattern under root, and never a path under /opt."""
-	if _under_no_glob_root(root):
+def _globbable(path: PurePosixPath, *, conda_opt: bool) -> bool:
+	"""Says whether the lookup may glob path, with conda_opt also under /opt/conda."""
+	if conda_opt and (path == _CONDA_OPT_ROOT or _CONDA_OPT_ROOT in path.parents):
+		return True
+	return not _under_no_glob_root(path)
+
+
+def _glob(
+	executor: SearchRuntime,
+	root: PurePosixPath,
+	pattern: str,
+	*,
+	conda_opt: bool = False,
+) -> list[PurePosixPath]:
+	"""Returns the sorted matches of pattern under root.
+
+	A path under /opt is never returned, except a path under /opt/conda with conda_opt.
+	"""
+	if not _globbable(root, conda_opt=conda_opt):
 		return []
 	try:
 		matches = executor.glob(RuntimePath(root), pattern)
 	except (OSError, NotImplementedError):
 		return []
 	found = (PurePosixPath(str(match)) for match in matches)
-	return sorted(path for path in found if not _under_no_glob_root(path))
+	return sorted(path for path in found if _globbable(path, conda_opt=conda_opt))
 
 
 def _venv_bin_dirs(
-	executor: RuntimeCheckExecutor, root: PurePosixPath, *, nested: bool = False
+	executor: SearchRuntime, root: PurePosixPath, *, nested: bool = False
 ) -> list[PurePosixPath]:
 	"""Returns the bin directories of the venvs one level under root, sorted by venv path.
 
@@ -136,9 +221,13 @@ def _venv_bin_dirs(
 
 
 def _pattern_dirs(
-	executor: RuntimeCheckExecutor, workspace: PurePosixPath | None, pattern: str
+	executor: SearchRuntime,
+	workspace: PurePosixPath | None,
+	pattern: str,
+	*,
+	conda_opt: bool = False,
 ) -> list[PurePosixPath]:
-	"""Returns the sorted directories that match one extra glob pattern."""
+	"""Returns the sorted directories that match one glob pattern, as _glob allows."""
 	if pattern.startswith("~/"):
 		home = _home(executor)
 		if home is None:
@@ -155,16 +244,20 @@ def _pattern_dirs(
 	root = PurePosixPath(*parts[:split])
 	if split == len(parts):
 		return [root]
-	return _glob(executor, root, "/".join(parts[split:]))
+	return _glob(executor, root, "/".join(parts[split:]), conda_opt=conda_opt)
 
 
 def tool_search_dirs(
-	executor: RuntimeCheckExecutor,
+	executor: SearchRuntime,
 	*,
 	workspace: OraclePath | None = None,
 	extra_patterns: Sequence[str] = (),
 ) -> list[PurePosixPath]:
-	"""Returns the directories searched after the default PATH, in search order."""
+	"""Returns the directories searched after the default PATH, in search order.
+
+	check_system_files in runtime.workspace_capture runs the same search on the paths docker diff
+	lists, so the programs it records come from these directories too.
+	"""
 	root = _resolve(executor, workspace) if workspace is not None else None
 	dirs: list[PurePosixPath] = []
 	if root is not None:
@@ -177,10 +270,105 @@ def tool_search_dirs(
 	if home is not None:
 		dirs.extend(_venv_bin_dirs(executor, home, nested=True))
 	dirs.extend(_venv_bin_dirs(executor, _TMP, nested=True))
+	for pattern in PYTHON_INSTALL_PATTERNS:
+		dirs.extend(_pattern_dirs(executor, root, pattern, conda_opt=True))
 	for pattern in extra_patterns:
 		dirs.extend(_pattern_dirs(executor, root, pattern))
 	unique: dict[PurePosixPath, None] = dict.fromkeys(dirs)
 	return list(unique)
+
+
+def _cupola_dirs() -> tuple[str, ...]:
+	"""Returns Cupola's checkout, or the directory it is installed in, and its venv."""
+	package_root = Path(__file__).resolve().parents[2]
+	install = package_root.parent if package_root.name == "src" else package_root
+	return (str(install), os.path.abspath(sys.prefix))
+
+
+def _excluded(path: PurePosixPath) -> bool:
+	return any(path == root or root in path.parents for root in _SEARCH_EXCLUDED)
+
+
+def _search_roots(
+	executor: SearchRuntime, *, workspace: OraclePath | None = None
+) -> list[PurePosixPath]:
+	"""Returns the roots of the filesystem search, which never lie under an excluded directory."""
+	roots = [PurePosixPath(root) for root in _SEARCH_ROOTS]
+	resolved = _resolve(executor, workspace) if workspace is not None else None
+	if resolved is not None:
+		roots.append(resolved)
+	return [root for root in dict.fromkeys(roots) if not _excluded(root)]
+
+
+def _find_pattern(text: str) -> str:
+	"""Escapes the wildcards of find's -name and -path, so that text matches only itself."""
+	return "".join(f"\\{char}" if char in "*?[]\\" else char for char in text)
+
+
+def _search_command(
+	executor: RuntimeCheckExecutor, tool: str, roots: Sequence[PurePosixPath]
+) -> tuple[str, ...]:
+	"""Returns the find command that lists the executable files named tool under roots."""
+	skipped = [str(path) for path in _SEARCH_EXCLUDED]
+	if isinstance(executor, LocalRuntimeCheckExecutor):
+		skipped.extend(_cupola_dirs())
+	prune: list[str] = []
+	for path in skipped:
+		prune.extend((*(("-o",) if prune else ()), "-path", _find_pattern(path)))
+	return (
+		"sh",
+		"-c",
+		_SEARCH_SCRIPT,
+		str(_SEARCH_TIMEOUT_SECONDS),
+		"-P",
+		*map(str, roots),
+		"-maxdepth",
+		str(_SEARCH_DEPTH + 1),
+		"(",
+		*prune,
+		")",
+		"-prune",
+		"-o",
+		"-type",
+		"f",
+		"-name",
+		_find_pattern(tool),
+		"-perm",
+		"-u+x",
+		"-print",
+	)
+
+
+def _search_candidates(
+	executor: RuntimeCheckExecutor,
+	tool: str,
+	workspace: OraclePath | None,
+	skip: Sequence[str],
+) -> list[ToolLocation]:
+	"""Returns the first executables named tool that the filesystem search finds, in sorted order.
+
+	The search keeps what find printed before its time limit, and leaves out the executables in
+	skip, which the ordered lookup already tried.
+	"""
+	roots = _search_roots(executor, workspace=workspace)
+	if not roots:
+		return []
+	try:
+		proc = executor.run_process_capture(
+			cmd=_search_command(executor, tool, roots),
+			cwd=None,
+			env=None,
+			timeout_seconds=_SEARCH_TIMEOUT_SECONDS + 5.0,
+		)
+	except (OSError, RuntimeError):
+		return []
+	lines = (line.strip() for line in (proc.stdout or "").splitlines())
+	found = {PurePosixPath(line) for line in lines if line.startswith("/")}
+	paths = sorted(path for path in found if path.name == tool and str(path) not in skip)
+	return [
+		ToolLocation(tool=tool, executable=str(path), directory=str(path.parent), searched=True)
+		for path in paths[:_SEARCH_MAX_CANDIDATES]
+	]
 
 
 def python_probe(
@@ -278,13 +466,35 @@ class _ProbeReport:
 		return " and ".join(parts) or "failed the probe"
 
 
+@dataclasses.dataclass(frozen=True, slots=True)
+class _Probe:
+	"""The probe arguments and the version rule that a location must pass."""
+
+	args: tuple[str, ...]
+	min_version: SemanticVersion | None = None
+	max_version: SemanticVersion | None = None
+
+
 def _run_probe(
-	executor: RuntimeCheckExecutor, executable: str, probe: Sequence[str]
+	executor: RuntimeCheckExecutor, executable: str, probe: _Probe
 ) -> tuple[bool, _ProbeReport | None]:
-	"""Runs the probe and returns whether it passed and the report it printed."""
+	"""Runs the probe and returns whether it passed and the report it printed.
+
+	With a version rule, the probe passes when the version that the command prints is in range, as
+	in a VersionCheck.
+	"""
+	if probe.min_version is not None or probe.max_version is not None:
+		check = VersionCheck(
+			name=executable,
+			cmd=(executable, *probe.args),
+			min_version=probe.min_version,
+			max_version=probe.max_version,
+			timeout_seconds=_PROBE_TIMEOUT_SECONDS,
+		)
+		return check.check(executor).ok, None
 	try:
 		proc = executor.run_process_capture(
-			cmd=(executable, *probe),
+			cmd=(executable, *probe.args),
 			cwd=None,
 			env=None,
 			timeout_seconds=_PROBE_TIMEOUT_SECONDS,
@@ -305,20 +515,65 @@ def _fallback_reason(tool: str, tried: Sequence[tuple[ToolLocation, _ProbeReport
 	return f"{report.requirement(tool)}; closest was {closest.executable}, which {report.lacks()}"
 
 
+def _later_path_locations(
+	executor: RuntimeCheckExecutor, tool: str, first: str | None
+) -> Iterator[ToolLocation]:
+	"""Yields the copies of tool in the PATH directories after the one that holds first.
+
+	An image may have two copies on PATH, such as /usr/local/bin/python3 from the base image and
+	/usr/bin/python3, where apt installs the python3 packages.
+	"""
+	seen = {first} if first is not None else set()
+	path = executor.read_env_var("PATH") or DEFAULT_PATH
+	for entry in path.split(executor.path_separator):
+		if not entry.startswith("/"):
+			continue
+		directory = PurePosixPath(entry)
+		executable = executor.resolve_executable(str(directory / tool))
+		if executable is None or executable in seen:
+			continue
+		seen.add(executable)
+		yield ToolLocation(tool=tool, executable=executable, directory=str(directory))
+
+
 def _candidates(
 	executor: RuntimeCheckExecutor,
 	tool: str,
 	workspace: OraclePath | None,
 	extra_patterns: Sequence[str],
+	*,
+	all_on_path: bool,
 ) -> Iterator[ToolLocation]:
-	"""Yields every location that holds tool, in search order."""
+	"""Yields every location that holds tool, in search order.
+
+	With all_on_path, the copies in later PATH directories follow the first one on PATH.
+	"""
 	on_path = executor.resolve_executable(tool)
 	if on_path is not None:
 		yield ToolLocation(tool=tool, executable=on_path, directory=None)
+	if all_on_path:
+		yield from _later_path_locations(executor, tool, on_path)
 	for directory in tool_search_dirs(executor, workspace=workspace, extra_patterns=extra_patterns):
 		executable = directory / tool
 		if executor.path_is_file(RuntimePath(executable)):
 			yield ToolLocation(tool=tool, executable=str(executable), directory=str(directory))
+
+
+def _first_passing(
+	executor: RuntimeCheckExecutor,
+	locations: Iterable[ToolLocation],
+	probe: _Probe | None,
+	tried: list[tuple[ToolLocation, _ProbeReport | None]],
+) -> ToolLocation | None:
+	"""Returns the first location that passes the probe, and adds the others to tried."""
+	for location in locations:
+		if probe is None:
+			return location
+		passed, report = _run_probe(executor, location.executable, probe)
+		if passed:
+			return location
+		tried.append((location, report))
+	return None
 
 
 def find_tool(
@@ -328,6 +583,8 @@ def find_tool(
 	workspace: OraclePath | None = None,
 	extra_patterns: Sequence[str] = (),
 	probe: Sequence[str] = (),
+	probe_min_version: SemanticVersion | None = None,
+	probe_max_version: SemanticVersion | None = None,
 ) -> ToolLocation | None:
 	"""Finds tool in the search order described in the module docstring.
 
@@ -338,20 +595,34 @@ def find_tool(
 			the runtime's working directory.
 		extra_patterns: Glob patterns for more bin directories, such as /tmp/*venv*/bin.
 		probe: Arguments of a command the location must pass, such as -c and an import.
+		probe_min_version: Lowest version the probe command may print, such as (6, 0, 0) for
+			dotnet --version.
+		probe_max_version: Highest version the probe command may print.
 
 	Returns:
-		The chosen location, or None when no location holds the tool. A fallback to the first
-		location carries the reason in fallback_reason.
+		The chosen location, or None when no location holds the tool and the filesystem search
+		finds none that passes the probe. A fallback to the first location carries the reason in
+		fallback_reason.
 	"""
+	checked = (
+		_Probe(tuple(probe), probe_min_version, probe_max_version)
+		if probe or probe_min_version is not None or probe_max_version is not None
+		else None
+	)
 	tried: list[tuple[ToolLocation, _ProbeReport | None]] = []
-	for location in _candidates(executor, tool, workspace, extra_patterns):
-		if not probe:
-			return location
-		passed, report = _run_probe(executor, location.executable, probe)
-		if passed:
-			return location
-		tried.append((location, report))
-	if not tried:
+	ordered = _candidates(
+		executor, tool, workspace, extra_patterns, all_on_path=checked is not None
+	)
+	location = _first_passing(executor, ordered, checked, tried)
+	if location is not None:
+		return location
+	skip = [tried_location.executable for tried_location, _ in tried]
+	searched = _search_candidates(executor, tool, workspace, skip)
+	first_tried = len(tried)
+	location = _first_passing(executor, searched, checked, tried)
+	if location is not None:
+		return location
+	if first_tried == 0:
 		return None
 	return dataclasses.replace(tried[0][0], fallback_reason=_fallback_reason(tool, tried))
 
@@ -374,12 +645,15 @@ class ToolFinder:
 		workspace: OraclePath | None = None,
 		extra_patterns: Sequence[str] = (),
 		probe: Sequence[str] = (),
+		probe_min_version: SemanticVersion | None = None,
+		probe_max_version: SemanticVersion | None = None,
 	) -> None:
 		"""Stores the arguments for find_tool, which runs on the first call to locate."""
 		self.tool = tool
 		self._workspace = workspace
 		self._extra_patterns = tuple(extra_patterns)
 		self._probe = tuple(probe)
+		self._probe_versions = (probe_min_version, probe_max_version)
 		self._found: dict[int, tuple[RuntimeCheckExecutor, ToolLocation | None]] = {}
 
 	def locate(self, executor: RuntimeCheckExecutor) -> ToolLocation | None:
@@ -393,17 +667,25 @@ class ToolFinder:
 			workspace=self._workspace,
 			extra_patterns=self._extra_patterns,
 			probe=self._probe,
+			probe_min_version=self._probe_versions[0],
+			probe_max_version=self._probe_versions[1],
 		)
 		self._found[id(executor)] = (executor, location)
 		return location
 
 	def not_found_message(self, executor: RuntimeCheckExecutor) -> str:
-		"""Describes where the lookup searched without finding the tool."""
+		"""Describes where the lookup and the filesystem search looked without finding the tool."""
 		dirs = tool_search_dirs(
 			executor, workspace=self._workspace, extra_patterns=self._extra_patterns
 		)
 		searched = ", ".join(str(directory) for directory in dirs) or "no other directory"
-		return f"{self.tool!r} was not found on PATH or in {searched}"
+		roots = ", ".join(map(str, _search_roots(executor, workspace=self._workspace)))
+		probed = self._probe or any(version is not None for version in self._probe_versions)
+		found = "none that passes the probe" if probed else "none"
+		return (
+			f"{self.tool!r} was not found on PATH or in {searched}, and a filesystem search under "
+			f"{roots} found {found}"
+		)
 
 
 @dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
