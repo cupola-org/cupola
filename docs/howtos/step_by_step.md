@@ -127,7 +127,6 @@ osdi24_eet                           registered    aebench/osdi24_eet
 osdi24_kondo                         registered    aebench/osdi24_kondo
 osdi24_pcs                           registered    aebench/osdi24_pcs
 osdi25_basilisk                      registered    aebench/osdi25_basilisk
-osdi25_bpftime                       registered    aebench/osdi25_bpftime
 osdi25_verified_storage              unregistered  aebench/osdi25_verified_storage
 sosp24_wasabi                        registered    aebench/sosp24_wasabi
 ```

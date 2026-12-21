@@ -285,4 +285,4 @@ A few directories under `aebench/` (`atc25_sieve`, `eurosys25_visualinux`, and `
 
 ### 8.3 Tasks that do not validate
 
-Two tasks do not load yet, and `uv run cupola task validate` reports them as invalid, since `osdi25_bpftime` has no oracles yet and `atc25_sieve` has no reference data yet. `uv run cupola task list --validate` checks every task at once.
+One task does not load yet, and `uv run cupola task validate` reports it as invalid, since `atc25_sieve` has no reference data yet. The branch `dev/invalid_artifacts` keeps `osdi24_anvil` and `sosp23_acto`, whose oracles do not load, and `osdi25_bpftime`, which cannot run in Cupola's container yet, with what each one needs in `aebench/INVALID.md`. `uv run cupola task list --validate` checks every task at once.
