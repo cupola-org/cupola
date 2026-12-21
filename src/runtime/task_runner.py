@@ -19,7 +19,7 @@ from typing import cast
 
 from config import AppState
 from constants import RUN_METADATA_BASENAME
-from evaluator import artifact_dir_for
+from evaluator import artifact_dir_for, has_local_artifact
 from evaluator.loader import load_task_spec
 from evaluator.oracles.discovery import discover_oracle_classes
 from models import (
@@ -549,7 +549,7 @@ class _TaskRunner:
 			status=_task_status(run_result, self.oracle_result),
 			finished_at=finished,
 			case_dir=str(self.task_root),
-			artifact_dir=str(artifact_dir_for(self.task_root)),
+			artifact_dir=recorded_artifact_dir(self.task_root),
 			output_dir=str(self.output_dir),
 			goal=self.task.goal,
 			runtime_result=run_result,
@@ -895,3 +895,12 @@ def _duration_ms(start: datetime, end: datetime) -> int:
 
 
 __all__ = ["run_task"]
+
+
+def recorded_artifact_dir(task_root: Path) -> str | None:
+	"""Returns the task's artifact/ directory for task_result.json, or None when it has none.
+
+	A task cloned from git has no artifact/ directory, so its record names no directory rather than
+	one that does not exist.
+	"""
+	return str(artifact_dir_for(task_root)) if has_local_artifact(task_root) else None

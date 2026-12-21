@@ -815,7 +815,8 @@ class TaskRunResult(BaseModel):
 	status: TaskStatus
 	finished_at: datetime
 	case_dir: str
-	artifact_dir: str
+	# None for a task without a bundled artifact/ directory, such as one cloned from git.
+	artifact_dir: str | None
 	output_dir: str
 	goal: Goal
 	runtime_result: RunResult

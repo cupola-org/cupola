@@ -209,7 +209,7 @@ One JSON object per line, and one line for each run written to this directory.
 | `command_monitor` | a summary of the monitor directory; null when no monitor ran |
 | `command_monitor.run_token` | the monitor directory's name |
 | `command_monitor.trace_path` | the path of `commands.jsonl` |
-| `command_monitor.command_count` | the number of shells the agent started |
+| `command_monitor.command_count` | the number of shells the agent started, not counting a shell whose child never started (`child_pid` null) |
 | `command_monitor.in_flight_at_stop` | shells still running when the agent finished, not counting a shell whose child never started (`child_pid` null) |
 | `command_monitor.tracked_files.diff_path` | the path of `tracked_files_diff.json` |
 | `command_monitor.tracked_files.tracked` | the number of files in `tracked_files.json` |
@@ -252,7 +252,7 @@ Each part of `command_monitor` is null if its record is missing.
 | `status` | `success` when the run and the oracle both succeeded; `error` when either failed |
 | `finished_at` | when the whole run ended, after scoring (UTC) |
 | `case_dir` | the task's directory in the benchmark |
-| `artifact_dir` | the `artifact/` directory inside the task |
+| `artifact_dir` | the `artifact/` directory inside the task; null when the task has none, as for a task cloned from git |
 | `output_dir` | the run directory |
 | `goal.claim` | the paper's claim the task reproduces |
 | `goal.outputs` | what counts as evidence for the claim |
