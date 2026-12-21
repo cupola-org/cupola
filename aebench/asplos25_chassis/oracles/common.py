@@ -78,6 +78,18 @@ class ToolsCommandCheck(BaseCheck):
 			current = executor.read_env_var("PATH") or DEFAULT_PATH
 			env["PATH"] = executor.path_separator.join((*dirs, current))
 		result = dataclasses.replace(self.inner, cmd=cmd, env=env).check(executor)
-		note = "used " + ", ".join(notes)
-		message = f"{result.message} ({note})" if result.message else note
+		# The command carries a whole script, so the message reports its last line of output and
+		# not the command line.
+		stdout = (result.stdout or "").strip().splitlines()
+		stderr = (result.stderr or "").strip().splitlines()
+		if result.timed_out:
+			detail = f"timed out after {self.inner.timeout_seconds} seconds"
+		elif result.returncode not in (None, 0):
+			last = (stderr or stdout or ["no output"])[-1]
+			detail = f"exited with {result.returncode}, {last}"
+		elif result.ok:
+			detail = stdout[-1] if stdout else "no output"
+		else:
+			detail = result.message
+		message = f"{detail} (used {', '.join(notes)})"
 		return dataclasses.replace(result, message=message)
