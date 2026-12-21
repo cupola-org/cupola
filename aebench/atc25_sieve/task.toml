@@ -18,20 +18,34 @@ id = "atc25_sieve"
 path = "README.md"
 
 [run.runtime]
-mode = "local"
-timeout_ms = 172800000      
+mode = "docker"
+timeout_ms = 21600000
 gpu = false
 interactive = false
+
+[run.artifact_requirements]
+docker = true
+compose = false
+
+[run.artifact_requirements.hardware]
+memory_gb = 16
+cpu_count = 8
+disk_gb = 40
+network = true
+notes = "Builds an Ubuntu 18.04 image and runs four privileged containers on the host Docker daemon, with fixed names failslow1 to failslow4, the network Sieve_net on 172.30.0.0/16 and the image xx/failslow:0.1, so only one run can use a daemon at a time. Maven downloads the ZooKeeper and Sieve dependencies from Maven Central in each of three containers."
 
 [run.prompt]
 profile = "artifact-eval-v1"
 
 [oracle]
 expected_score = 4
-phases = ["env_setup", "artifact_build", "benchmark_prep", "experiment_runs"]
-score_mode = "phase_count"
-failure_mode = "fail_fast"
 placeholder = false
+
+[oracle.phase_targets]
+env_setup = "task"
+artifact_build = "task"
+benchmark_prep = "task"
+experiment_runs = "task"
 
 [upstream]
 source_type = "git"
