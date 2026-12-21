@@ -8,12 +8,13 @@ from evaluator.oracles.bases import TaskOracleArtifactBuildBase
 from evaluator.oracles.checks import PathKind
 from evaluator.oracles.oracle_checks_runtime import RuntimeCheckExecutor
 from evaluator.oracles.reporting import BaseCheck, CheckResult
+from evaluator.oracles.tool_lookup import ToolFinder, python_probe, tool_command_check
+
+from .consts import PYTHON_MIN_VERSION, REQUIRED_PACKAGES
 
 _BUILD_MODE_ENV = "AE_PCS_BUILD_MODE"
 _BUILD_TIMEOUT_SECONDS = 600.0
 _IMPORT_TIMEOUT_SECONDS = 30.0
-
-_REQUIRED_PACKAGES = ("numpy", "pandas", "scipy", "ray", "matplotlib", "seaborn")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -36,8 +37,9 @@ class OracleArtifactBuild(TaskOracleArtifactBuildBase):
         """Returns the build checks for the mode in AE_PCS_BUILD_MODE, which is verify by default.
 
         In verify mode the checks look for requirements.txt and import numpy, pandas, scipy, ray,
-        matplotlib and seaborn with python3. In command mode the one check runs bash setup.sh. Any
-        other mode gives one failing check.
+        matplotlib and seaborn with the first python3 of at least PYTHON_MIN_VERSION in which all
+        of them import, on PATH or in a venv, as tool_lookup describes. In command mode the one
+        check runs bash setup.sh. Any other mode gives one failing check.
         """
         repo_root = self.workspace_path()
         mode = self._build_mode()
@@ -61,10 +63,16 @@ class OracleArtifactBuild(TaskOracleArtifactBuildBase):
                 ),
             ]
 
-            for package in _REQUIRED_PACKAGES:
+            python = ToolFinder(
+                "python3",
+                workspace=self.runtime_path(),
+                probe=python_probe(REQUIRED_PACKAGES, min_version=PYTHON_MIN_VERSION[:2]),
+            )
+            for package in REQUIRED_PACKAGES:
                 reqs.append(
-                    self.command_check(
+                    tool_command_check(
                         name=f"python_import_{package}",
+                        finder=python,
                         cwd=repo_root,
                         cmd=("python3", "-c", f"import {package}"),
                         timeout_seconds=_IMPORT_TIMEOUT_SECONDS,
