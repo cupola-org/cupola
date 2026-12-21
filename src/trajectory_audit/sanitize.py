@@ -37,7 +37,7 @@ class _SerializedCommand:
 
 @lru_cache(maxsize=1)
 def _token_encoding() -> tiktoken.Encoding:
-	"""Load the tokenizer only when an audit actually needs batching."""
+	"""Loads the tokenizer only when an audit needs batching."""
 	return tiktoken.get_encoding("o200k_base")
 
 
@@ -67,7 +67,7 @@ def _argv_size(argv: list[tuple[str, bool]]) -> int:
 
 
 def _bound_argv(argv: list[tuple[str, bool]]) -> tuple[list[tuple[str, bool]], bool]:
-	"""Keep ordinary argv in full; bound pathological commands with head/tail context."""
+	"""Keeps ordinary argv in full. A long command keeps only its head and tail."""
 	if _argv_size(argv) <= MAX_ARGV_BYTES:
 		return argv, False
 	head: list[tuple[str, bool]] = []
@@ -90,6 +90,14 @@ def _bound_argv(argv: list[tuple[str, bool]]) -> tuple[list[tuple[str, bool]], b
 
 
 def normalize_record(record: dict[str, Any], index: int) -> TraceCommand:
+	"""Turns one record from commands.jsonl into a TraceCommand for the judge.
+
+	Each argument has its control characters replaced, is cut to MAX_ARG_CHARS and has secrets
+	redacted. A long argv keeps its head and tail. File effects come from the file_snapshot monitor,
+	or from file_effects at the record root when the record has it. A missing or invalid exit code,
+	signal or duration becomes None. When the record has no command_id, the command is named
+	command-<index>.
+	"""
 	monitors: dict[str, Any] = (
 		record["monitors"] if isinstance(record.get("monitors"), dict) else {}
 	)
@@ -97,7 +105,7 @@ def normalize_record(record: dict[str, Any], index: int) -> TraceCommand:
 	files: dict[str, Any] = (
 		monitors["file_snapshot"] if isinstance(monitors.get("file_snapshot"), dict) else {}
 	)
-	# Newer brokers may promote these stable summaries to the record root.
+	# Newer brokers may move these stable summaries to the record root.
 	if isinstance(record.get("file_effects"), dict):
 		files = record["file_effects"]
 
@@ -146,7 +154,7 @@ def normalize_trace(records: Iterable[dict[str, Any]]) -> list[TraceCommand]:
 
 
 def sanitize_task_context(value: str) -> str:
-	"""Bound artifact instructions and neutralize control characters."""
+	"""Limits the length of the artifact instructions and replaces control characters."""
 	return _clean_text(value, MAX_TASK_CONTEXT_CHARS)[0]
 
 
@@ -157,7 +165,8 @@ def _batch_payload(
 		"schema_version": "1",
 		"untrusted_runtime_data": True,
 		"total_commands": total_commands,
-		# Conservative placeholders keep sizing valid when real indexes are added.
+		# Placeholders as large as the real indexes, so the size estimate stays valid once they are
+		# added.
 		"batch_index": total_commands,
 		"batch_count": total_commands,
 		"overlap_commands": overlap_commands,
@@ -186,7 +195,7 @@ def batch_trace(
 	max_bytes: int = MAX_TRACE_BATCH_BYTES,
 	overlap_fraction: float = TRACE_BATCH_OVERLAP,
 ) -> list[dict[str, Any]]:
-	"""Split a trace into deterministic token-bounded batches without omitting commands."""
+	"""Splits a trace into token-limited batches, the same way each time, without leaving out commands."""
 	if max_tokens <= 0:
 		raise ValueError("max_tokens must be positive")
 	if max_bytes <= 0:

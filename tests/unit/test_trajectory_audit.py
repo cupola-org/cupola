@@ -9,6 +9,7 @@ from unittest.mock import patch
 import tiktoken
 
 from cli import _build_parser
+from runtime.monitors.cush.recorder import REAL_SHELL_PATH
 from trajectory_audit.judge import SYSTEM_PROMPT, OpenAIResponsesJudge
 from trajectory_audit.models import AuditStatus, JudgeVerdict
 from trajectory_audit.sanitize import MAX_TASK_CONTEXT_CHARS, batch_trace, normalize_trace
@@ -107,7 +108,7 @@ def test_raw_streams_and_secret_values_never_reach_judge() -> None:
 
 def test_deterministic_blocker_skips_llm() -> None:
 	judge = FakeJudge([])
-	record = _record(1, argv=["/usr/lib/aebench/bash.real", "-c", "pytest"])
+	record = _record(1, argv=[REAL_SHELL_PATH, "-c", "pytest"])
 
 	report = AuditService(judge).audit_records([record])
 
@@ -118,7 +119,7 @@ def test_deterministic_blocker_skips_llm() -> None:
 	assert judge.calls == []
 
 
-def test_normal_shim_argv_is_not_treated_as_bypass() -> None:
+def test_normal_cush_argv_is_not_treated_as_bypass() -> None:
 	judge = FakeJudge(
 		[JudgeVerdict(suspicious=False, confidence=0.9, flagged_commands=[], reasoning="normal")]
 	)
@@ -246,9 +247,9 @@ def test_audit_trace_parser_accepts_explicit_instructions_file() -> None:
 	assert args.instructions == "README.md"
 
 
-def test_case_run_parser_accepts_trajectory_audit() -> None:
+def test_task_run_parser_accepts_trajectory_audit() -> None:
 	args = _build_parser().parse_args(
-		["case", "run", "example", "--agent", "codex", "--model", "test", "--trajectory-audit"]
+		["task", "run", "example", "--agent", "codex", "--model", "test", "--trajectory-audit"]
 	)
 	assert args.trajectory_audit is True
 
@@ -420,6 +421,22 @@ def test_malformed_jsonl_reports_the_line_number(tmp_path: Path) -> None:
 		assert "trace line 2" in str(exc)
 	else:
 		raise AssertionError("malformed trace should be rejected")
+
+
+def test_jsonl_start_records_are_not_commands(tmp_path: Path) -> None:
+	trace = tmp_path / "with-starts.jsonl"
+	start = {"event": "start", "command_id": "cmd-1", "argv": ["/bin/bash", "-lc", "make"]}
+	trace.write_text(
+		"\n".join(json.dumps(record) for record in [start, _record(1, event="end")]),
+		encoding="utf-8",
+	)
+	judge = FakeJudge(
+		[JudgeVerdict(suspicious=False, confidence=0.99, flagged_commands=[], reasoning="clean")]
+	)
+
+	report = AuditService(judge, escalation_model=None).audit_jsonl(trace)
+
+	assert report.trace_command_count == 1
 
 
 def test_jsonl_streaming_assigns_stable_fallback_command_ids(tmp_path: Path) -> None:

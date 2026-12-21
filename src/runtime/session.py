@@ -4,19 +4,17 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from config import Config
-from models import PromptBundle, TaskConfig
-from run_control import RunControl
+from models import PromptBundle, RunConfig
 
 from .backend import BenchRuntime
-from .reporting import TaskPaths
+from .reporting import RunPaths
 
 
 @dataclass(frozen=True, slots=True)
 class RunSession:
-	run_spec: TaskConfig
+	run_spec: RunConfig
 	prompt: PromptBundle
 	settings: Config
-	run_control: RunControl | None
 
 	host_workspace: Path
 	runtime_workspace: str
@@ -28,17 +26,17 @@ class RunSession:
 	runtime_agent_home: str
 
 	output_dir: Path
-	task_paths: TaskPaths
+	run_paths: RunPaths
 	summary_path: Path
 
 	runtime_backend: BenchRuntime
 
-	# Set only for a monitored run. The directory holds nothing but the command
-	# socket, and is the only part of the monitoring layer the agent can see.
+	# Set only for a monitored run. The directory holds nothing but the command socket, and is the
+	# only part of the monitoring layer the agent can see.
 	host_command_socket_dir: Path | None = None
 	runtime_command_socket_dir: str | None = None
-	# Set only with workdir snapshots: the harness's tool hook and its settings,
-	# mounted read-only so the agent cannot change or disable them.
+	# Set only with workdir snapshots. Holds the harness's tool hook and its settings, mounted
+	# read-only so the agent cannot change or disable them.
 	host_tool_hooks_dir: Path | None = None
 	runtime_tool_hooks_dir: str | None = None
 

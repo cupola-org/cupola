@@ -1,5 +1,5 @@
 #!/bin/bash
-# Installs the Codex CLI into the AEBench agent image (run by the Dockerfile).
+# Installs the Codex CLI into the agent image (run by the Dockerfile).
 # codex_non_api uses the same binary.
 set -euo pipefail
 

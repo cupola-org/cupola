@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Build the same CLI source used for the GLM collection, with a private Node.
-prefix="$AEBENCH_AGENT_PREFIX"
+prefix="$AGENT_PREFIX"
 npm install --prefix "$prefix" --no-audit --no-fund --no-save \
     node@24.14.0 pnpm@10.33.2 playwright-core@1.59.1 koffi@2.15.6
 export PATH="$prefix/node_modules/.bin:$PATH"

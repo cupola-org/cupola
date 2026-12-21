@@ -1,8 +1,8 @@
-"""Agent harness definitions: discovery, ``agent.toml`` validation, and credentials.
+"""Agent harness definitions, with discovery, agent.toml validation, and credentials.
 
-An agent is a directory holding ``agent.sh`` (starts the agent CLI) and an
-optional ``agent.toml`` (what AEBench must provide to it). Adding an agent never
-requires a change to AEBench itself; see docs/howtos/add_agent.md.
+An agent is a directory holding agent.sh, which starts the agent CLI, and an optional agent.toml,
+which says what Cupola must provide to it. Adding an agent never needs a change to Cupola itself.
+See docs/howtos/add_agent.md.
 """
 
 from __future__ import annotations
@@ -28,17 +28,18 @@ AGENT_CONFIG_FILE = "agent.toml"
 AGENT_SCRIPT = "agent.sh"
 INSTALL_SCRIPT = "install.sh"
 PROJECT_AGENTS_SUBDIR = "agents"
-# The agents shipped with AEBench: next to this module when AEBench is an
-# installed Python package (pip or uv install; see pyproject.toml), else at the
-# root of the source checkout.
+# The agents shipped with Cupola. They sit next to this module when Cupola is installed as a Python
+# package with pip or uv, see pyproject.toml. Otherwise they are at the root of the source checkout.
 BUILTIN_AGENTS_DIR = Path(__file__).resolve().with_name("builtin_agents")
 if not BUILTIN_AGENTS_DIR.is_dir():
 	BUILTIN_AGENTS_DIR = Path(__file__).resolve().parents[2] / PROJECT_AGENTS_SUBDIR
 
 _AGENT_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 _ENV_REFERENCE_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
-# Variables AEBench sets itself; a secret must not silently replace one.
+# Variables Cupola sets itself. A secret must not silently replace one.
 _RESERVED_ENV_NAMES = frozenset({"HOME", "PATH", "PROMPT"})
+# AGENT_* are the runner's variables for agent.sh. See runtime.agent_runner.
+_RESERVED_ENV_PREFIXES = ("CUPOLA_", "AEBENCH_", "AGENT_")
 
 
 class AgentConfigError(ValueError):
@@ -46,17 +47,19 @@ class AgentConfigError(ValueError):
 
 
 class TraceFormat(str, Enum):
-	"""How the trace viewer reads an agent's ``runner_output.log``."""
+	"""How the trace viewer reads an agent's runner_output.log."""
 
 	CLAUDE_CODE = "claude_code"
 	CODEX = "codex"
+	DSH = "dsh"
+	ZCODE = "zcode"
 	RAW = "raw"
 
 
 class ToolHookFormat(str, Enum):
-	"""How AEBench installs a hook the harness runs before every tool call."""
+	"""How Cupola installs a hook the harness runs before every tool call."""
 
-	# Claude Code PreToolUse hooks, passed as `claude --settings "$AEBENCH_TOOL_HOOK_SETTINGS"`.
+	# Claude Code PreToolUse hooks, passed as claude --settings "$AGENT_TOOL_HOOK_SETTINGS".
 	CLAUDE_CODE = "claude_code"
 
 
@@ -69,7 +72,7 @@ class AgentSecret(_Model):
 
 	# The variable the agent sees.
 	name: str
-	# Host variables to read, first non-empty wins. Empty means ``[name]``.
+	# Host variables to read, the first non-empty one wins. An empty list means [name].
 	from_env: list[str] = Field(default_factory=list)
 	# A host variable naming a file that holds the value, used when no from_env variable is set.
 	from_file_env: str | None = None
@@ -79,8 +82,8 @@ class AgentSecret(_Model):
 	@classmethod
 	def _validate_name(cls, value: str) -> str:
 		validate_env_var_name(value)
-		if value in _RESERVED_ENV_NAMES or value.startswith("AEBENCH_"):
-			raise ValueError(f"{value} is set by AEBench and cannot be a secret")
+		if value in _RESERVED_ENV_NAMES or value.startswith(_RESERVED_ENV_PREFIXES):
+			raise ValueError(f"{value} is set by Cupola and cannot be a secret")
 		return value
 
 	@field_validator("from_env")
@@ -97,10 +100,10 @@ class AgentSecret(_Model):
 class AgentFile(_Model):
 	"""A host file copied into the agent's state directory before the run."""
 
-	# Path relative to $AEBENCH_STATE_DIR.
+	# Path relative to $AGENT_STATE_DIR.
 	target: str
-	# Candidate host paths with ``~`` and ``${VAR}`` expansion. The first candidate
-	# whose variables are all set is used, and it must exist.
+	# Candidate host paths, with ~ and ${VAR} expanded. The first candidate whose variables are all
+	# set is used, and it must exist.
 	sources: list[str] = Field(min_length=1)
 	hint: str | None = None
 
@@ -115,14 +118,14 @@ class AgentFile(_Model):
 
 class AgentConfig(_Model):
 	description: str = ""
-	# Executables that must be on PATH in the runtime; checked before the agent starts.
+	# Executables that must be on PATH in the runtime. They are checked before the agent starts.
 	requires: list[str] = Field(default_factory=list)
-	# Exported as $AEBENCH_REASONING_EFFORT and recorded with the result.
+	# Exported as $AGENT_REASONING_EFFORT and recorded with the result.
 	reasoning_effort: str | None = None
-	# Appended to the AEBench prompt for this agent only.
+	# Appended to the Cupola prompt for this agent only.
 	prompt_append: str | None = None
 	trace_format: TraceFormat = TraceFormat.RAW
-	# Set when agent.sh loads $AEBENCH_TOOL_HOOK_SETTINGS; needed for workdir snapshots.
+	# Set when agent.sh loads $AGENT_TOOL_HOOK_SETTINGS. Needed for workdir snapshots.
 	tool_hooks: ToolHookFormat | None = None
 	secrets: list[AgentSecret] = Field(default_factory=list)
 	files: list[AgentFile] = Field(default_factory=list)
@@ -142,7 +145,7 @@ class AgentDefinition:
 
 @dataclass
 class AgentCatalog:
-	"""Every agent found, plus the problems that made others unusable."""
+	"""Every agent found, and the problems that made the others unusable."""
 
 	agents: dict[str, AgentDefinition] = field(default_factory=dict)
 	# Keyed by agent name, or by directory when there is no usable name.
@@ -165,9 +168,8 @@ class AgentCatalog:
 def agent_search_dirs(project_root: Path | None = None) -> list[Path]:
 	"""Returns the directories searched for agents.
 
-	The project's ``agents/``, then the agents shipped with AEBench. Missing
-	directories are skipped. A name found in more than one is an error, not an
-	override (see ``discover_agents``).
+	It searches the project's agents/, then the agents shipped with Cupola. Missing directories are
+	skipped. A name found in more than one directory is an error. See discover_agents.
 	"""
 	candidates: list[Path] = []
 	if project_root is not None:
@@ -238,7 +240,7 @@ def load_agent_dir(directory: Path) -> AgentDefinition:
 def resolve_secrets(
 	agent: AgentDefinition, *, environ: Mapping[str, str] | None = None
 ) -> dict[str, str]:
-	"""Reads every declared secret from the host; raises if a required one is missing."""
+	"""Reads every declared secret from the host. Raises if a required one is missing."""
 	env = os.environ if environ is None else environ
 	values: dict[str, str] = {}
 	missing: list[str] = []
@@ -266,7 +268,7 @@ def resolve_secrets(
 def resolve_files(
 	agent: AgentDefinition, *, environ: Mapping[str, str] | None = None
 ) -> list[tuple[Path, str]]:
-	"""Returns (host source, target relative to the state dir) for every declared file."""
+	"""Returns the host source and the target relative to the state directory for every declared file."""
 	env = os.environ if environ is None else environ
 	resolved: list[tuple[Path, str]] = []
 	missing: list[str] = []
@@ -286,7 +288,7 @@ def resolve_files(
 
 
 def _expand(candidate: str, env: Mapping[str, str]) -> Path | None:
-	"""Expands ``${VAR}`` and ``~``; returns None when a referenced variable is unset."""
+	"""Expands ${VAR} and ~. Returns None when a referenced variable is unset."""
 	names = _ENV_REFERENCE_RE.findall(candidate)
 	if any(not env.get(name) for name in names):
 		return None

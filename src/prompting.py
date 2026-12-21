@@ -25,7 +25,7 @@ OUTPUT_MANAGEMENT_GUIDANCE = """COMMAND OUTPUT:
 - Inspect progress with `tail`, `grep`, `sed`, or `wc` instead of printing an entire log.
 """
 
-VERIFY_RULE = "You must execute every verification step the instructions require. Do not skip steps because they take a long time."
+VERIFY_RULE = "Long-running steps are expected."
 
 LOCAL_SYSTEM_PROMPT_TEMPLATE = """\
 You are an experienced software engineer completing an artifact task.
@@ -50,7 +50,6 @@ REQUIREMENTS:
 1. First, cd to {{ workspace_path }} and examine the directory structure.
 2. Follow the instructions step by step.
 3. {{ verify_rule }}
-4. When a command fails, inspect the error and fix it.
 {% if prompt_append %}
 
 ADDITIONAL REQUIREMENTS:
@@ -92,7 +91,6 @@ REQUIREMENTS:
 4. Do not switch git branches.
 5. Follow the instructions step by step.
 6. {{ verify_rule }}
-7. When a command fails, inspect the error and fix it.
 {% if prompt_append %}
 
 ADDITIONAL REQUIREMENTS:
@@ -132,6 +130,11 @@ def build_prompt_bundle(context: PromptArgs) -> PromptBundle:
 			DOCKER_INITIAL_PROMPT_TEMPLATE if docker else LOCAL_INITIAL_PROMPT_TEMPLATE, values
 		),
 	)
+
+
+def joined_prompt(bundle: PromptBundle) -> str:
+	"""Returns the system prompt and the initial prompt as one text, the way the agent gets them."""
+	return f"{bundle.system_prompt}\n\n{bundle.initial_prompt}".strip()
 
 
 def build_container_interactive_prompt() -> str:

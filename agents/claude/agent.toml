@@ -1,7 +1,7 @@
 description = "Claude Code with an Anthropic API key"
 requires = ["claude"]
 trace_format = "claude_code"
-# agent.sh passes $AEBENCH_TOOL_HOOK_SETTINGS to --settings (workdir snapshots).
+# agent.sh passes $AGENT_TOOL_HOOK_SETTINGS to --settings (workdir snapshots).
 tool_hooks = "claude_code"
 prompt_append = """
 You cannot receive interactive input. Wait for every process that you start to \

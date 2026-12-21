@@ -1,5 +1,5 @@
 #!/bin/bash
-# Installs Claude Code into the AEBench agent image (run by the Dockerfile).
+# Installs Claude Code into the agent image (run by the Dockerfile).
 # claude_non_api uses the same binary.
 set -euo pipefail
 
