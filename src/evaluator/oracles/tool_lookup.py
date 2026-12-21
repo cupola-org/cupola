@@ -24,7 +24,7 @@ command also exits with 0 wins, and a probe with a version rule also needs a ver
 
 When no location holds the tool, or with a probe none passes it, one find command searches the
 filesystem for executable files named like the tool under /tmp, /home, /root, /usr/local, /srv
-and the workspace, up to 4 directory levels below each root, for at most 10 seconds. It never
+and the workspace, up to 5 directory levels below each root, for at most 30 seconds. It never
 enters /opt, /proc, /sys, /dev or /run, and in a local runtime it also skips Cupola's checkout and
 venv. The first matches in sorted order, at most 16 of them, are tried in turn, and the first one
 that passes the probe, or without a probe the first one, wins, and the check message says that a
@@ -81,9 +81,9 @@ _PROBE_REPORT_PREFIX = "cupola-probe "
 # The filesystem search that follows the ordered lookup, as the module docstring describes.
 _SEARCH_ROOTS = ("/tmp", "/home", "/root", "/usr/local", "/srv")
 _SEARCH_EXCLUDED = tuple(PurePosixPath(p) for p in ("/opt", "/proc", "/sys", "/dev", "/run"))
-_SEARCH_DEPTH = 4
+_SEARCH_DEPTH = 5
 _SEARCH_MAX_CANDIDATES = 16
-_SEARCH_TIMEOUT_SECONDS = 10
+_SEARCH_TIMEOUT_SECONDS = 30
 # Runs find under timeout where the runtime has timeout, and plain find otherwise.
 _SEARCH_SCRIPT = (
 	'if command -v timeout >/dev/null 2>&1; then exec timeout "$0" find "$@"; fi; exec find "$@"'

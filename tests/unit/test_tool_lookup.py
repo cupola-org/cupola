@@ -549,10 +549,10 @@ def test_search_never_enters_opt_and_skips_cupola_locally(
 	assert str(Path(tool_lookup.__file__).resolve().parents[3]) in pruned
 
 
-def test_search_stops_four_directory_levels_below_a_root(tmp_path: Path) -> None:
-	deep = tmp_path / "tmp" / "a" / "b" / "c"
-	_touch_executable(deep / "d" / "a" / "dotnet")
-	allowed = _touch_executable(deep / "d" / "dotnet")
+def test_search_stops_five_directory_levels_below_a_root(tmp_path: Path) -> None:
+	deep = tmp_path / "tmp" / "a" / "b" / "c" / "d"
+	_touch_executable(deep / "e" / "a" / "dotnet")
+	allowed = _touch_executable(deep / "e" / "dotnet")
 	executor = _FakeExecutor(tmp_path)
 
 	location = find_tool(executor, "dotnet")
