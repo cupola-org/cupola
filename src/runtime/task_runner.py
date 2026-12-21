@@ -38,7 +38,7 @@ from models import (
 	TaskRunResult,
 	TaskStatus,
 )
-from prompting import build_prompt_bundle
+from prompting import build_prompt_bundle, joined_prompt
 from sources import prepare_workspace
 from task_loader import compose_task_text, read_instruction_text
 from trace_viewer.exporter import environment_secrets
@@ -53,6 +53,7 @@ from .agent_runner import (
 	clear_agent_support_dir,
 	prepare_agent_runtime,
 	prepare_agent_support_dir,
+	prompt_for_agent,
 	run_agent,
 )
 from .agents import AgentConfigError, AgentDefinition, load_agent, resolve_secrets
@@ -284,7 +285,10 @@ class _TaskRunner:
 					),
 				)
 			)
-			write_prompt_file(self.paths.prompt_path, prompt)
+			write_prompt_file(
+				self.paths.prompt_path,
+				prompt_for_agent(self.agent_definition, joined_prompt(prompt)),
+			)
 			# The profile the prompt was built from, such as artifact-eval-docker-v1 for a docker run
 			# that asked for artifact-eval-v1, so the run records what the agent was given.
 			self.prompt_profile = prompt.profile
@@ -370,9 +374,7 @@ class _TaskRunner:
 				self.agent_result = run_agent(
 					self.agent_definition,
 					model=self.model,
-					prompt=(
-						f"{session.prompt.system_prompt}\n\n{session.prompt.initial_prompt}"
-					).strip(),
+					prompt=joined_prompt(session.prompt),
 					runtime=runtime,
 					cwd=session.runtime_workspace,
 					runtime_home=session.runtime_agent_home,
