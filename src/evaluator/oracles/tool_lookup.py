@@ -6,7 +6,7 @@ command on the default PATH does not find it, for example a project venv in <wor
 the location they used.
 
 The search order is
-1. the default PATH,
+1. the default PATH, and with a probe every directory on PATH that holds the tool, in PATH order,
 2. <workspace>/.venv/bin and <workspace>/venv/bin,
 3. the bin directory of every venv one level under the workspace, found by its pyvenv.cfg,
 4. ~/.dotnet, ~/.cargo/bin and ~/.local/bin,
@@ -194,16 +194,44 @@ def _probe_passes(executor: RuntimeCheckExecutor, executable: str, probe: Sequen
 	return proc.returncode == 0 and not proc.timed_out
 
 
+def _later_path_locations(
+	executor: RuntimeCheckExecutor, tool: str, first: str | None
+) -> Iterator[ToolLocation]:
+	"""Yields the copies of tool in the PATH directories after the one that holds first.
+
+	An image may have two copies on PATH, such as /usr/local/bin/python3 from the base image and
+	/usr/bin/python3, where apt installs the python3 packages.
+	"""
+	seen = {first} if first is not None else set()
+	path = executor.read_env_var("PATH") or DEFAULT_PATH
+	for entry in path.split(executor.path_separator):
+		if not entry.startswith("/"):
+			continue
+		directory = PurePosixPath(entry)
+		executable = executor.resolve_executable(str(directory / tool))
+		if executable is None or executable in seen:
+			continue
+		seen.add(executable)
+		yield ToolLocation(tool=tool, executable=executable, directory=str(directory))
+
+
 def _candidates(
 	executor: RuntimeCheckExecutor,
 	tool: str,
 	workspace: OraclePath | None,
 	extra_patterns: Sequence[str],
+	*,
+	all_on_path: bool,
 ) -> Iterator[ToolLocation]:
-	"""Yields every location that holds tool, in search order."""
+	"""Yields every location that holds tool, in search order.
+
+	With all_on_path, the copies in later PATH directories follow the first one on PATH.
+	"""
 	on_path = executor.resolve_executable(tool)
 	if on_path is not None:
 		yield ToolLocation(tool=tool, executable=on_path, directory=None)
+	if all_on_path:
+		yield from _later_path_locations(executor, tool, on_path)
 	for directory in tool_search_dirs(executor, workspace=workspace, extra_patterns=extra_patterns):
 		executable = directory / tool
 		if executor.path_is_file(RuntimePath(executable)):
@@ -232,7 +260,8 @@ def find_tool(
 		The chosen location, or None when no location holds the tool.
 	"""
 	first: ToolLocation | None = None
-	for location in _candidates(executor, tool, workspace, extra_patterns):
+	locations = _candidates(executor, tool, workspace, extra_patterns, all_on_path=bool(probe))
+	for location in locations:
 		if not probe or _probe_passes(executor, location.executable, probe):
 			return location
 		if first is None:

@@ -168,6 +168,47 @@ def test_probe_skips_a_path_python_without_the_packages(tmp_path: Path) -> None:
 	assert [call["cmd"][0] for call in executor.calls] == ["/usr/bin/python3", venv_python]
 
 
+def _two_pythons_on_path(tmp_path: Path) -> tuple[_FakeExecutor, str, str]:
+	"""Returns an executor whose PATH holds a python3 in local/bin and then one in usr/bin."""
+	first = _touch(tmp_path / "local" / "bin" / "python3")
+	second = _touch(tmp_path / "usr" / "bin" / "python3")
+	executor = _FakeExecutor(tmp_path, on_path={"python3": first})
+	executor.env["PATH"] = f"{tmp_path}/local/bin:{tmp_path}/usr:{tmp_path}/usr/bin/"
+	return executor, first, second
+
+
+def test_probe_tries_every_python_on_path_in_path_order(tmp_path: Path) -> None:
+	executor, first, second = _two_pythons_on_path(tmp_path)
+	executor.passing = {second}
+
+	location = find_tool(executor, "python3", probe=("-c", "import x"))
+
+	assert location is not None
+	assert (location.executable, location.directory) == (second, f"{tmp_path}/usr/bin")
+	assert path_env(executor, location)["PATH"].startswith(f"{tmp_path}/usr/bin:")
+	assert [call["cmd"][0] for call in executor.calls] == [first, second]
+
+
+def test_without_a_probe_the_first_python_on_path_is_used(tmp_path: Path) -> None:
+	executor, first, _ = _two_pythons_on_path(tmp_path)
+
+	location = find_tool(executor, "python3")
+
+	assert location is not None
+	assert (location.executable, location.directory) == (first, None)
+	assert executor.calls == []
+
+
+def test_probe_failing_on_every_path_python_falls_back_to_the_first(tmp_path: Path) -> None:
+	executor, first, second = _two_pythons_on_path(tmp_path)
+
+	location = find_tool(executor, "python3", probe=("-c", "import x"))
+
+	assert location is not None
+	assert (location.executable, location.directory) == (first, None)
+	assert [call["cmd"][0] for call in executor.calls] == [first, second]
+
+
 def test_probe_failing_everywhere_falls_back_to_the_first_location(tmp_path: Path) -> None:
 	_touch(tmp_path / "ws" / ".venv" / "bin" / "python3")
 	executor = _FakeExecutor(tmp_path, on_path={"python3": "/usr/bin/python3"})

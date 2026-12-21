@@ -114,7 +114,7 @@ When the upstream repository commits the outputs that the oracle compares with `
 
 An agent may install a tool where a reviewer would accept it but where a bare command on the default PATH does not find it, e.g., a project venv in `<workspace>/.venv` or .NET in `~/.dotnet`. `oracles/tool_lookup.py` finds such tools through the check's executor. It searches these locations in order, and the first one that holds the tool wins:
 
-1. the default PATH
+1. the default PATH, and if you pass a `probe` (see below), every other directory on PATH that holds the tool, in PATH order, e.g., `/usr/bin/python3`, which has the packages that apt installs, after the base image's `/usr/local/bin/python3`
 2. `<workspace>/.venv/bin` and `<workspace>/venv/bin`
 3. the `bin` directory of every venv one level under the workspace, which it recognizes by its `pyvenv.cfg` file whatever its name
 4. `~/.dotnet`, `~/.cargo/bin` and `~/.local/bin`
