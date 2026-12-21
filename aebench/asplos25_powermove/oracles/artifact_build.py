@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from evaluator.oracles import CaseOracleArtifactBuildBase
+from evaluator.oracles import TaskOracleArtifactBuildBase
 from evaluator.oracles.reporting import BaseCheck
 
 # PowerMove is pure Python with no build step: the agent's environment must import both
@@ -10,7 +10,7 @@ from evaluator.oracles.reporting import BaseCheck
 _IMPORTS = "import mvqc, enola, qiskit.qasm2; print('OK mvqc enola qiskit.qasm2 import')"
 
 
-class OracleArtifactBuild(CaseOracleArtifactBuildBase):
+class OracleArtifactBuild(TaskOracleArtifactBuildBase):
 	def requirements(self) -> Sequence[BaseCheck]:
 		return (
 			self.command_check(

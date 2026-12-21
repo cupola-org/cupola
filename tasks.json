@@ -31,6 +31,9 @@
     "asplos25_icemu": {
       "path": "aebench/asplos25_icemu"
     },
+    "asplos25_powermove": {
+      "path": "aebench/asplos25_powermove"
+    },
     "atc24_calchas": {
       "path": "aebench/atc24_calchas"
     },

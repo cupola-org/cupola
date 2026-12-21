@@ -1,9 +1,9 @@
 id = "asplos25_powermove"
 
-[case_brief]
-core_claim = "Set up PowerMove and reproduce its neutral-atom compilation evaluation on the five workload families used in Figure 6, showing that the continuous router improves QAOA-regular3 fidelity and execution time over Enola while storage-zone compilation eliminates excitation error."
-acceptable_evidence = "The upstream test_scripts regenerate data/<family>_{no_storage,storage}_compare.txt for QAOA-regular3-30 i0, QSim-rand-0.3-10 i0, QFT-18, VQE-30, and BV-14, with matching logs; gate-level fidelities match the bundled reference, total fidelity is the product of its components, and the router and storage-zone relations hold."
-allowed_tolerance = "Workload coverage and log cross-checks are exact. Gate-level fidelities (one-qubit, two-qubit, excitation) allow 1% relative tolerance for qiskit and floating-point drift. Durations, movement stages, transfer and coherence fidelity depend on placement order and are only compared between compilers within the same run."
+[goal]
+claim = "Set up PowerMove and reproduce its neutral-atom compilation results on the smallest Table 3 circuit of each Figure 6 family (QAOA-regular3-30, QSim-rand-0.3-10, QFT-18, VQE-30 and BV-14), showing that the continuous router improves fidelity and execution time over Enola and that the storage zone eliminates excitation error, which raises fidelity on every circuit but VQE, where the extra inter-zone movement costs more than it saves."
+outputs = "data/<family>_no_storage_compare.txt from test_scripts/<family>_no_storage_compare.py (PowerMove without storage against Enola) and data/<family>_storage_compare.txt from test_scripts/<family>_storage_compare.py (PowerMove with and without storage) for qaoa_regular3, qsim_rand_0.3, qft, vqe and bv, with the log of each script run."
+variation = "One-qubit, two-qubit and excitation fidelities follow from the circuit and its CZ stages, so they repeat for a given Qiskit version, whose transpiler sets the CZ count of the QASM circuits. Durations, movement stages, transfer and coherence fidelity depend on the placer's random state, so they change with the order in which a script compiles its circuits. Compilation time depends on the hardware. The larger Table 3 sizes, the QAOA-regular4 and QAOA-random families and the multi-AOD experiments of Figure 7 are outside the task."
 
 [paper]
 title = "PowerMove: Optimizing Compilation for Neutral Atom Quantum Computers with Zoned Architecture"
@@ -49,7 +49,6 @@ network = true
 
 [oracle]
 expected_score = 4
-failure_mode = "fail_fast"
 placeholder = false
 
 [oracle.phase_targets]
@@ -64,4 +63,3 @@ url = "https://github.com/Scarlett0815/PowerMove.git"
 ref = "5918ada6a19a0824ec8f3dd65344344d8bb3cb21"
 requested_ref = "main"
 artifact_mode = "overlay"
-overlay_artifact = true

@@ -2,13 +2,13 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from evaluator.oracles import CaseOracleEnvSetupBase, PathKind
+from evaluator.oracles import PathKind, TaskOracleEnvSetupBase
 from evaluator.oracles.reporting import BaseCheck
 
 _PYTHON_PACKAGES = ("qiskit", "networkx", "numpy")
 
 
-class OracleEnvSetup(CaseOracleEnvSetupBase):
+class OracleEnvSetup(TaskOracleEnvSetupBase):
 	def requirements(self) -> Sequence[BaseCheck]:
 		return (
 			self.version_check(
