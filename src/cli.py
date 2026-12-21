@@ -12,7 +12,13 @@ from constants import DEFAULT_EXPECTED_OUTPUT_PATH
 from evaluator.loader import load_task_spec
 from evaluator.registry import TaskResolutionError, list_tasks, new_task_dir, resolve_task_ref
 from log import configure_logging
-from models import FILE_EVENTS_MODES, OracleFailureMode, PromptProfile, RunOptions
+from models import (
+	FILE_EVENTS_MODES,
+	HostDockerLeftovers,
+	OracleFailureMode,
+	PromptProfile,
+	RunOptions,
+)
 from project_config import load_project_config
 from runtime.agents import AgentConfigError
 from runtime.oracle_runner import DirectOracleRunner
@@ -356,6 +362,14 @@ def _add_run_options(parser: argparse.ArgumentParser) -> None:
 		"CUPOLA_PRESERVE_FAILED_WORKSPACE is set.",
 	)
 	parser.add_argument(
+		"--cleanup-host-docker",
+		action="store_true",
+		help="For a task that sets docker = true, remove after the oracle the containers and "
+		"images that appeared on the host Docker daemon during the run, other than "
+		"Cupola's own. Without it they are only recorded and named in a warning, since another "
+		"run on the same daemon in that time would have its containers and images removed too.",
+	)
+	parser.add_argument(
 		"--trajectory-audit",
 		action="store_true",
 		help="Record and audit the agent's shell-command trajectory after the run.",
@@ -626,11 +640,26 @@ def _task_run(args: argparse.Namespace) -> int:
 		from runtime.reporting import snapshot_status
 
 		print(f"Docker snapshot: {snapshot_status(result.runtime_result.runtime)}")
+	if result.runtime_result.host_docker is not None:
+		_warn_host_docker(Path(result.runtime_result.host_docker.record_path))
 	print(f"Task status: {result.status.value}")
 	if result.runtime_result.error:
 		print(f"Error: {result.runtime_result.error}")
 	print(f"Oracle score: {result.oracle_result.score}")
 	return 0 if result.status.value == "success" else 1
+
+
+def _warn_host_docker(record_path: Path) -> None:
+	"""Prints a warning naming what the run left on the host Docker daemon, if anything."""
+	from runtime.host_docker import leftovers_warning
+
+	try:
+		leftovers = HostDockerLeftovers.model_validate_json(record_path.read_text(encoding="utf-8"))
+	except (OSError, ValueError) as exc:
+		print(f"warning: cannot read {record_path}: {exc}", file=sys.stderr)
+		return
+	for number, line in enumerate(leftovers_warning(leftovers, record_path)):
+		print(f"warning: {line}" if number == 0 else line, file=sys.stderr)
 
 
 def _output_dir_made(path: Path) -> None:
@@ -991,6 +1020,7 @@ def _run_options(args: argparse.Namespace) -> RunOptions:
 		file_events=getattr(args, "file_events", "filtered"),
 		trajectory_audit=trajectory_audit,
 		oracle_fail_fast=bool(getattr(args, "oracle_fail_fast", False)),
+		cleanup_host_docker=bool(getattr(args, "cleanup_host_docker", False)),
 	)
 
 

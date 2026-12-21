@@ -200,6 +200,13 @@ which runs the agent's commands directly on the Chameleon instance. Without the
 option, such a run stops with an error before the agent starts. Use either
 option only on an instance you can throw away.
 
+The containers and images that the agent of a `docker = true` task leaves on
+the host daemon stay there after the run. The run records them in
+`host_docker_leftovers.json` and prints a warning with the command that removes
+them, and `--cleanup-host-docker` removes them after the oracle. Pass it only
+when no other run uses the same Docker daemon at the same time, since Cupola
+cannot tell that run's new containers and images from this one's.
+
 ## 6. Record the agent's commands
 
 `cupola task monitor` takes the same options as `task run`, and also records
