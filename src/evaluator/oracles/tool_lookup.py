@@ -13,12 +13,17 @@ The search order is
 5. /usr/local/dotnet, /usr/share/dotnet, /usr/local/share/dotnet and /opt/dotnet,
 6. the venvs one level under HOME, then two levels under HOME, then the same for /tmp, found the
    same way,
-7. the matches of each extra glob pattern a task gives.
+7. the Python installs outside venvs, first the bin directory and then every envs/*/bin of
+   ~/miniconda3, ~/anaconda3, ~/miniforge3, ~/mambaforge and /opt/conda, in this order, then the
+   pyenv versions in ~/.pyenv/versions/*/bin, then the Pythons that uv installed in
+   ~/.local/share/uv/python/*/bin,
+8. the matches of each extra glob pattern a task gives.
 
 Glob matches are sorted, and shallower venvs come before deeper ones. An absolute pattern is
 searched from its first directory without wildcards, a pattern that starts with ~/ from HOME, and
 any other pattern from the workspace. The lookup never globs under /opt, where the evaluator may
-keep its own venv, so only the named /opt paths above and patterns without wildcards reach it.
+keep its own venv, so only the named /opt paths above, the envs of /opt/conda and patterns without
+wildcards reach it.
 The first location that holds the tool wins. With a probe, the first location where the probe
 command also exits with 0 wins, and when no location passes the probe the first location that
 holds the tool is used, so the check reports the real error, and its message says which location
@@ -54,7 +59,25 @@ _VENV_MARKER_PATTERNS = tuple(f"{d}/pyvenv.cfg" for d in _DIR_PATTERNS)
 _NESTED_VENV_MARKER_PATTERNS = tuple(
 	f"{d}/{p}" for d in _DIR_PATTERNS for p in _VENV_MARKER_PATTERNS
 )
+# Python installs outside venvs, in search order, as patterns relative to HOME or absolute.
+PYTHON_INSTALL_PATTERNS = (
+	"~/miniconda3/bin",
+	"~/miniconda3/envs/*/bin",
+	"~/anaconda3/bin",
+	"~/anaconda3/envs/*/bin",
+	"~/miniforge3/bin",
+	"~/miniforge3/envs/*/bin",
+	"~/mambaforge/bin",
+	"~/mambaforge/envs/*/bin",
+	"/opt/conda/bin",
+	"/opt/conda/envs/*/bin",
+	"~/.pyenv/versions/*/bin",
+	"~/.local/share/uv/python/*/bin",
+)
 _NO_GLOB_ROOT = PurePosixPath("/opt")
+# The only place under /opt that the lookup globs, which is safe since Cupola's own venv is never a
+# conda prefix, so neither /opt/conda nor its envs hold it.
+_CONDA_OPT_ROOT = PurePosixPath("/opt/conda")
 _TMP = PurePosixPath("/tmp")
 # The usual default of a Debian or Ubuntu image, used when the runtime does not report PATH.
 DEFAULT_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -104,16 +127,32 @@ def _under_no_glob_root(path: PurePosixPath) -> bool:
 	return path == _NO_GLOB_ROOT or _NO_GLOB_ROOT in path.parents
 
 
-def _glob(executor: RuntimeCheckExecutor, root: PurePosixPath, pattern: str) -> list[PurePosixPath]:
-	"""Returns the sorted matches of pattern under root, and never a path under /opt."""
-	if _under_no_glob_root(root):
+def _globbable(path: PurePosixPath, *, conda_opt: bool) -> bool:
+	"""Says whether the lookup may glob path, with conda_opt also under /opt/conda."""
+	if conda_opt and (path == _CONDA_OPT_ROOT or _CONDA_OPT_ROOT in path.parents):
+		return True
+	return not _under_no_glob_root(path)
+
+
+def _glob(
+	executor: RuntimeCheckExecutor,
+	root: PurePosixPath,
+	pattern: str,
+	*,
+	conda_opt: bool = False,
+) -> list[PurePosixPath]:
+	"""Returns the sorted matches of pattern under root.
+
+	A path under /opt is never returned, except a path under /opt/conda with conda_opt.
+	"""
+	if not _globbable(root, conda_opt=conda_opt):
 		return []
 	try:
 		matches = executor.glob(RuntimePath(root), pattern)
 	except (OSError, NotImplementedError):
 		return []
 	found = (PurePosixPath(str(match)) for match in matches)
-	return sorted(path for path in found if not _under_no_glob_root(path))
+	return sorted(path for path in found if _globbable(path, conda_opt=conda_opt))
 
 
 def _venv_bin_dirs(
@@ -136,9 +175,13 @@ def _venv_bin_dirs(
 
 
 def _pattern_dirs(
-	executor: RuntimeCheckExecutor, workspace: PurePosixPath | None, pattern: str
+	executor: RuntimeCheckExecutor,
+	workspace: PurePosixPath | None,
+	pattern: str,
+	*,
+	conda_opt: bool = False,
 ) -> list[PurePosixPath]:
-	"""Returns the sorted directories that match one extra glob pattern."""
+	"""Returns the sorted directories that match one glob pattern, as _glob allows."""
 	if pattern.startswith("~/"):
 		home = _home(executor)
 		if home is None:
@@ -155,7 +198,7 @@ def _pattern_dirs(
 	root = PurePosixPath(*parts[:split])
 	if split == len(parts):
 		return [root]
-	return _glob(executor, root, "/".join(parts[split:]))
+	return _glob(executor, root, "/".join(parts[split:]), conda_opt=conda_opt)
 
 
 def tool_search_dirs(
@@ -177,6 +220,8 @@ def tool_search_dirs(
 	if home is not None:
 		dirs.extend(_venv_bin_dirs(executor, home, nested=True))
 	dirs.extend(_venv_bin_dirs(executor, _TMP, nested=True))
+	for pattern in PYTHON_INSTALL_PATTERNS:
+		dirs.extend(_pattern_dirs(executor, root, pattern, conda_opt=True))
 	for pattern in extra_patterns:
 		dirs.extend(_pattern_dirs(executor, root, pattern))
 	unique: dict[PurePosixPath, None] = dict.fromkeys(dirs)

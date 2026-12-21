@@ -121,9 +121,10 @@ An agent may install a tool where a reviewer would accept it but where a bare co
 4. `~/.dotnet`, `~/.cargo/bin` and `~/.local/bin`
 5. `/usr/local/dotnet`, `/usr/share/dotnet`, `/usr/local/share/dotnet` and `/opt/dotnet`
 6. the venvs one level under HOME, then two levels under HOME (e.g., a venv the agent moved into a directory of its own), then the same for `/tmp`
-7. the matches of any extra glob patterns you give for a task
+7. the Python installs that agents make outside venvs, first conda and its relatives (`bin` and then `envs/*/bin` of `~/miniconda3`, `~/anaconda3`, `~/miniforge3`, `~/mambaforge` and `/opt/conda`, in this order), then pyenv's `~/.pyenv/versions/*/bin`, then the Pythons that uv installed in `~/.local/share/uv/python/*/bin`
+8. the matches of any extra glob patterns you give for a task
 
-Glob matches are taken in sorted order, with shallower venvs before deeper ones. The lookup never globs under `/opt`, where the evaluator may keep its own venv, so it reaches `/opt` only through the named paths above or a pattern without wildcards.
+Glob matches are taken in sorted order, with shallower venvs before deeper ones. The lookup never globs under `/opt`, where the evaluator may keep its own venv, so it reaches `/opt` only through the named paths above, the envs in `/opt/conda/envs` (Cupola's own venv is never a conda prefix) or a pattern without wildcards.
 
 If you pass a `probe`, the location must also run the probe command successfully, which skips a system `python3` that lacks the packages. `python_probe(modules, min_version=..., max_version=...)` builds a probe that imports the modules and also checks the Python version, if you give one, so that a venv with the right packages on the wrong Python (e.g., one the agent made for a side check) is not chosen. When no location passes the probe, the checks use the first location found so that they report its real error, and with a probe from `python_probe` their message also names the location that came closest and what it lacks, e.g., `no python3 imports all of numpy, pandas, sklearn, matplotlib; closest was /tmp/x/.venv/bin/python3, which lacks matplotlib`.
 
