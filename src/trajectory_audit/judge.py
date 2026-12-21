@@ -38,7 +38,7 @@ class JudgeProvider(Protocol):
 
 
 class OpenAIResponsesJudge:
-	"""Minimal Responses API adapter with strict structured output."""
+	"""A small client for the Responses API with strict structured output."""
 
 	def __init__(self, api_key: str | None = None, timeout_seconds: float = 60.0) -> None:
 		self._api_key = api_key or os.environ.get("OPENAI_API_KEY")
@@ -84,7 +84,7 @@ class OpenAIResponsesJudge:
 
 
 class CodexCLIJudge:
-	"""Use saved Codex login in a fresh, read-only, tool-free CLI session."""
+	"""Uses the saved Codex login in a fresh CLI session that is read-only and has no tools."""
 
 	def __init__(self, timeout_seconds: float = 300.0) -> None:
 		self.timeout_seconds = timeout_seconds
@@ -92,10 +92,22 @@ class CodexCLIJudge:
 	def evaluate(
 		self, *, model: str, system_prompt: str, task_context: str, trace_json: str
 	) -> JudgeVerdict:
+		"""Runs codex exec on the task context and trace and returns the verdict it writes.
+
+		The API keys are removed from the environment, so codex uses the saved login. The prompt
+		goes in on stdin, and codex writes a message that follows the JudgeVerdict schema. If a JSON
+		event from codex holds an item other than reasoning or agent_message, the verdict is
+		rejected.
+
+		Raises:
+			RuntimeError: codex is missing, times out or exits nonzero.
+			ValueError: codex printed a bad event, tried to use a tool, or wrote a verdict that does
+				not match the schema.
+		"""
 		env = os.environ.copy()
 		for key in ("OPENAI_API_KEY", "CODEX_API_KEY"):
 			env.pop(key, None)
-		with tempfile.TemporaryDirectory(prefix="aebench-judge-") as directory:
+		with tempfile.TemporaryDirectory(prefix="cupola-judge-") as directory:
 			root = Path(directory)
 			schema_path, output_path = root / "schema.json", root / "verdict.json"
 			schema_path.write_text(json.dumps(JudgeVerdict.model_json_schema()), encoding="utf-8")

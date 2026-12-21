@@ -19,12 +19,20 @@ from constants import (
 	TRANSCRIPT_BASENAME,
 	OraclePhaseName,
 )
-from project_config import ArtifactMode
 from utils import safe_name
 
 
 class _Model(BaseModel):
 	model_config = ConfigDict(extra="forbid")
+
+
+class ArtifactMode(str, Enum):
+	"""Selects local artifacts, an upstream checkout, or an upstream overlay."""
+
+	LOCAL = "local"
+	UPSTREAM = "upstream"
+	# Task bundles may include local artifacts in an overlay when enabled.
+	OVERLAY = "overlay"
 
 
 class SourceType(str, Enum):
@@ -40,7 +48,7 @@ class RuntimeMode(str, Enum):
 	INHERIT = "inherit"
 
 
-class TaskStatus(str, Enum):
+class RunStatus(str, Enum):
 	SUCCESS = "success"
 	ERROR = "error"
 	INTERRUPTED = "interrupted"
@@ -51,25 +59,6 @@ class PromptProfile(str, Enum):
 	ARTIFACT_EVAL_V1 = "artifact-eval-v1"
 	ARTIFACT_EVAL_LOCAL_V1 = "artifact-eval-local-v1"
 	ARTIFACT_EVAL_DOCKER_V1 = "artifact-eval-docker-v1"
-
-
-class LiveViewMode(str, Enum):
-	AUTO = "auto"
-	COMPACT = "compact"
-	RAW = "raw"
-
-
-class LiveLayoutMode(str, Enum):
-	AUTO = "auto"
-	SINGLE = "single"
-	SPLIT = "split"
-	TRIPLE = "triple"
-
-
-class UiMode(str, Enum):
-	RICH = "rich"
-	TEXTUAL = "textual"
-	NONE = "none"
 
 
 class LocalSource(_Model):
@@ -217,17 +206,17 @@ class ArtifactRequirementsConfig(_Model):
 		return self
 
 
-class CasePlan(_Model):
-	core_claim: str
-	acceptable_evidence: str
-	allowed_tolerance: str
+class Goal(_Model):
+	claim: str
+	outputs: str
+	variation: str
 
 	@model_validator(mode="after")
-	def _validate_fields(self) -> "CasePlan":
-		for name in ("core_claim", "acceptable_evidence", "allowed_tolerance"):
+	def _validate_fields(self) -> "Goal":
+		for name in ("claim", "outputs", "variation"):
 			value = getattr(self, name).strip()
 			if not value:
-				raise ValueError(f"case_brief.{name} must not be empty")
+				raise ValueError(f"goal.{name} must not be empty")
 			setattr(self, name, value)
 		return self
 
@@ -248,6 +237,32 @@ class InstructionsConfig(_Model):
 		return self
 
 
+class PrepareConfig(_Model):
+	"""Changes Cupola makes to the prepared workspace before the agent starts.
+
+	Attributes:
+		remove: Workspace paths to delete, such as result files the repository commits, so a
+			result the oracle finds was made during the run.
+	"""
+
+	remove: list[str] = Field(default_factory=list)
+
+	@model_validator(mode="after")
+	def _validate_fields(self) -> "PrepareConfig":
+		normalized: list[str] = []
+		for item in self.remove:
+			path = PurePosixPath(item.strip())
+			# The workspace's .git holds the baseline the final workspace capture diffs against.
+			if path.is_absolute() or not path.parts or {"..", ".git"} & set(path.parts):
+				raise ValueError(
+					f"run.prepare.remove entry {item!r} must be a relative path inside the "
+					"workspace and outside .git"
+				)
+			normalized.append(path.as_posix())
+		self.remove = normalized
+		return self
+
+
 class PromptConfig(_Model):
 	profile: PromptProfile = Field(default=PromptProfile(DEFAULT_PROMPT_PROFILE))
 	append: str | None = None
@@ -259,7 +274,7 @@ class PromptConfig(_Model):
 		return self
 
 
-class TaskConfig(_Model):
+class RunConfig(_Model):
 	id: str
 	source: BenchSource | None = None
 	instructions: InstructionsConfig = Field(default_factory=InstructionsConfig)
@@ -268,10 +283,11 @@ class TaskConfig(_Model):
 		default_factory=ArtifactRequirementsConfig
 	)
 	prompt: PromptConfig = Field(default_factory=PromptConfig)
-	case_brief: CasePlan | None = None
+	prepare: PrepareConfig = Field(default_factory=PrepareConfig)
+	goal: Goal | None = None
 
 	@model_validator(mode="after")
-	def _validate_fields(self) -> "TaskConfig":
+	def _validate_fields(self) -> "RunConfig":
 		self.id = self.id.strip()
 		if not self.id:
 			raise ValueError("run.id must not be empty")
@@ -305,12 +321,47 @@ class PromptBundle(_Model):
 	initial_prompt: str
 
 
+class AgentFailureCause(str, Enum):
+	"""Why an agent failed, as its log or the time limit shows.
+
+	Every cause but agent_waiting comes with a nonzero exit code.
+	"""
+
+	# The account's usage limit, quota or rate limit.
+	USAGE_LIMIT = "usage_limit"
+	# The provider was overloaded or the model was at capacity.
+	PROVIDER_CAPACITY = "provider_capacity"
+	# The provider refused or flagged the request, such as for cybersecurity risk.
+	SAFETY_FILTER = "safety_filter"
+	# The harness reported an error that none of the other causes matches.
+	AGENT_ERROR = "agent_error"
+	# The run's time limit stopped the agent.
+	TIMEOUT = "timeout"
+	# The log gives no reason.
+	UNKNOWN = "unknown"
+	# The agent exited with 0 but ended its turn waiting for a wakeup it had scheduled, such as with
+	# Claude Code's ScheduleWakeup, which a non-interactive run never delivers.
+	AGENT_WAITING = "agent_waiting"
+
+
+class AgentFailure(_Model):
+	cause: AgentFailureCause
+	# The provider's or harness's message, on one line, redacted and cut short, or None when the
+	# log has none.
+	message: str | None = None
+
+
 class AgentResult(_Model):
 	model: str
 	exit_code: int
 	reasoning_effort: str | None = None
-	message_count: int = 0
+	# The agent's turns as its log reports them, or None when the log reports none.
+	message_count: int | None = None
+	# The agent's last message, which the report shows as its summary.
 	output: str = ""
+	# Why the agent exited with a nonzero code, or agent_waiting when it exited with 0 while waiting
+	# for a wakeup. None for any other run that exited with 0, and in older runs.
+	failure: AgentFailure | None = None
 
 
 class RuntimeInfo(_Model):
@@ -321,6 +372,8 @@ class RuntimeInfo(_Model):
 	home: str | None = None
 	container_id: str | None = None
 	saved_image: str | None = None
+	# The saved image was deleted after the run, as keep_committed_snapshot = false asks.
+	saved_image_deleted: bool = False
 	container_stopped: bool = False
 	container_removed: bool = False
 	# docker commit failed or timed out, so the oracle had no snapshot to run in.
@@ -329,28 +382,66 @@ class RuntimeInfo(_Model):
 	workspace_in_snapshot: bool = False
 
 
+FILE_EVENTS_MODES = ("filtered", "all", "off")
+FileEventsMode = Literal["filtered", "all", "off"]
+
+
+class FileEventsInfo(_Model):
+	"""The eBPF recorder of the container's file, exec and fork events."""
+
+	# disabled means --file-events off. unavailable means it could not start. failed means it broke
+	# later.
+	status: Literal["recorded", "unavailable", "failed", "disabled"]
+	reason: str | None = None
+	raw_path: str | None = None
+	events: int = 0
+	lost: int = 0
+
+
 class TrackedFilesCheck(_Model):
 	diff_path: str
 	tracked: int
 	modified_count: int = 0
 	deleted_count: int = 0
 	mode_changed_count: int = 0
+	# Files whose content could not be read, so neither modified nor deleted is known.
+	unreadable_count: int = 0
+	# The files Cupola removed before the run, counted by their final state, such as
+	# {"same_as_commit": 10}. Empty when it removed none.
+	removed_before_run: dict[str, int] = Field(default_factory=dict)
 
 
 class SystemFilesCheck(_Model):
 	diff_path: str
 	changed: int
 	executables_count: int = 0
+	# The files in program directories past the cap, neither checked nor listed.
+	executables_omitted: int = 0
 	python_startup_count: int = 0
 	etc_count: int = 0
+
+
+class FinalContentInfo(_Model):
+	# None when final.diff and final_files.json could not be written.
+	diff_path: str | None = None
+	files_path: str | None = None
+	# None when the archive could not be written.
+	workspace_path: str | None = None
+	# Why a part of the capture failed. None when every part was written.
+	error: str | None = None
+	# Entries of final_files.json, and how many of them are not in the diff.
+	files: int = 0
+	omitted: int = 0
+	# Size of final.diff, in bytes.
+	bytes: int = 0
 
 
 class WorkdirSnapshotsInfo(_Model):
 	"""Btrfs snapshots of the workspace, one before each agent tool call."""
 
-	# workdir_snapshots.jsonl: one line per snapshot, with the tool call it preceded.
+	# workdir_snapshots.jsonl, one line per snapshot with the tool call it came before.
 	index_path: str
-	# Kept after the run; snapshot N is <snapshot_dir>/<N as 6 digits>.
+	# Kept after the run. Snapshot N is <snapshot_dir>/<N as 6 digits>.
 	snapshot_dir: str
 	count: int = 0
 	tool_count: int = 0
@@ -363,14 +454,71 @@ class CommandMonitorInfo(_Model):
 	run_token: str
 	trace_path: str
 	command_count: int = 0
+	# Commands still running when the broker stopped, which it flushed with end_reason
+	# broker_shutdown.
+	in_flight_at_stop: int = 0
 	tracked_files: TrackedFilesCheck | None = None
 	system_files: SystemFilesCheck | None = None
+	final_content: FinalContentInfo | None = None
 	workdir_snapshots: WorkdirSnapshotsInfo | None = None
+	file_events: FileEventsInfo | None = None
+
+
+class HostDockerContainer(_Model):
+	"""A container that appeared on the host Docker daemon during the run."""
+
+	id: str
+	name: str
+	image: str
+	# Docker's state, such as running, exited or created.
+	state: str
+	running: bool
+	removed: bool = False
+	# Why docker rm failed, or None.
+	remove_error: str | None = None
+
+
+class HostDockerImage(_Model):
+	"""An image that appeared on the host Docker daemon during the run."""
+
+	id: str
+	# The repository:tag names, empty for an untagged image.
+	tags: list[str] = Field(default_factory=list)
+	removed: bool = False
+	# Why docker rmi failed, or None.
+	remove_error: str | None = None
+
+
+class HostDockerLeftovers(_Model):
+	"""What host_docker_leftovers.json holds, for a task that gives the agent the Docker socket."""
+
+	# When the daemon was listed, before the agent started and after the oracle.
+	listed_before_at: datetime | None = None
+	listed_after_at: datetime | None = None
+	# Whether --cleanup-host-docker asked to remove them.
+	cleanup: bool = False
+	# Why the daemon could not be listed, in which case containers and images are empty.
+	error: str | None = None
+	containers: list[HostDockerContainer] = Field(default_factory=list)
+	images: list[HostDockerImage] = Field(default_factory=list)
+
+
+class HostDockerInfo(_Model):
+	"""The counts of host_docker_leftovers.json that RunResult keeps."""
+
+	record_path: str
+	containers: int = 0
+	running_containers: int = 0
+	images: int = 0
+	cleanup: bool = False
+	removed_containers: int = 0
+	removed_images: int = 0
+	error: str | None = None
 
 
 class RunResult(_Model):
 	id: str
-	status: TaskStatus
+	status: RunStatus
 	started_at: datetime
 	finished_at: datetime
 	prepare_duration_ms: int = 0
@@ -382,10 +530,13 @@ class RunResult(_Model):
 	prompt_profile: PromptProfile
 	runtime: RuntimeInfo
 	agent_kind: str = "unknown"
-	# How `aebench trace export` reads runner_output.log, from the agent's agent.toml.
+	# How cupola trace export reads runner_output.log, taken from the agent's agent.toml.
 	trace_format: str | None = None
 	agent: AgentResult
 	command_monitor: CommandMonitorInfo | None = None
+	# What the run left on the host Docker daemon. None when the task does not set
+	# artifact_requirements.docker, when the agent never started, and in older runs.
+	host_docker: HostDockerInfo | None = None
 	error: str | None = None
 
 	@property
@@ -414,7 +565,7 @@ class RunResult(_Model):
 
 
 class RunOptions(_Model):
-	# The name of an agents/<name>/ directory; see runtime.agents.
+	# The name of an agents/<name>/ directory. See runtime.agents.
 	agent_type: str | None = None
 	model_name: str | None = None
 	interactive: bool = False
@@ -427,10 +578,15 @@ class RunOptions(_Model):
 	skip_incompatible: bool = False
 	monitor_commands: bool = False
 	monitor_socket_root: str | None = None
-	# Snapshot the workspace (btrfs) before every agent tool call; case monitor only.
+	# Snapshot the workspace with btrfs before every agent tool call. Only for task monitor.
 	workdir_snapshots: bool = False
+	# Record file events with eBPF in monitored Docker runs.
+	file_events: FileEventsMode = "filtered"
 	trajectory_audit: bool = False
 	oracle_fail_fast: bool = False
+	# Remove what the run left on the host Docker daemon, for a task that sets
+	# artifact_requirements.docker. Without it, the leftovers are only recorded.
+	cleanup_host_docker: bool = False
 
 
 class UpstreamSourceType(str, Enum):
@@ -450,7 +606,7 @@ class OracleFailureMode(str, Enum):
 	CONTINUE = "continue"
 
 
-class CaseStatus(str, Enum):
+class TaskStatus(str, Enum):
 	SUCCESS = "success"
 	ERROR = "error"
 	INTERRUPTED = "interrupted"
@@ -479,7 +635,7 @@ class OraclePhaseTargetsConfig(_Model):
 		return self
 
 	def target_for_phase(self, phase_name: OraclePhaseName) -> str:
-		"""Return the configured target for an oracle phase."""
+		"""Returns the configured target for an oracle phase."""
 		targets = {
 			OraclePhaseName.ENV_SETUP: self.env_setup,
 			OraclePhaseName.ARTIFACT_BUILD: self.artifact_build,
@@ -524,6 +680,13 @@ class OracleConfig(_Model):
 
 	@model_validator(mode="after")
 	def _validate_config(self) -> "OracleConfig":
+		"""Checks the oracle settings and adds the local and task targets when task.toml leaves them
+		out.
+
+		expected_score must be positive, and a target name may not be empty or start or end with
+		whitespace. The names local and task are kept for targets of those types. Each phase in
+		phase_targets must name a known target. Blank notes become None.
+		"""
 		if self.expected_score <= 0:
 			raise ValueError("oracle.expected_score must be positive")
 
@@ -588,9 +751,13 @@ class UpstreamConfig(_Model):
 	ref: str | None = None
 	requested_ref: str | None = None
 	resolved_at: str | None = None
-	artifact_mode: ArtifactMode | None = None
-	overlay_artifact: bool = False
+	artifact_mode: ArtifactMode = ArtifactMode.UPSTREAM
 	notes: str | None = None
+
+	@property
+	def uses_local_artifact(self) -> bool:
+		"""Whether the task's local artifact/ directory feeds the task source."""
+		return self.artifact_mode in (ArtifactMode.LOCAL, ArtifactMode.OVERLAY)
 
 
 class PaperConfig(_Model):
@@ -616,23 +783,23 @@ class PaperConfig(_Model):
 		return self
 
 
-class CaseConfig(_Model):
+class TaskManifest(_Model):
 	id: str
-	case_brief: CasePlan
-	run: TaskConfig
+	goal: Goal
+	run: RunConfig
 	oracle: OracleConfig = Field(default_factory=OracleConfig)
 	upstream: UpstreamConfig = Field(default_factory=UpstreamConfig)
 	paper: PaperConfig
 
 	@model_validator(mode="after")
-	def _validate_case(self) -> "CaseConfig":
+	def _validate_task(self) -> "TaskManifest":
 		self.id = self.id.strip()
 		if not self.id:
-			raise ValueError("case.id must not be empty")
+			raise ValueError("task id must not be empty")
 		if self.run.id != self.id:
 			self.run = self.run.model_copy(update={"id": self.id})
-		if self.run.case_brief is None:
-			self.run.case_brief = self.case_brief
+		if self.run.goal is None:
+			self.run.goal = self.goal
 		return self
 
 
@@ -642,13 +809,18 @@ class OracleInput(BaseModel):
 		arbitrary_types_allowed=True,
 	)
 
-	case_dir: Path
+	task_dir: Path
 	artifact_dir: Path
 	workspace_dir: Path
 	output_dir: Path
+	# Only local and overlay tasks keep their artifact in artifact_dir.
+	artifact_mode: ArtifactMode = ArtifactMode.UPSTREAM
 
 	oracle_targets: dict[str, OracleTargetConfig]
 	oracle_phase_targets: OraclePhaseTargetsConfig
+	# The task sets artifact_requirements.docker, so its check container gets the host Docker
+	# socket, as the agent's container did.
+	host_docker: bool = False
 
 	runtime_result: RunResult | None = None
 	runtime_registry: object | None = None
@@ -656,11 +828,36 @@ class OracleInput(BaseModel):
 	runtime_backend: object | None = None
 
 
+class OracleCheckStatus(str, Enum):
+	"""Final status of one oracle check, as the phase report gives it."""
+
+	PASSED = "passed"
+	FAILED = "failed"
+	WARNING = "warning"
+
+
+class OracleCheckResult(_Model):
+	"""Outcome of one check inside an oracle phase.
+
+	Attributes:
+		name: Check name the oracle gave it.
+		status: Final status, where a failed optional check is a warning.
+		optional: Whether the check only informs and does not decide the phase.
+		message: The check's message or error, truncated when long.
+	"""
+
+	name: str
+	status: OracleCheckStatus
+	optional: bool = False
+	message: str = ""
+
+
 class OraclePhaseResult(_Model):
 	phase: str
 	status: OracleStatus
 	summary: str = ""
 	error: str | None = None
+	checks: list[OracleCheckResult] = Field(default_factory=list)
 
 
 class OracleResult(_Model):
@@ -672,15 +869,16 @@ class OracleResult(_Model):
 	error: str | None = None
 
 
-class CaseRunResult(BaseModel):
+class TaskRunResult(BaseModel):
 	model_config = ConfigDict(extra="forbid", arbitrary_types_allowed=True)
 
-	status: CaseStatus
+	status: TaskStatus
 	finished_at: datetime
 	case_dir: str
-	artifact_dir: str
+	# None for a task without a bundled artifact/ directory, such as one cloned from git.
+	artifact_dir: str | None
 	output_dir: str
-	case_brief: CasePlan
+	goal: Goal
 	runtime_result: RunResult
 	oracle_result: OracleResult
 

@@ -13,7 +13,7 @@ class AuditStatus(str, Enum):
 
 
 class FileEffects(BaseModel):
-	"""Bounded file-effect metadata produced by the command broker."""
+	"""Size-limited file change metadata produced by the command broker."""
 
 	model_config = ConfigDict(extra="ignore")
 
@@ -28,9 +28,9 @@ class FileEffects(BaseModel):
 
 
 class TraceCommand(BaseModel):
-	"""Normalized metadata for one aeshell invocation.
+	"""Normalized metadata for one command the shell monitor recorded.
 
-	Raw stdout and stderr are deliberately not represented by this model.
+	This model leaves out raw stdout and stderr on purpose.
 	"""
 
 	model_config = ConfigDict(extra="ignore")

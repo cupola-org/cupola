@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 import runtime.agents as agents_module
+from constants import NOOP_AGENT
 from runtime.agents import (
 	BUILTIN_AGENTS_DIR,
 	AgentConfigError,
@@ -44,7 +45,9 @@ def test_builtin_agents_are_valid() -> None:
 def test_builtin_agent_is_well_formed(name: str) -> None:
 	agent = load_agent(name)
 	assert agent.config.description, "describe the agent in agent.toml"
-	assert agent.config.requires, "list the executables agent.sh needs in requires"
+	if name != NOOP_AGENT:
+		# The noop harness runs no program, so it requires none.
+		assert agent.config.requires, "list the executables agent.sh needs in requires"
 	for path in (agent.directory / "agent.sh", agent.install_script):
 		if path is not None:
 			result = subprocess.run(["bash", "-n", str(path)], capture_output=True, text=True)
@@ -140,8 +143,10 @@ def test_invalid_agent_name_is_reported(tmp_path: Path) -> None:
 	[
 		("unknown_key = 1\n", "unknown_key"),
 		('trace_format = "html"\n', "trace_format"),
-		('[[secrets]]\nname = "PATH"\n', "set by AEBench"),
-		('[[secrets]]\nname = "AEBENCH_MODEL"\n', "set by AEBench"),
+		('[[secrets]]\nname = "PATH"\n', "set by Cupola"),
+		('[[secrets]]\nname = "AEBENCH_MODEL"\n', "set by Cupola"),
+		('[[secrets]]\nname = "CUPOLA_MODEL"\n', "set by Cupola"),
+		('[[secrets]]\nname = "AGENT_MODEL"\n', "set by Cupola"),
 		('[[secrets]]\nname = "BAD-NAME"\n', "invalid environment variable"),
 		('[[files]]\ntarget = "../escape"\nsources = ["~/x"]\n', "relative path"),
 		('[[files]]\ntarget = "/abs"\nsources = ["~/x"]\n', "relative path"),
@@ -206,7 +211,7 @@ def test_file_uses_the_first_candidate_whose_variables_are_set(tmp_path: Path) -
 	assert resolve_files(agent, environ={"HOME_DIR": str(home)}) == [
 		(home / "auth.json", "cfg/auth.json")
 	]
-	# A set override is used even when it is wrong, rather than silently skipped.
+	# A set override is used even when it is wrong, and is never silently skipped.
 	with pytest.raises(AgentConfigError, match="nope.json.*log in"):
 		resolve_files(
 			agent, environ={"OVERRIDE": str(tmp_path / "nope.json"), "HOME_DIR": str(home)}

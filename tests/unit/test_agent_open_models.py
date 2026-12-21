@@ -12,20 +12,22 @@ from runtime.agents import load_agent, resolve_secrets
 
 
 @pytest.mark.parametrize(
-	("name", "key", "file_env"),
+	("name", "key", "file_env", "trace_format"),
 	[
-		("deepseek", "DEEPSEEK_API_KEY", "AEBENCH_DEEPSEEK_API_KEY_FILE"),
-		("zcode", "ZAI_CODING_PLAN_KEY", "AEBENCH_ZAI_CODING_PLAN_KEY_FILE"),
+		("deepseek", "DEEPSEEK_API_KEY", "CUPOLA_DEEPSEEK_API_KEY_FILE", "dsh"),
+		("zcode", "ZAI_CODING_PLAN_KEY", "CUPOLA_ZAI_CODING_PLAN_KEY_FILE", "zcode"),
 	],
 )
-def test_open_model_credentials(tmp_path: Path, name: str, key: str, file_env: str) -> None:
+def test_open_model_credentials(
+	tmp_path: Path, name: str, key: str, file_env: str, trace_format: str
+) -> None:
 	agent = load_agent(name)
 	token = tmp_path / "key"
 	token.write_text("test-value\n")
 	assert resolve_secrets(agent, environ={key: "test-value"}) == {key: "test-value"}
 	assert resolve_secrets(agent, environ={file_env: str(token)}) == {key: "test-value"}
 	assert agent.config.reasoning_effort == "high"
-	assert agent.config.trace_format.value == "raw"
+	assert agent.config.trace_format.value == trace_format
 
 
 @pytest.mark.parametrize(
@@ -53,10 +55,10 @@ def test_open_model_launch(tmp_path: Path, name: str, model: str, cli: str, key:
 	env = dict(
 		os.environ,
 		PATH=f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
-		AEBENCH_AGENT_DIR=str(agent.directory),
-		AEBENCH_STATE_DIR=str(state),
-		AEBENCH_MODEL=model,
-		AEBENCH_REASONING_EFFORT="high",
+		AGENT_DIR=str(agent.directory),
+		AGENT_STATE_DIR=str(state),
+		AGENT_MODEL=model,
+		AGENT_REASONING_EFFORT="high",
 		PROMPT="do the task",
 	)
 	env[key] = "test-value"
@@ -106,7 +108,7 @@ def test_open_model_launch(tmp_path: Path, name: str, model: str, cli: str, key:
 def test_open_models_reject_other_models(name: str) -> None:
 	result = subprocess.run(
 		["bash", str(load_agent(name).directory / "agent.sh")],
-		env={"AEBENCH_MODEL": "wrong-model"},
+		env={"AGENT_MODEL": "wrong-model"},
 		capture_output=True,
 		text=True,
 	)

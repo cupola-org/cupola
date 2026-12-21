@@ -1,17 +1,18 @@
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
 import shutil
-from collections.abc import Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
 RUNNER_LOG = "runner_output.log"
 RUN_RESULT = "result.jsonl"
-CASE_RESULT = "case_result.json"
+TASK_RESULT = "task_result.json"
 INDEX_FILE = "index.json"
 ORACLE_EVALUATIONS_DIR = "oracle-evaluations"
 EVALUATION_RECORD = "evaluation.json"
@@ -23,8 +24,27 @@ _LEGACY_TRACE_FORMATS = {
 	"claude_non_api": "claude_code",
 	"codex": "codex",
 	"codex_non_api": "codex",
+	"deepseek": "dsh",
+	"zcode": "zcode",
 }
 _RAW_CHUNK_LINES = 200
+# Formats parsed into the viewer's message blocks, so the summary reads them the same way.
+_MESSAGE_BLOCK_FORMATS = {"claude_code", "dsh", "zcode"}
+# DSH tools the viewer has a special display for, under the names it knows.
+_DSH_TOOL_NAMES = {"bash": "Bash"}
+# DSH and ZCode cache counters, under the names the summary reads.
+_CAMEL_USAGE_ALIASES = {
+	"cacheReadTokens": "cache_read_input_tokens",
+	"cacheWriteTokens": "cache_write_input_tokens",
+}
+# ZCode events that only report progress or bookkeeping, which the viewer leaves out.
+_ZCODE_PROGRESS_EVENTS = {
+	"checkpoint.created",
+	"session.titleUpdated",
+	"session.updated",
+	"streamRecovery.updated",
+	"turn.started",
+}
 
 
 def export_trace_site(run_dir: Path, output_dir: Path) -> Path:
@@ -34,18 +54,20 @@ def export_trace_site(run_dir: Path, output_dir: Path) -> Path:
 		raise ValueError(f"run directory does not exist: {run_dir}")
 
 	run_result = _read_last_jsonl(run_dir / RUN_RESULT)
-	case_result = _read_json(run_dir / CASE_RESULT)
-	secrets = _environment_secrets()
+	task_result = _read_json(run_dir / TASK_RESULT)
+	secrets = environment_secrets()
 	trace_format = _trace_format(run_result)
-	parser = {
-		"claude_code": parse_claude_trace,
-		"codex": parse_codex_trace,
-	}.get(trace_format, parse_raw_trace)
-	events, usage = parser(run_dir / RUNNER_LOG, secrets=secrets)
+	reader = trace_reader(trace_format)
+	log_path = run_dir / RUNNER_LOG
+	events, usage = (
+		_parse_with(reader, log_path, secrets)
+		if reader is not None
+		else parse_raw_trace(log_path, secrets=secrets)
+	)
 	record = _build_record(
 		run_dir,
 		run_result,
-		case_result,
+		task_result,
 		events,
 		usage,
 		trace_format,
@@ -64,78 +86,70 @@ def export_trace_site(run_dir: Path, output_dir: Path) -> Path:
 	return output_dir / "index.html"
 
 
-def parse_codex_trace(
-	path: Path, *, secrets: Mapping[str, str] | None = None
-) -> tuple[list[dict[str, Any]], dict[str, int]]:
-	if not path.is_file():
-		raise ValueError(f"runner log does not exist: {path}")
+def split_trace_line(raw_line: str) -> tuple[str | None, str, dict[str, Any] | None]:
+	"""Splits a runner log line into its timestamp, text, and JSON object, which is None if the line
+	holds none.
+	"""
+	line = raw_line.strip()
+	timestamp: str | None = None
+	match = _TIMESTAMP_PREFIX.match(line)
+	if match:
+		timestamp = match.group(1)
+		line = line[match.end() :]
+	try:
+		payload = json.loads(line)
+	except json.JSONDecodeError:
+		payload = None
+	return timestamp, line, payload if isinstance(payload, dict) else None
 
-	secret_values = secrets or {}
-	events: list[dict[str, Any]] = []
-	usage: dict[str, int] = {}
+
+def read_codex_events(
+	lines: Iterable[str],
+	secrets: Mapping[str, str],
+	usage: dict[str, int],
+	*,
+	started: bool = False,
+) -> Iterator[dict[str, Any]]:
+	"""Yields Codex items as they complete, and as they start if started is set."""
 	session_id: str | None = None
-
-	for raw_line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-		line = raw_line.strip()
-		if not line:
-			continue
-		timestamp: str | None = None
-		match = _TIMESTAMP_PREFIX.match(line)
-		if match:
-			timestamp = match.group(1)
-			line = line[match.end() :]
-		try:
-			payload = json.loads(line)
-		except json.JSONDecodeError:
-			continue
-		if not isinstance(payload, dict):
+	for raw_line in lines:
+		timestamp, _, payload = split_trace_line(raw_line)
+		if payload is None:
 			continue
 
 		event_type = str(payload.get("type", "unknown"))
 		if event_type == "thread.started":
 			session_id = str(payload.get("thread_id") or "default")
-			events.append(_codex_event(payload, timestamp, session_id, secret_values))
-			continue
-		if event_type == "item.completed":
-			events.append(_codex_event(payload, timestamp, session_id or "default", secret_values))
-			continue
-		if event_type == "turn.completed":
-			raw_usage = payload.get("usage")
-			if isinstance(raw_usage, dict):
-				usage = {
+			yield _codex_event(payload, timestamp, session_id, secrets)
+		elif event_type == "item.completed" or (started and event_type == "item.started"):
+			yield _codex_event(payload, timestamp, session_id or "default", secrets)
+		elif event_type == "turn.completed" and isinstance(payload.get("usage"), dict):
+			usage.clear()
+			usage.update(
+				{
 					str(key): int(value)
-					for key, value in raw_usage.items()
+					for key, value in payload["usage"].items()
 					if key in {"input_tokens", "output_tokens"} and isinstance(value, int)
 				}
-	return events, usage
+			)
 
 
-def parse_claude_trace(
-	path: Path, *, secrets: Mapping[str, str] | None = None
-) -> tuple[list[dict[str, Any]], dict[str, int]]:
-	if not path.is_file():
-		raise ValueError(f"runner log does not exist: {path}")
+def read_claude_events(
+	lines: Iterable[str], secrets: Mapping[str, str], usage: dict[str, int]
+) -> Iterator[dict[str, Any]]:
+	"""Yields viewer events for Claude Code's stream-json lines, and adds each assistant message's
+	token usage to usage.
 
-	secret_values = secrets or {}
-	events: list[dict[str, Any]] = []
-	usage: dict[str, int] = {}
+	It keeps the assistant, user and result events, and the system events whose subtype is in
+	_CLAUDE_SYSTEM_EVENTS. Each session gets an index in the order it first appears. A system event
+	that has a task_id and no task_type gets the type from an earlier event for the same task.
+	"""
 	session_indexes: dict[str, int] = {}
-	task_types: dict[tuple[str, str], str] = {}
+	agent_task_types: dict[tuple[str, str], str] = {}
 
-	for raw_line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-		line = raw_line.strip()
-		if not line:
-			continue
-		timestamp: str | None = None
-		match = _TIMESTAMP_PREFIX.match(line)
-		if match:
-			timestamp = match.group(1)
-			line = line[match.end() :]
-		try:
-			payload = json.loads(line)
-		except json.JSONDecodeError:
-			continue
-		if not isinstance(payload, dict):
+	for raw_line in lines:
+		timestamp, _, payload = split_trace_line(raw_line)
+		if payload is None:
 			continue
 
 		event_type = payload.get("type")
@@ -151,20 +165,20 @@ def parse_claude_trace(
 			str(event_timestamp) if event_timestamp else None,
 			session_id,
 			session_idx,
-			secret_values,
+			secrets,
 		)
 		if event_type == "system":
-			task_id = payload.get("task_id")
-			task_type = payload.get("task_type")
-			if isinstance(task_id, str):
-				task_key = (session_id, task_id)
-				if isinstance(task_type, str):
-					task_types[task_key] = task_type
+			agent_task_id = payload.get("task_id")
+			agent_task_type = payload.get("task_type")
+			if isinstance(agent_task_id, str):
+				agent_task_key = (session_id, agent_task_id)
+				if isinstance(agent_task_type, str):
+					agent_task_types[agent_task_key] = agent_task_type
 				else:
-					task_type = task_types.get(task_key)
-			if isinstance(task_type, str):
-				event["task_type"] = task_type
-		events.append(event)
+					agent_task_type = agent_task_types.get(agent_task_key)
+			if isinstance(agent_task_type, str):
+				event["task_type"] = agent_task_type
+		yield event
 		if event_type == "assistant":
 			message = payload.get("message")
 			raw_usage = message.get("usage") if isinstance(message, dict) else None
@@ -172,8 +186,6 @@ def parse_claude_trace(
 				for key, value in raw_usage.items():
 					if isinstance(value, int):
 						usage[str(key)] = usage.get(str(key), 0) + value
-
-	return events, usage
 
 
 def _claude_event(
@@ -183,6 +195,12 @@ def _claude_event(
 	session_idx: int,
 	secrets: Mapping[str, str],
 ) -> dict[str, Any]:
+	"""Converts one Claude Code event into a viewer event.
+
+	A system event keeps its redacted payload in raw. An assistant or user event keeps its content
+	blocks, its usage and its model. A result event keeps its duration, turn count, cost, stop
+	reason, usage and final text.
+	"""
 	event_type = str(payload["type"])
 	event: dict[str, Any] = {
 		"ts": timestamp,
@@ -212,7 +230,7 @@ def _claude_event(
 			total_cost_usd=payload.get("total_cost_usd"),
 			stop_reason=payload.get("stop_reason"),
 			usage=_redact_value(payload.get("usage", {}), secrets),
-			result_text=_redact(str(payload.get("result") or ""), secrets),
+			result_text=redact_secrets(str(payload.get("result") or ""), secrets),
 		)
 	return event
 
@@ -236,7 +254,7 @@ def _codex_event(
 	if not isinstance(item, dict):
 		if event_type == "thread.started":
 			event["subtype"] = "init"
-			event["raw"] = {"thread_id": _redact(session_id, secrets)}
+			event["raw"] = {"thread_id": redact_secrets(session_id, secrets)}
 		return event
 
 	item_type = str(item.get("type", "item"))
@@ -249,27 +267,349 @@ def _codex_event(
 	return event
 
 
+def read_dsh_events(
+	lines: Iterable[str], secrets: Mapping[str, str], usage: dict[str, int]
+) -> Iterator[dict[str, Any]]:
+	"""Reads DSH's --json events into the message blocks the viewer renders."""
+	session_id = "default"
+	turns = 0
+	stop_reason: str | None = None
+	for raw_line in lines:
+		timestamp, _, payload = split_trace_line(raw_line)
+		if payload is None:
+			continue
+		# Read run-wide fields from any event, so they survive DSH moving them.
+		session_id = str(payload.get("sessionId") or session_id)
+		if isinstance(turn := payload.get("turn"), int):
+			turns = max(turns, turn)
+		if isinstance(raw_usage := payload.get("usage"), dict):
+			for key, value in raw_usage.items():
+				if isinstance(value, int):
+					name = _usage_key(str(key))
+					usage[name] = usage.get(name, 0) + value
+		if isinstance(reason := payload.get("reason"), dict) and reason.get("kind"):
+			stop_reason = str(reason["kind"])
+		event = _dsh_event(payload, timestamp, session_id, secrets)
+		if event is None:
+			continue
+		if event["type"] == "result":
+			event["num_turns"] = turns
+			event["stop_reason"] = event.get("stop_reason") or stop_reason
+		yield event
+
+
+def _usage_key(key: str) -> str:
+	"""Names a DSH or ZCode usage counter the way the summary reads it, as in inputTokens ->
+	input_tokens.
+	"""
+	return _CAMEL_USAGE_ALIASES.get(key) or re.sub(r"(?<!^)(?=[A-Z])", "_", key).lower()
+
+
+def _dsh_event(
+	payload: dict[str, Any],
+	timestamp: str | None,
+	session_id: str,
+	secrets: Mapping[str, str],
+) -> dict[str, Any] | None:
+	"""Maps one DSH event onto a viewer event, or None for progress events.
+
+	Events this version does not know are kept as system events.
+	"""
+	event: dict[str, Any] = {
+		"ts": timestamp,
+		"session_id": session_id,
+		"session_idx": 0,
+		"parent_tool_use_id": None,
+	}
+	event_type = str(payload.get("type") or "unknown")
+	text = redact_secrets(str(payload.get("text") or ""), secrets)
+	if event_type == "session":
+		raw = {"session_id": session_id, "cwd": payload.get("cwd")}
+		event.update(type="system", subtype="init", raw=_redact_value(raw, secrets))
+	elif event_type in {"thinking", "text"} and not text.strip():
+		return None
+	elif event_type == "thinking":
+		event.update(type="assistant", blocks=[{"type": "thinking", "thinking": text}])
+	elif event_type == "text":
+		event.update(type="assistant", blocks=[{"type": "text", "text": text}])
+	elif event_type == "tool_call":
+		arguments = payload.get("input")
+		# DSH keeps arguments that JSON cannot round-trip as their raw text.
+		if not isinstance(arguments, dict):
+			arguments = {"arguments": arguments} if arguments not in (None, "") else {}
+		block = {
+			"type": "tool_use",
+			"id": payload.get("callId"),
+			"name": _DSH_TOOL_NAMES.get(str(payload.get("tool")), payload.get("tool")),
+			"input": _redact_value(arguments, secrets),
+		}
+		event.update(type="assistant", blocks=[block])
+	elif event_type == "tool_result":
+		content = str(payload.get("result") or "")
+		error = payload.get("error")
+		if isinstance(error, dict):
+			detail = " ".join(str(error[key]) for key in ("name", "code") if error.get(key))
+			detail += f": {error['reason']}" if error.get("reason") else ""
+			content = f"{content}\n{detail}" if content else detail
+		# A completed status only means the tool returned. A shell command in it may still have
+		# failed.
+		block = {
+			"type": "tool_result",
+			"tool_use_id": payload.get("callId"),
+			"content": redact_secrets(content, secrets),
+			"is_error": payload.get("status") != "completed" or isinstance(error, dict),
+		}
+		event.update(type="user", blocks=[block])
+	elif event_type == "final":
+		event.update(type="result", result_text=text)
+	elif event_type == "error":
+		# A run that fails outside a turn ends on an error event and has no final event.
+		message = redact_secrets(str(payload.get("message") or ""), secrets)
+		event.update(
+			type="result", result_text=message, stop_reason=str(payload.get("code") or "error")
+		)
+	elif event_type == "status":
+		return None
+	else:
+		event.update(type="system", subtype=event_type, raw=_redact_value(payload, secrets))
+	return event
+
+
+def read_zcode_events(
+	lines: Iterable[str], secrets: Mapping[str, str], usage: dict[str, int]
+) -> Iterator[dict[str, Any]]:
+	"""Reads ZCode's stream-json events into the message blocks the viewer renders.
+
+	ZCode streams each reply in small deltas. They are joined into one block per reasoning or text
+	run of each reply.
+	"""
+	# Events made from the current line, yielded once it is read.
+	out: list[dict[str, Any]] = []
+	# Maps a reply id to its delta kind, joined parts and the timestamp of the first part.
+	pending: dict[str, tuple[str, list[str], str | None]] = {}
+	replies: set[str] = set()
+	session_id: str | None = None
+	stop_reason: str | None = None
+
+	def emit(event_type: str, timestamp: str | None, **fields: Any) -> None:
+		if event_type == "result":
+			fields["num_turns"] = len(replies)
+		out.append(
+			{
+				"type": event_type,
+				"ts": timestamp,
+				"session_id": session_id,
+				"session_idx": 0,
+				"parent_tool_use_id": None,
+				**fields,
+			}
+		)
+
+	def flush(reply: str) -> None:
+		if reply not in pending:
+			return
+		kind, parts, timestamp = pending.pop(reply)
+		text = redact_secrets("".join(parts), secrets)
+		if not text.strip():
+			return
+		block = (
+			{"type": "thinking", "thinking": text}
+			if kind == "reasoning_delta"
+			else {"type": "text", "text": text}
+		)
+		emit("assistant", timestamp, blocks=[block])
+
+	def read(raw_line: str) -> None:
+		nonlocal session_id, stop_reason
+		timestamp, _, payload = split_trace_line(raw_line)
+		if payload is None:
+			return
+		if session_id is None:
+			session_id = str(payload.get("sessionId") or "default")
+			emit("system", timestamp, subtype="init", raw={"session_id": session_id})
+		event_type = str(payload.get("type") or "unknown")
+		body = _as_dict(payload.get("payload"))
+		kind = str(body.get("kind") or "")
+
+		if event_type == "model.streaming":
+			reply = str(body.get("assistantMessageId") or "")
+			replies.add(reply)
+			# Tool input deltas are repeated whole in the tool_call that follows.
+			if kind.endswith("_delta") and kind != "tool_input_delta":
+				if pending.get(reply, (kind,))[0] != kind:
+					flush(reply)
+				pending.setdefault(reply, (kind, [], timestamp))[1].append(
+					str(body.get("delta") or "")
+				)
+				return
+			flush(reply)
+			if kind == "tool_call":
+				arguments = body.get("input")
+				if not isinstance(arguments, dict):
+					arguments = {"arguments": arguments} if arguments not in (None, "") else {}
+				block = {
+					"type": "tool_use",
+					"id": body.get("toolCallId"),
+					"name": body.get("toolName"),
+					"input": _redact_value(arguments, secrets),
+				}
+				emit("assistant", timestamp, blocks=[block])
+			return
+
+		for reply in list(pending):
+			flush(reply)
+		if event_type == "tool.updated":
+			if kind not in {"result", "error"}:
+				return
+			result = _as_dict(body.get("result"))
+			content = result.get("content", "")
+			if not isinstance(content, str):
+				content = json.dumps(content, ensure_ascii=False)
+			error = body.get("error")
+			if isinstance(error, dict):
+				detail = ": ".join(str(error[key]) for key in ("code", "message") if error.get(key))
+				content = f"{content}\n{detail}" if content else detail
+			block = {
+				"type": "tool_result",
+				"tool_use_id": body.get("toolCallId"),
+				"content": redact_secrets(content, secrets),
+				"is_error": kind == "error" or result.get("success") is False,
+			}
+			emit("user", timestamp, blocks=[block])
+		elif event_type == "turn.completed":
+			stop_reason = str(body.get("resultType") or stop_reason or "") or None
+			if isinstance(raw_usage := body.get("usage"), dict):
+				for key, value in raw_usage.items():
+					if isinstance(value, int):
+						name = _usage_key(str(key))
+						usage[name] = usage.get(name, 0) + value
+		elif event_type == "turn.failed":
+			error = _as_dict(body.get("error"))
+			emit(
+				"result",
+				timestamp,
+				result_text=redact_secrets(str(error.get("message") or ""), secrets),
+				stop_reason=str(error.get("code") or "error"),
+			)
+		elif event_type == "result":
+			# The closing summary line. Its usage repeats what the turns reported.
+			text = redact_secrets(str(payload.get("response") or ""), secrets)
+			emit("result", timestamp, result_text=text, stop_reason=stop_reason)
+		elif event_type not in _ZCODE_PROGRESS_EVENTS:
+			emit("system", timestamp, subtype=event_type, raw=_redact_value(payload, secrets))
+
+	for raw_line in lines:
+		read(raw_line)
+		yield from out
+		out.clear()
+	for reply in list(pending):
+		flush(reply)
+	yield from out
+
+
+TraceReader = Callable[[Iterable[str], Mapping[str, str], dict[str, int]], Iterator[dict[str, Any]]]
+
+
+def trace_reader(trace_format: str, *, live: bool = False) -> TraceReader | None:
+	"""Returns the line-by-line reader for a trace format, or None for raw logs.
+
+	Codex writes each command twice, when it starts and when it completes, and the reader keeps only
+	the completed one. live also keeps the started one, so a run being followed shows a long command
+	before it ends.
+	"""
+	if live and trace_format == "codex":
+		return functools.partial(read_codex_events, started=True)
+	readers: dict[str, TraceReader] = {
+		"claude_code": read_claude_events,
+		"codex": read_codex_events,
+		"dsh": read_dsh_events,
+		"zcode": read_zcode_events,
+	}
+	return readers.get(trace_format)
+
+
+def turn_count(trace_format: str, events: Sequence[Mapping[str, Any]]) -> int | None:
+	"""Counts the agent's turns in the events a trace reader made.
+
+	Claude Code, DSH and ZCode report their turns in result events. A Codex trace counts its
+	agent_message items. A raw log, or a trace with no result event that reports turns, gives None.
+	"""
+	if trace_format == "codex":
+		return sum(1 for event in events if event.get("subtype") == "agent_message")
+	if trace_format not in _MESSAGE_BLOCK_FORMATS:
+		return None
+	reported = [event.get("num_turns") for event in events if event.get("type") == "result"]
+	turns = [value for value in reported if isinstance(value, int)]
+	return sum(turns) if turns else None
+
+
+def final_text(events: Sequence[Mapping[str, Any]]) -> str:
+	"""Returns the agent's last message in the events a trace reader made.
+
+	That is the text of the last result event that has some, or else the last text the agent wrote,
+	either a text block or a Codex agent_message item. It is empty when the agent wrote none.
+	"""
+	for event in reversed(events):
+		if event.get("type") == "result" and event.get("result_text"):
+			return str(event["result_text"])
+	for event in reversed(events):
+		item = _as_dict(event.get("item"))
+		if event.get("type") == "codex_item" and item.get("type") == "agent_message":
+			return str(item.get("text") or "")
+		blocks = event.get("blocks") if event.get("type") == "assistant" else None
+		texts = [
+			str(block.get("text") or "")
+			for block in (blocks if isinstance(blocks, list) else [])
+			if isinstance(block, dict) and block.get("type") == "text"
+		]
+		if texts:
+			return "\n".join(texts)
+	return ""
+
+
+def _parse_with(
+	reader: TraceReader, path: Path, secrets: Mapping[str, str] | None
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+	if not path.is_file():
+		raise ValueError(f"runner log does not exist: {path}")
+	usage: dict[str, int] = {}
+	lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+	return list(reader(lines, secrets or {}, usage)), usage
+
+
+def _as_dict(value: Any) -> dict[str, Any]:
+	return value if isinstance(value, dict) else {}
+
+
 def _build_record(
 	run_dir: Path,
 	run_result: dict[str, Any],
-	case_result: dict[str, Any],
+	task_result: dict[str, Any],
 	events: list[dict[str, Any]],
 	usage: dict[str, int],
 	trace_format: str,
 	secrets: Mapping[str, str],
 ) -> dict[str, Any]:
+	"""Builds the JSON record the viewer loads for one run.
+
+	The record holds the run's metadata, its row in index.json, a summary, the sessions, the oracle
+	result, the prompt and the events. The oracle result is the newest one under oracle-evaluations/
+	when the run was evaluated again, and the run's own otherwise. expected_score is the number of
+	phases in that result. The goal, the oracle result and the prompt are redacted with secrets
+	here, and the events arrive redacted.
+	"""
 	runtime_value = run_result.get("runtime")
 	runtime: dict[str, Any] = runtime_value if isinstance(runtime_value, dict) else {}
 	agent_value = run_result.get("agent")
 	agent: dict[str, Any] = agent_value if isinstance(agent_value, dict) else {}
 	reasoning_effort_value = agent.get("reasoning_effort")
 	reasoning_effort = reasoning_effort_value if isinstance(reasoning_effort_value, str) else None
-	oracle, was_reevaluated = _current_oracle_result(run_dir, case_result)
+	oracle, was_reevaluated = _current_oracle_result(run_dir, task_result)
 	phases_value = oracle.get("phases")
 	phases: list[Any] = phases_value if isinstance(phases_value, list) else []
-	case_id = str(run_result.get("id") or case_result.get("id") or run_dir.name)
+	task_id = str(run_result.get("id") or task_result.get("id") or run_dir.name)
 	started_at = run_result.get("started_at")
-	run_id = _safe_run_id(f"{case_id}-{started_at or run_dir.name}")
+	run_id = _safe_run_id(f"{task_id}-{started_at or run_dir.name}")
 	model = str(agent.get("model", "unknown"))
 	agent_kind = str(run_result.get("agent_kind", "unknown"))
 	runtime_mode = str(runtime.get("mode", "unknown"))
@@ -282,23 +622,19 @@ def _build_record(
 	)
 	result_events = [event for event in events if event.get("type") == "result"]
 	result_event = result_events[-1] if result_events else {}
-	if trace_format == "claude_code":
-		reported_turns = [event.get("num_turns") for event in result_events]
-		turn_count = sum(turns for turns in reported_turns if isinstance(turns, int))
-	else:
-		turn_count = sum(event.get("subtype") == "agent_message" for event in events)
+	turns = turn_count(trace_format, events) or 0
 	total_cost = result_event.get("total_cost_usd")
 	total_cost = float(total_cost) if isinstance(total_cost, (int, float)) else None
 	sessions = _sessions(events, model)
 	meta = {
 		"run_id": run_id,
-		"case_id": case_id,
+		"case_id": task_id,
 		"trace_format": trace_format,
-		"prompt_profile": run_result.get("prompt_profile") or "aebench",
+		"prompt_profile": run_result.get("prompt_profile") or "unknown",
 		"status": (
 			oracle.get("status")
 			if was_reevaluated
-			else case_result.get("status") or run_result.get("status")
+			else task_result.get("status") or run_result.get("status")
 		),
 		"agent_kind": agent_kind,
 		"model": model,
@@ -314,7 +650,7 @@ def _build_record(
 	index_row = {
 		"run_id": run_id,
 		"prompt_profile": meta["prompt_profile"],
-		"case_id": case_id,
+		"case_id": task_id,
 		"model": model,
 		"agent_kind": agent_kind,
 		"reasoning_effort": reasoning_effort,
@@ -325,12 +661,12 @@ def _build_record(
 		"score": score,
 		"expected_score": expected_score,
 		"duration_ms": run_result.get("duration_ms"),
-		"num_turns": turn_count,
+		"num_turns": turns,
 		"session_count": len(sessions),
 		"total_cost_usd": total_cost,
 		"started_at": started_at,
 	}
-	prompt_path = next(run_dir.glob("aebench_prompt_*.md"), None)
+	prompt_path = next(run_dir.glob("run_prompt_*.md"), None)
 	prompt = prompt_path.read_text(encoding="utf-8") if prompt_path else ""
 	summary: dict[str, Any] = {
 		"agent_exit_code": agent.get("exit_code"),
@@ -349,9 +685,9 @@ def _build_record(
 		"models": [model],
 		"session_count": len(sessions),
 		"session_ids": [session["session_id"] for session in sessions],
-		"num_turns": turn_count,
+		"num_turns": turns,
 	}
-	if trace_format == "claude_code":
+	if trace_format in _MESSAGE_BLOCK_FORMATS:
 		init_raw = _claude_init(events)
 		summary.update(
 			tools_offered=sessions[0]["tools"],
@@ -377,15 +713,15 @@ def _build_record(
 		"summary": summary,
 		"sessions": sessions,
 		"system_monitor": [],
-		"case_brief": _redact_value(case_result.get("case_brief", {}), secrets),
+		"goal": _redact_value(task_result.get("goal", {}), secrets),
 		"oracle": _redact_value(oracle, secrets),
-		"prompt": _redact(prompt, secrets),
+		"prompt": redact_secrets(prompt, secrets),
 		"events": events,
 	}
 
 
 def _current_oracle_result(
-	run_dir: Path, case_result: dict[str, Any]
+	run_dir: Path, task_result: dict[str, Any]
 ) -> tuple[dict[str, Any], bool]:
 	evaluations: list[tuple[str, str, dict[str, Any]]] = []
 	for path in (run_dir / ORACLE_EVALUATIONS_DIR).glob(f"*/{EVALUATION_RECORD}"):
@@ -396,7 +732,7 @@ def _current_oracle_result(
 	if evaluations:
 		return max(evaluations, key=lambda item: (item[0], item[1]))[2], True
 
-	oracle = case_result.get("oracle_result")
+	oracle = task_result.get("oracle_result")
 	if isinstance(oracle, dict):
 		return oracle, False
 	return _read_json_if_present(run_dir / "oracle_result.json"), False
@@ -424,7 +760,9 @@ def parse_raw_trace(
 					"session_id": "default",
 					"session_idx": 0,
 					"parent_tool_use_id": None,
-					"blocks": [{"type": "text", "text": _redact("\n".join(lines), secret_values)}],
+					"blocks": [
+						{"type": "text", "text": redact_secrets("\n".join(lines), secret_values)}
+					],
 				}
 			)
 		lines.clear()
@@ -452,6 +790,12 @@ def _trace_format(run_result: Mapping[str, Any]) -> str:
 
 
 def _sessions(events: list[dict[str, Any]], fallback_model: str) -> list[dict[str, Any]]:
+	"""Lists the sessions in the events by session index, with the details from each session's init
+	event.
+
+	A session without an init event keeps fallback_model and empty details. With no events the list
+	holds one empty session, so the summary can read the first entry.
+	"""
 	sessions: dict[int, dict[str, Any]] = {}
 	for event in events:
 		session_idx = event.get("session_idx")
@@ -573,7 +917,7 @@ def _read_last_jsonl(path: Path) -> dict[str, Any]:
 
 def _read_json(path: Path) -> dict[str, Any]:
 	if not path.is_file():
-		raise ValueError(f"case result does not exist: {path}")
+		raise ValueError(f"task result does not exist: {path}")
 	return _read_json_if_present(path)
 
 
@@ -588,7 +932,8 @@ def _safe_run_id(value: str) -> str:
 	return re.sub(r"[^A-Za-z0-9._-]+", "-", value).strip("-")
 
 
-def _environment_secrets() -> dict[str, str]:
+def environment_secrets() -> dict[str, str]:
+	"""Host variables that look like API keys or tokens, by name."""
 	return {
 		name: value
 		for name, value in os.environ.items()
@@ -596,7 +941,8 @@ def _environment_secrets() -> dict[str, str]:
 	}
 
 
-def _redact(text: str, secrets: Mapping[str, str]) -> str:
+def redact_secrets(text: str, secrets: Mapping[str, str]) -> str:
+	"""Replaces each secret value with [REDACTED:<NAME>], longest value first."""
 	for name, value in sorted(secrets.items(), key=lambda pair: len(pair[1]), reverse=True):
 		text = text.replace(value, f"[REDACTED:{name}]")
 	return text
@@ -604,7 +950,7 @@ def _redact(text: str, secrets: Mapping[str, str]) -> str:
 
 def _redact_value(value: Any, secrets: Mapping[str, str]) -> Any:
 	if isinstance(value, str):
-		return _redact(value, secrets)
+		return redact_secrets(value, secrets)
 	if isinstance(value, list):
 		return [_redact_value(item, secrets) for item in value]
 	if isinstance(value, dict):

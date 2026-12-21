@@ -1,11 +1,9 @@
-"""Load and validate project, workspace, and user configuration."""
+"""Loads and validates project, workspace, and user configuration."""
 
 from __future__ import annotations
 
 import json
 import sys
-from enum import Enum
-from importlib import resources
 from pathlib import Path
 from typing import Any, Mapping, TypeVar
 
@@ -24,9 +22,9 @@ class _Model(BaseModel):
 
 
 _ModelT = TypeVar("_ModelT", bound=BaseModel)
-_DEFAULT_CASE_RUNS_DIR = "~/.cache/aebench/case-runs"
-_DEFAULT_USER_CONFIG_PATH = "~/.config/aebench/config.toml"
-_REGISTRY_FILENAME = "cases.json"
+_DEFAULT_TASK_RUNS_DIR = "~/.cache/cupola/task-runs"
+_DEFAULT_USER_CONFIG_PATH = "~/.config/cupola/config.toml"
+_REGISTRY_FILENAME = "tasks.json"
 
 
 def _require_relative(path_text: str, field_name: str) -> None:
@@ -35,22 +33,13 @@ def _require_relative(path_text: str, field_name: str) -> None:
 		raise ValueError(f"{field_name} must be a relative path")
 
 
-class ArtifactMode(str, Enum):
-	"""Select local artifacts, an upstream checkout, or an upstream overlay."""
-
-	LOCAL = "local"
-	UPSTREAM = "upstream"
-	# Case bundles may include local artifacts in an overlay when enabled.
-	OVERLAY = "overlay"
-
-
 class LoggingConfig(_Model):
 	level: LogLevel | None = None
 	renderer: LogRenderer | None = None
 
 
 class GitCacheConfig(_Model):
-	root: str = "~/.cache/aebench/git"
+	root: str = "~/.cache/cupola/git"
 	max_size_bytes: int = 10 * 1024 * 1024 * 1024
 	prune_on_fetch: bool = True
 	symlink_artifact: bool = True
@@ -78,23 +67,23 @@ class CacheOverrideConfig(_Model):
 class BundleSourceConfig(_Model):
 	url: str | None = None
 	ref: str | None = None
-	bundles_subdir: str = "cases"
+	tasks_subdir: str = "aebench"
 
 	@model_validator(mode="after")
 	def _validate_relative_subdir(self) -> "BundleSourceConfig":
-		_require_relative(self.bundles_subdir, "bundle_source.bundles_subdir")
+		_require_relative(self.tasks_subdir, "bundle_source.tasks_subdir")
 		return self
 
 
 class BundleSourceOverrideConfig(_Model):
 	url: str | None = None
 	ref: str | None = None
-	bundles_subdir: str | None = None
+	tasks_subdir: str | None = None
 
 	@model_validator(mode="after")
 	def _validate_relative_subdir(self) -> "BundleSourceOverrideConfig":
-		if self.bundles_subdir is not None:
-			_require_relative(self.bundles_subdir, "bundle_source.bundles_subdir")
+		if self.tasks_subdir is not None:
+			_require_relative(self.tasks_subdir, "bundle_source.tasks_subdir")
 		return self
 
 
@@ -108,30 +97,25 @@ class RepoLaunchOverrideConfig(_Model):
 	source: str | None = None
 
 
-class BundleRegistryCase(_Model):
+class BundleRegistryTask(_Model):
 	path: str
 
 	@model_validator(mode="after")
-	def _validate_path(self) -> "BundleRegistryCase":
-		_require_relative(self.path, "registry case path")
+	def _validate_path(self) -> "BundleRegistryTask":
+		_require_relative(self.path, "registry task path")
 		return self
+
+	def resolve(self, project_root: Path) -> Path:
+		return (project_root / self.path).resolve()
 
 
 class BundleRegistry(BaseModel):
 	model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
 	schema_version: int = 1
-	bundles_dir: str = Field(default="cases", alias="cases_dir", validation_alias="cases_dir")
+	bundles_dir: str = Field(default="aebench", alias="tasks_dir", validation_alias="tasks_dir")
 	default_source: BundleSourceConfig = Field(default_factory=BundleSourceConfig)
-	cases: dict[str, BundleRegistryCase] = Field(default_factory=dict)
-
-	@model_validator(mode="before")
-	@classmethod
-	def _accept_old_name(cls, values: object) -> object:
-		if isinstance(values, dict) and "bundles_dir" in values and "cases_dir" not in values:
-			values = dict(values)
-			values["cases_dir"] = values.pop("bundles_dir")
-		return values
+	tasks: dict[str, BundleRegistryTask] = Field(default_factory=dict)
 
 	@model_validator(mode="after")
 	def _validate_bundles_dir(self) -> "BundleRegistry":
@@ -140,26 +124,32 @@ class BundleRegistry(BaseModel):
 
 
 class UserConfig(_Model):
-	case_runs_dir: str | None = None
+	task_runs_dir: str | None = None
 	logging: LoggingConfig = Field(default_factory=LoggingConfig)
 	cache: CacheOverrideConfig = Field(default_factory=CacheOverrideConfig)
 
 
 class WorkspaceConfig(_Model):
-	artifact_mode: ArtifactMode | None = None
 	bundle_source: BundleSourceOverrideConfig = Field(default_factory=BundleSourceOverrideConfig)
 	bundles_dir: str | None = None
-	case_runs_dir: str | None = None
+	task_runs_dir: str | None = None
 	default_bundle_layout: str | None = None
 	logging: LoggingConfig = Field(default_factory=LoggingConfig)
 	cache: CacheOverrideConfig = Field(default_factory=CacheOverrideConfig)
 	repo_launch: RepoLaunchOverrideConfig = Field(default_factory=RepoLaunchOverrideConfig)
 
+	@model_validator(mode="before")
+	@classmethod
+	def _drop_artifact_mode(cls, values: object) -> object:
+		# Older cupola init wrote artifact_mode. Each task.toml now owns it.
+		if isinstance(values, dict) and "artifact_mode" in values:
+			values = {key: value for key, value in values.items() if key != "artifact_mode"}
+		return values
+
 
 class ProjectConfig(_Model):
-	bundles_dir: str = "cases"
-	case_runs_dir: str = _DEFAULT_CASE_RUNS_DIR
-	artifact_mode: ArtifactMode = ArtifactMode.UPSTREAM
+	bundles_dir: str = "aebench"
+	task_runs_dir: str = _DEFAULT_TASK_RUNS_DIR
 	default_bundle_layout: str = "structured"
 	logging: LoggingConfig = Field(default_factory=LoggingConfig)
 	cache: CacheConfig = Field(default_factory=CacheConfig)
@@ -169,8 +159,8 @@ class ProjectConfig(_Model):
 	def resolve_bundles_dir(self, root: Path) -> Path:
 		return (root / self.bundles_dir).resolve()
 
-	def resolve_case_runs_dir(self, root: Path) -> Path:
-		path = Path(self.case_runs_dir).expanduser()
+	def resolve_task_runs_dir(self, root: Path) -> Path:
+		path = Path(self.task_runs_dir).expanduser()
 		return path.resolve() if path.is_absolute() else (root / path).resolve()
 
 
@@ -226,20 +216,9 @@ def load_bundle_registry_file(path: Path) -> BundleRegistry:
 		return BundleRegistry.model_validate(json.load(handle))
 
 
-def load_packaged_bundle_registry() -> BundleRegistry | None:
-	try:
-		resource = resources.files("aebench").joinpath(_REGISTRY_FILENAME)
-	except (FileNotFoundError, ModuleNotFoundError):
-		return None
-	if not resource.is_file():
-		return None
-	with resource.open("r", encoding="utf-8") as handle:
-		return BundleRegistry.model_validate(json.load(handle))
-
-
 def _discover_workspace(start: Path) -> tuple[Path, Path | None, Path | None]:
 	for directory in (start, *start.parents):
-		workspace = directory / "aebench.toml"
+		workspace = directory / "cupola.toml"
 		registry = directory / _REGISTRY_FILENAME
 		if workspace.is_file() or registry.is_file():
 			return (
@@ -267,8 +246,7 @@ def _load_user_config(path: Path | None) -> UserConfig:
 def _load_registry(path: Path | None) -> tuple[BundleRegistry, Path | None]:
 	if path is not None:
 		return load_bundle_registry_file(path), path
-	packaged = load_packaged_bundle_registry()
-	return (packaged, None) if packaged is not None else (BundleRegistry(), None)
+	return BundleRegistry(), None
 
 
 def _merge_project_config(
@@ -281,7 +259,7 @@ def _merge_project_config(
 			"cache": config.cache.model_copy(
 				update={"git": _apply_overrides(config.cache.git, user.cache.git)}
 			),
-			"case_runs_dir": user.case_runs_dir or config.case_runs_dir,
+			"task_runs_dir": user.task_runs_dir or config.task_runs_dir,
 		}
 	)
 
@@ -293,7 +271,7 @@ def _merge_project_config(
 		"bundle_source": _apply_overrides(config.bundle_source, workspace.bundle_source),
 		"repo_launch": _apply_overrides(config.repo_launch, workspace.repo_launch),
 	}
-	for name in ("bundles_dir", "case_runs_dir", "artifact_mode", "default_bundle_layout"):
+	for name in ("bundles_dir", "task_runs_dir", "default_bundle_layout"):
 		value = getattr(workspace, name)
 		if value is not None:
 			updates[name] = value

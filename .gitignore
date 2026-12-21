@@ -1,5 +1,5 @@
-# cases/<case>/artifact
-cases/*/artifact/
+# aebench/<task>/artifact
+aebench/*/artifact/
 
 .eval-tools/
 
@@ -120,5 +120,5 @@ TODO.agent.md
 *.agent.md
 *.scratch.md
 
-# Rust shim build output
-src/runtime/shim/target/
+# Rust cush build output
+src/runtime/monitors/cush/bin/target/

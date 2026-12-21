@@ -3,7 +3,7 @@ description = "Claude Code with a Claude subscription OAuth token"
 requires = ["claude"]
 reasoning_effort = "high"
 trace_format = "claude_code"
-# agent.sh passes $AEBENCH_TOOL_HOOK_SETTINGS to --settings (workdir snapshots).
+# agent.sh passes $AGENT_TOOL_HOOK_SETTINGS to --settings (workdir snapshots).
 tool_hooks = "claude_code"
 prompt_append = """
 You cannot receive interactive input. Wait for every process that you start to \
@@ -11,5 +11,5 @@ finish before you write your final response."""
 
 [[secrets]]
 name = "CLAUDE_CODE_OAUTH_TOKEN"
-from_file_env = "AEBENCH_CLAUDE_OAUTH_TOKEN_FILE"
-hint = "set CLAUDE_CODE_OAUTH_TOKEN or AEBENCH_CLAUDE_OAUTH_TOKEN_FILE"
+from_file_env = "CUPOLA_CLAUDE_OAUTH_TOKEN_FILE"
+hint = "set CLAUDE_CODE_OAUTH_TOKEN or CUPOLA_CLAUDE_OAUTH_TOKEN_FILE"

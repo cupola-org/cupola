@@ -1,4 +1,4 @@
-"""Thin bridge between runtime and evaluator oracle execution."""
+"""A thin bridge between the runtime and oracle execution in the evaluator."""
 
 from __future__ import annotations
 
@@ -16,11 +16,11 @@ from models import OracleFailureMode, OracleResult, OracleStatus, RunResult
 class OracleRunner(Protocol):
 	def execute(
 		self,
-		case_dir: Path,
+		task_dir: Path,
 		*,
 		runtime_result: Any,
 		output_dir: Path,
-		case: Any | None = None,
+		task: Any | None = None,
 		workspace_dir: Path | None = None,
 		runtime_session: Any | None = None,
 		runtime_backend: Any | None = None,
@@ -31,21 +31,21 @@ class OracleRunner(Protocol):
 class DirectOracleRunner:
 	def execute(
 		self,
-		case_dir: Path,
+		task_dir: Path,
 		*,
 		runtime_result: Any,
 		output_dir: Path,
-		case: Any | None = None,
+		task: Any | None = None,
 		workspace_dir: Path | None = None,
 		runtime_session: Any | None = None,
 		runtime_backend: Any | None = None,
 		failure_mode: OracleFailureMode = OracleFailureMode.CONTINUE,
 	) -> OracleResult:
 		return run_oracle(
-			case_dir,
+			task_dir,
 			runtime_result=runtime_result,
 			output_dir=output_dir,
-			case=case,
+			task=task,
 			workspace_dir=workspace_dir,
 			runtime_session=runtime_session,
 			runtime_backend=runtime_backend,
@@ -54,26 +54,32 @@ class DirectOracleRunner:
 
 
 class SubprocessOracleRunner:
-	"""Run oracles in a subprocess.
+	"""Runs oracles in a subprocess.
 
-	This runner cannot pass live runtime/session objects. Use DirectOracleRunner
-	for container-aware checks that need the running runtime backend.
+	This runner cannot pass live runtime or session objects. Use DirectOracleRunner for checks that
+	need the running runtime backend, such as checks inside the container.
 	"""
 
 	def execute(
 		self,
-		case_dir: Path,
+		task_dir: Path,
 		*,
 		runtime_result: Any,
 		output_dir: Path,
-		case: Any | None = None,
+		task: Any | None = None,
 		workspace_dir: Path | None = None,
 		runtime_session: Any | None = None,
 		runtime_backend: Any | None = None,
 		failure_mode: OracleFailureMode = OracleFailureMode.CONTINUE,
 	) -> OracleResult:
-		_ = case, runtime_session, runtime_backend
-		case_root = case_dir.resolve()
+		"""Runs the oracle in a child Python process and returns its result.
+
+		The arguments go to the child in a JSON context file, and the child writes the result to a
+		JSON file. It drops task, runtime_session and runtime_backend, as the class docstring says.
+		If the child exits nonzero or writes no result, the result has status ERROR and score 0.
+		"""
+		_ = task, runtime_session, runtime_backend
+		task_root = task_dir.resolve()
 
 		with tempfile.TemporaryDirectory(prefix="ae_oracle_") as tmpdir:
 			tmp_root = Path(tmpdir)
@@ -81,7 +87,7 @@ class SubprocessOracleRunner:
 			result_path = tmp_root / "oracle.json"
 			_write_worker_context(
 				context_path,
-				case_root=case_root,
+				task_root=task_root,
 				output_dir=output_dir,
 				runtime_result=runtime_result,
 				workspace_dir=workspace_dir,
@@ -113,7 +119,7 @@ class SubprocessOracleRunner:
 def _write_worker_context(
 	path: Path,
 	*,
-	case_root: Path,
+	task_root: Path,
 	output_dir: Path,
 	runtime_result: Any,
 	workspace_dir: Path | None,
@@ -125,7 +131,7 @@ def _write_worker_context(
 		else runtime_result
 	)
 	payload = {
-		"case_dir": str(case_root),
+		"task_dir": str(task_root),
 		"output_dir": str(output_dir.resolve()),
 		"runtime_result": runtime_payload,
 		"workspace_dir": None if workspace_dir is None else str(workspace_dir.resolve()),
@@ -140,7 +146,7 @@ def _worker_command(context_path: Path, result_path: Path) -> list[str]:
 		"-m",
 		"runtime.oracle_runner",
 		"--worker",
-		"--case-file",
+		"--task-file",
 		str(context_path),
 		"--result-file",
 		str(result_path),
@@ -150,15 +156,15 @@ def _worker_command(context_path: Path, result_path: Path) -> list[str]:
 def _worker() -> int:
 	import argparse
 
-	parser = argparse.ArgumentParser(description="Run an AEBench oracle worker")
+	parser = argparse.ArgumentParser(description="Run a Cupola oracle worker")
 	parser.add_argument("--worker", action="store_true")
-	parser.add_argument("--case-file", required=True)
+	parser.add_argument("--task-file", required=True)
 	parser.add_argument("--result-file", required=True)
 	args = parser.parse_args()
 
-	payload = json.loads(Path(args.case_file).read_text(encoding="utf-8"))
+	payload = json.loads(Path(args.task_file).read_text(encoding="utf-8"))
 	result = run_oracle(
-		Path(payload["case_dir"]).resolve(),
+		Path(payload["task_dir"]).resolve(),
 		runtime_result=RunResult.model_validate(payload["runtime_result"]),
 		output_dir=Path(payload["output_dir"]).resolve(),
 		workspace_dir=(

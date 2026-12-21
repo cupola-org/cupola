@@ -8,13 +8,13 @@ from pathlib import Path
 from evaluator.oracles.execution import run_oracle
 from models import OracleFailureMode, OracleStatus
 
-CASE_TOML = """\
-id = "fixture_case"
+TASK_TOML = """\
+id = "fixture_task"
 
-[case_brief]
-core_claim = "Integration test fixture."
-acceptable_evidence = "Oracle checks pass."
-allowed_tolerance = "None."
+[goal]
+claim = "Integration test fixture."
+outputs = "Oracle checks pass."
+variation = "None."
 
 [paper]
 url = "https://example.com/paper.pdf"
@@ -22,7 +22,7 @@ sha256 = "2717c4619708f534915e7b567feaa6a1001e1a5f782268e47e7dabdefb380de4"
 title = "Example Paper"
 
 [run]
-id = "fixture_case"
+id = "fixture_task"
 
 [run.instructions]
 path = "README.md"
@@ -38,10 +38,10 @@ placeholder = false
 ORACLE_ENV_SETUP = """\
 from __future__ import annotations
 
-from evaluator.oracles.bases import CaseOracleEnvSetupBase
+from evaluator.oracles.bases import TaskOracleEnvSetupBase
 
 
-class OracleEnvSetup(CaseOracleEnvSetupBase):
+class OracleEnvSetup(TaskOracleEnvSetupBase):
     def requirements(self):
         return []
 """
@@ -49,10 +49,10 @@ class OracleEnvSetup(CaseOracleEnvSetupBase):
 ORACLE_ARTIFACT_BUILD = """\
 from __future__ import annotations
 
-from evaluator.oracles.bases import CaseOracleArtifactBuildBase
+from evaluator.oracles.bases import TaskOracleArtifactBuildBase
 
 
-class OracleArtifactBuild(CaseOracleArtifactBuildBase):
+class OracleArtifactBuild(TaskOracleArtifactBuildBase):
     def requirements(self):
         return {artifact_build_requirements}
 """
@@ -60,10 +60,10 @@ class OracleArtifactBuild(CaseOracleArtifactBuildBase):
 ORACLE_BENCHMARK_PREP = """\
 from __future__ import annotations
 
-from evaluator.oracles.bases import CaseOracleBenchmarkPrepBase
+from evaluator.oracles.bases import TaskOracleBenchmarkPrepBase
 
 
-class OracleBenchmarkPrep(CaseOracleBenchmarkPrepBase):
+class OracleBenchmarkPrep(TaskOracleBenchmarkPrepBase):
     def requirements(self):
         return []
 """
@@ -71,32 +71,32 @@ class OracleBenchmarkPrep(CaseOracleBenchmarkPrepBase):
 ORACLE_EXPERIMENT_RUNS = """\
 from __future__ import annotations
 
-from evaluator.oracles.bases import CaseOracleExperimentRunsBase
+from evaluator.oracles.bases import TaskOracleExperimentRunsBase
 
 
-class OracleExperimentRuns(CaseOracleExperimentRunsBase):
+class OracleExperimentRuns(TaskOracleExperimentRunsBase):
     def requirements(self):
         return []
 """
 
 
-def write_case(
+def write_task(
 	root: Path,
 	*,
 	artifact_build_requirements: str = "[]",
 ) -> Path:
-	case_dir = root / "fixture_case"
-	case_dir.mkdir()
+	task_dir = root / "fixture_task"
+	task_dir.mkdir()
 
-	(case_dir / "case.toml").write_text(CASE_TOML, encoding="utf-8")
+	(task_dir / "task.toml").write_text(TASK_TOML, encoding="utf-8")
 
-	artifact_dir = case_dir / "artifact"
+	artifact_dir = task_dir / "artifact"
 	artifact_dir.mkdir()
 	(artifact_dir / "README.md").write_text("# fixture\n", encoding="utf-8")
 
-	(case_dir / "refs").mkdir()
+	(task_dir / "refs").mkdir()
 
-	oracle_dir = case_dir / "oracles"
+	oracle_dir = task_dir / "oracles"
 	oracle_dir.mkdir()
 	(oracle_dir / "__init__.py").write_text("", encoding="utf-8")
 	(oracle_dir / "env_setup.py").write_text(textwrap.dedent(ORACLE_ENV_SETUP), encoding="utf-8")
@@ -113,11 +113,11 @@ def write_case(
 		textwrap.dedent(ORACLE_EXPERIMENT_RUNS), encoding="utf-8"
 	)
 
-	return case_dir
+	return task_dir
 
 
-def run_case(
-	case_dir: Path,
+def run_task(
+	task_dir: Path,
 	tmp_path: Path,
 	failure_mode: OracleFailureMode = OracleFailureMode.CONTINUE,
 ):
@@ -128,7 +128,7 @@ def run_case(
 	output.mkdir(exist_ok=True)
 
 	return run_oracle(
-		case_dir,
+		task_dir,
 		runtime_result=None,
 		output_dir=output,
 		workspace_dir=workspace,
@@ -137,9 +137,9 @@ def run_case(
 
 
 def test_all_oracle_classes_pass(tmp_path: Path) -> None:
-	case_dir = write_case(tmp_path)
+	task_dir = write_task(tmp_path)
 
-	result = run_case(case_dir, tmp_path)
+	result = run_task(task_dir, tmp_path)
 
 	assert result.status == OracleStatus.SUCCESS
 	assert result.score == 4
@@ -148,7 +148,7 @@ def test_all_oracle_classes_pass(tmp_path: Path) -> None:
 
 
 def test_command_check_honors_workspace_and_runtime_cwd(tmp_path: Path) -> None:
-	case_dir = write_case(
+	task_dir = write_task(
 		tmp_path,
 		artifact_build_requirements="""[
             self.command_check(
@@ -170,14 +170,14 @@ def test_command_check_honors_workspace_and_runtime_cwd(tmp_path: Path) -> None:
 	(tmp_path / "workspace" / "workspace-nested").mkdir(parents=True)
 	(tmp_path / "workspace" / "runtime-nested").mkdir()
 
-	result = run_case(case_dir, tmp_path)
+	result = run_task(task_dir, tmp_path)
 
 	assert result.status == OracleStatus.SUCCESS
 	assert result.score == 4
 
 
 def test_failed_oracle_class_marks_result_error(tmp_path: Path) -> None:
-	case_dir = write_case(
+	task_dir = write_task(
 		tmp_path,
 		artifact_build_requirements="""[
             self.path_check(
@@ -188,7 +188,7 @@ def test_failed_oracle_class_marks_result_error(tmp_path: Path) -> None:
         ]""",
 	)
 
-	result = run_case(case_dir, tmp_path, OracleFailureMode.FAIL_FAST)
+	result = run_task(task_dir, tmp_path, OracleFailureMode.FAIL_FAST)
 
 	assert result.status == OracleStatus.ERROR
 	assert result.score == 1, [
@@ -205,7 +205,7 @@ def test_failed_oracle_class_marks_result_error(tmp_path: Path) -> None:
 
 
 def test_continue_mode_runs_remaining_oracle_classes(tmp_path: Path) -> None:
-	case_dir = write_case(
+	task_dir = write_task(
 		tmp_path,
 		artifact_build_requirements="""[
             self.path_check(
@@ -216,7 +216,7 @@ def test_continue_mode_runs_remaining_oracle_classes(tmp_path: Path) -> None:
         ]""",
 	)
 
-	result = run_case(case_dir, tmp_path)
+	result = run_task(task_dir, tmp_path)
 
 	assert result.status == OracleStatus.ERROR
 	assert result.score == 3
@@ -229,12 +229,12 @@ def test_continue_mode_runs_remaining_oracle_classes(tmp_path: Path) -> None:
 
 
 def test_oracle_result_written_to_disk(tmp_path: Path) -> None:
-	case_dir = write_case(tmp_path)
+	task_dir = write_task(tmp_path)
 	output_dir = tmp_path / "output"
 	workspace = tmp_path / "workspace"
 	output_dir.mkdir()
 	workspace.mkdir()
 
-	run_oracle(case_dir, runtime_result=None, output_dir=output_dir, workspace_dir=workspace)
+	run_oracle(task_dir, runtime_result=None, output_dir=output_dir, workspace_dir=workspace)
 
 	assert (output_dir / "oracle_result.json").is_file()

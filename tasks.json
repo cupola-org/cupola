@@ -1,0 +1,92 @@
+{
+  "schema_version": 1,
+  "tasks_dir": "aebench",
+  "default_source": {
+    "url": "git@github.com:cupola-org/cupola.git",
+    "ref": null,
+    "tasks_subdir": "aebench"
+  },
+  "tasks": {
+    "asplos24_crocus": {
+      "path": "aebench/asplos24_crocus"
+    },
+    "asplos25_golf": {
+      "path": "aebench/asplos25_golf"
+    },
+    "asplos24_morphqpv": {
+      "path": "aebench/asplos24_morphqpv"
+    },
+    "asplos25_cinnamon": {
+      "path": "aebench/asplos25_cinnamon"
+    },
+    "asplos25_einsum_ir": {
+      "path": "aebench/asplos25_einsum_ir"
+    },
+    "asplos24_gaia": {
+      "path": "aebench/asplos24_gaia"
+    },
+    "asplos25_herbie": {
+      "path": "aebench/asplos25_herbie"
+    },
+    "asplos25_icemu": {
+      "path": "aebench/asplos25_icemu"
+    },
+    "atc24_calchas": {
+      "path": "aebench/atc24_calchas"
+    },
+    "atc25_koala": {
+      "path": "aebench/atc25_koala"
+    },
+    "atc25_ppipe": {
+      "path": "aebench/atc25_ppipe"
+    },
+    "eurosys24_decarbonization_potential": {
+      "path": "aebench/eurosys24_decarbonization_potential"
+    },
+    "eurosys24_unison": {
+      "path": "aebench/eurosys24_unison"
+    },
+    "eurosys25_depsurf": {
+      "path": "aebench/eurosys25_depsurf"
+    },
+    "eurosys25_egwalker": {
+      "path": "aebench/eurosys25_egwalker"
+    },
+    "eurosys25_sebs_flow": {
+      "path": "aebench/eurosys25_sebs_flow"
+    },
+    "eurosys25_wali": {
+      "path": "aebench/eurosys25_wali"
+    },
+    "osdi24_anvil": {
+      "path": "aebench/osdi24_anvil"
+    },
+    "osdi24_eet": {
+      "path": "aebench/osdi24_eet"
+    },
+    "osdi24_kondo": {
+      "path": "aebench/osdi24_kondo"
+    },
+    "osdi24_pcs": {
+      "path": "aebench/osdi24_pcs"
+    },
+    "osdi25_bpftime": {
+      "path": "aebench/osdi25_bpftime"
+    },
+    "osdi25_basilisk": {
+      "path": "aebench/osdi25_basilisk"
+    },
+    "sosp23_acto": {
+      "path": "aebench/sosp23_acto"
+    },
+    "sosp24_wasabi": {
+      "path": "aebench/sosp24_wasabi"
+    },
+    "asplos24_rtl_repair": {
+      "path": "aebench/asplos24_rtl_repair"
+    },
+    "asplos25_unizk": {
+      "path": "aebench/asplos25_unizk"
+    }
+  }
+}

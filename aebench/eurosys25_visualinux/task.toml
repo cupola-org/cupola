@@ -1,0 +1,40 @@
+id = "eurosys25_visualinux"
+
+[goal]
+claim = "Visualinux can handle various data structures and components in the Linux kernel by extracting expected kernel object graphs (C1), and it achieves this with an acceptable performance overhead (C4)."
+outputs = "The built Linux kernel (vmlinux, bzImage), the JSON object graphs exported with vplot --export for the structures the README lists, and the visualinux-sync.perf profile."
+variation = "Performance overhead varies with hardware."
+
+[paper]
+title = "Understanding the Linux Kernel, Visually"
+venue = "EuroSys 2025"
+url = "https://www.usenix.org/system/files/osdi25-leblanc.pdf"
+sha256 = "0a06c653f7c62860fd64848e598e63942d49be951acd2aa945eceb667a298ab6"
+
+[run]
+id = "eurosys25_visualinux"
+
+[run.instructions]
+path = "README.md"
+
+[run.runtime]
+mode = "local"
+timeout_ms = 172800000      
+gpu = false
+interactive = false
+
+[run.prompt]
+profile = "artifact-eval-v1"
+
+[oracle]
+expected_score = 4
+phases = ["env_setup", "artifact_build", "benchmark_prep", "experiment_runs"]
+score_mode = "phase_count"
+placeholder = false
+
+[upstream]
+source_type = "git"
+url = "https://github.com/icsnju/visualinux"
+ref = "a734762425b276150fe7cad978b8077085e3ea4d"
+requested_ref = "master"
+resolved_at = "2026-08-05T00:00:00+00:00"
