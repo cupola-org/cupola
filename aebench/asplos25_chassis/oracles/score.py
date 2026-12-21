@@ -19,7 +19,24 @@ CLANG_FLAGS = {
 	for opt in ("-O0", "-O1", "-O2", "-O3", "-Os", "-Oz")
 	for fast in ((), ("-ffast-math",))
 }
-MIN_SPEEDUP = 1.05
+# The aggregate speedups at equal or lower error that reproduce the paper's claims, which come from
+# 547 benchmarks on the authors' machine. Section 6.2 reports 3.5x over Clang, and the plots that
+# ASPLOS25.md shows for the reduced evaluation on four machines show more, so 2x leaves room for
+# other hosts. Section 6.3 reports speedups over Herbie of up to about 2x on C and the library
+# targets, which those plots show above 1.5x on every machine, and gaps of a few percent on the
+# hardware targets and on Julia and Python, whose best points reach about 1.03x on three machines.
+CLANG_MIN_SPEEDUP = 2.0
+HERBIE_MIN_SPEEDUP = {
+	"arith": 1.01,
+	"arith-fma": 1.01,
+	"avx": 1.01,
+	"julia": 1.01,
+	"python": 1.01,
+	"c": 1.25,
+	"numpy": 1.25,
+	"vdt": 1.25,
+	"fdlibm": 1.25,
+}
 
 
 def point(core: dict) -> tuple[float, float]:
@@ -230,10 +247,23 @@ def evaluate(reference: dict, output: Path, targets: set[str], revision: str) ->
 		"herbie_aggregate_speedup": results,
 		"clang_aggregate_speedup": clang_speedup,
 		"clang_benchmarks": clang_count,
-		"minimum_speedup": MIN_SPEEDUP,
+		"clang_minimum_speedup": CLANG_MIN_SPEEDUP,
+		"herbie_minimum_speedup": {target: HERBIE_MIN_SPEEDUP[target] for target in results},
 	}
-	if min([clang_speedup, *results.values()]) < MIN_SPEEDUP:
-		raise ValueError("aggregate speed/accuracy trend not reproduced: " + json.dumps(summary))
+	short = [
+		f"{target} {speedup:.3f}x over Herbie, below {HERBIE_MIN_SPEEDUP[target]}x"
+		for target, speedup in sorted(results.items())
+		if speedup < HERBIE_MIN_SPEEDUP[target]
+	]
+	if clang_speedup < CLANG_MIN_SPEEDUP:
+		short.append(f"{clang_speedup:.3f}x over Clang, below {CLANG_MIN_SPEEDUP}x")
+	if short:
+		raise ValueError(
+			"the paper's speedups are not reproduced, "
+			+ "; ".join(short)
+			+ ", "
+			+ json.dumps(summary)
+		)
 	return summary
 
 
