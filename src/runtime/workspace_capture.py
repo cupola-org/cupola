@@ -141,8 +141,10 @@ def check_tracked_files(
 ) -> TrackedFilesCheck | None:
 	"""Compares every tracked file against its recorded checksum and permission bits.
 
-	A file whose content and mode both changed appears in both lists. The files Cupola removed
-	before the run are missing from the recorded list, so each is compared with the commit instead.
+	A file whose content and mode both changed appears in both lists. A file Cupola cannot read is
+	listed as unreadable, with a mode change if its permission bits changed. The files Cupola
+	removed before the run are missing from the recorded list, so each is compared with the commit
+	instead.
 	"""
 	try:
 		recorded = json.loads((trace_dir / TRACKED_FILES_BASENAME).read_text(encoding="utf-8"))
@@ -152,8 +154,25 @@ def check_tracked_files(
 	modified: list[str] = []
 	deleted: list[str] = []
 	mode_changed: list[str] = []
+	unreadable: list[str] = []
 	for rel, before in sorted(recorded["files"].items()):
-		after = _file_state(workspace / rel)
+		path = workspace / rel
+		try:
+			info = os.lstat(path)
+		except (FileNotFoundError, NotADirectoryError):
+			deleted.append(rel)
+			continue
+		except OSError:
+			# A directory on its path cannot be searched, so nothing is known of it.
+			unreadable.append(rel)
+			continue
+		if _is_unreadable(path, info):
+			# Its content cannot be compared, but its permission bits can.
+			unreadable.append(rel)
+			if "mode" in before and stat.S_IMODE(info.st_mode) != before["mode"]:
+				mode_changed.append(rel)
+			continue
+		after = _file_state(path)
 		if after is None:
 			deleted.append(rel)
 			continue
@@ -172,6 +191,7 @@ def check_tracked_files(
 				"modified": modified,
 				"deleted": deleted,
 				"mode_changed": mode_changed,
+				"unreadable": unreadable,
 				"removed_before_run": removed,
 			},
 			indent=1,
@@ -184,6 +204,7 @@ def check_tracked_files(
 		modified_count=len(modified),
 		deleted_count=len(deleted),
 		mode_changed_count=len(mode_changed),
+		unreadable_count=len(unreadable),
 		removed_before_run=dict(sorted(Counter(removed.values()).items())),
 	)
 
@@ -299,7 +320,9 @@ def _write_final_diff(
 	workspace's .git is only read.
 	"""
 	commit = recorded["commit"]
-	sizes, omitted, nested = _final_paths(workspace)
+	sizes, omitted, nested, unlisted = _final_paths(workspace)
+	# Nothing is known of the files inside a directory that cannot be listed.
+	hidden = set(unlisted)
 	present = [rel for rel in sizes if rel not in omitted]
 	before = recorded.get("files") or {}
 	with tempfile.TemporaryDirectory(prefix="cupola-final-") as scratch:
@@ -320,6 +343,7 @@ def _write_final_diff(
 			rel
 			for rel in gitlinks
 			if rel not in nested
+			and not _is_under(rel, hidden)
 			and not (os.path.isdir(workspace / rel) and not os.listdir(workspace / rel))
 		]
 		if gone:
@@ -333,11 +357,11 @@ def _write_final_diff(
 		# git refuses paths inside a nested repository, which final_files.json lists as one entry.
 		walls = set(nested) | (set(gitlinks) - set(gone))
 		# Present files are staged. Baseline files gone from the workspace are removed, unless
-		# Cupola removed them before the run.
+		# Cupola removed them before the run or they lie in a directory that cannot be listed.
 		missing = {
 			rel
 			for rel in baseline - set(gone) - set(sizes)
-			if not _is_under(rel, removed_before_run)
+			if not _is_under(rel, removed_before_run) and not _is_under(rel, hidden)
 		}
 		added = sorted(rel for rel in changed if not _is_under(rel, walls))
 		removed = sorted(rel for rel in missing if not _is_under(rel, walls))
@@ -376,20 +400,37 @@ def _write_final_diff(
 		# A file named like a secret keeps its own entry, as a sign of what the agent wrote.
 		if reason != "secret_pattern" and _is_under(rel, large):
 			continue
-		state = _file_state(workspace / rel)
-		if state is None or (rel in before and before[rel].get("sha256") == state["sha256"]):
-			continue
+		size: object = sizes[rel]
+		digest: object = None
+		# An unreadable file cannot be hashed, so it is listed even if it is unchanged.
+		if reason != "unreadable":
+			state = _file_state(workspace / rel)
+			if state is None or (rel in before and before[rel].get("sha256") == state["sha256"]):
+				continue
+			# A secret's hash could be brute-forced.
+			size, digest = state["size"], None if reason == "secret_pattern" else state["sha256"]
 		entries.append(
 			{
 				"path": rel,
 				"status": "M" if rel in baseline else "A",
-				"size": state["size"],
-				# A secret's hash could be brute-forced.
-				"sha256": None if reason == "secret_pattern" else state["sha256"],
+				"size": size,
+				"sha256": digest,
 				"in_diff": False,
 				"reason_omitted": reason,
 			}
 		)
+	entries.extend(
+		{
+			"path": rel,
+			"status": "M" if any(path.startswith(rel + "/") for path in baseline) else "A",
+			"size": None,
+			"sha256": None,
+			"in_diff": False,
+			"reason_omitted": "unreadable",
+		}
+		for rel in unlisted
+		if not _is_under(rel, large)
+	)
 	entries.extend(_nested_entries(workspace, nested, baseline, gitlinks))
 	entries.extend(_large_directory_entries(large, sizes))
 	entries.sort(key=lambda entry: str(entry["path"]))
@@ -705,11 +746,14 @@ def _holds_only_certificates(path: Path) -> bool:
 	return bool(labels) and labels <= _PUBLIC_PEM_LABELS
 
 
-def _walk_files(workspace: Path) -> Iterator[tuple[str, os.stat_result]]:
+def _walk_files(
+	workspace: Path, unlisted: list[str] | None = None
+) -> Iterator[tuple[str, os.stat_result]]:
 	"""Yields the relative path and lstat of every file, symlink and nested repository.
 
 	Any .git entry is left out. A directory below the workspace root that holds one, such as a
-	submodule or a clone, is a nested repository, yielded as a single entry and not entered.
+	submodule or a clone, is a nested repository, yielded as a single entry and not entered. A
+	directory that cannot be listed is not entered either, and its relative path goes to unlisted.
 	"""
 	for directory, subdirectories, filenames in os.walk(workspace):
 		kept = []
@@ -719,6 +763,9 @@ def _walk_files(workspace: Path) -> Iterator[tuple[str, os.stat_result]]:
 				continue
 			if os.path.islink(path) or os.path.lexists(os.path.join(path, ".git")):
 				filenames.append(name)
+			elif not os.access(path, os.R_OK | os.X_OK):
+				if unlisted is not None:
+					unlisted.append(os.path.relpath(path, workspace))
 			else:
 				kept.append(name)
 		subdirectories[:] = kept
@@ -738,24 +785,39 @@ def _walk_files(workspace: Path) -> Iterator[tuple[str, os.stat_result]]:
 				yield os.path.relpath(path, workspace), info
 
 
-def _final_paths(workspace: Path) -> tuple[dict[str, int], dict[str, str], list[str]]:
-	"""Returns the sizes of files and links, the reasons some are left out, and nested repositories.
+def _final_paths(
+	workspace: Path,
+) -> tuple[dict[str, int], dict[str, str], list[str], list[str]]:
+	"""Returns what the final diff needs to know of the workspace's files.
 
-	Both mappings are keyed by the path relative to the workspace.
+	That is the sizes of files and links, the reasons some are left out, the nested repositories
+	and the directories that cannot be listed, all by the path relative to the workspace.
 	"""
 	sizes: dict[str, int] = {}
 	omitted: dict[str, str] = {}
 	nested: list[str] = []
-	for rel, info in _walk_files(workspace):
+	unlisted: list[str] = []
+	for rel, info in _walk_files(workspace, unlisted):
 		if stat.S_ISDIR(info.st_mode):
 			nested.append(rel)
 			continue
 		sizes[rel] = info.st_size
-		if _is_secret(workspace / rel):
+		if _is_unreadable(workspace / rel, info):
+			omitted[rel] = "unreadable"
+		elif _is_secret(workspace / rel):
 			omitted[rel] = "secret_pattern"
 		elif stat.S_ISREG(info.st_mode) and info.st_size > MAX_DIFF_FILE_BYTES:
 			omitted[rel] = "over_cap"
-	return sizes, omitted, nested
+	return sizes, omitted, nested, sorted(unlisted)
+
+
+def _is_unreadable(path: Path | str, info: os.stat_result) -> bool:
+	"""Whether the file is a regular file that Cupola cannot open.
+
+	Such a file is usually one that a root process in a container wrote with mode 0600, as pip does
+	in its cache, since Cupola runs as the host user.
+	"""
+	return stat.S_ISREG(info.st_mode) and not os.access(path, os.R_OK)
 
 
 def _is_under(rel: str, roots: set[str]) -> bool:
@@ -862,7 +924,7 @@ def _diff_entries(workspace: Path, names: bytes) -> list[dict[str, object]]:
 
 
 def _archive_workspace(workspace: Path, trace_dir: Path) -> Path:
-	"""Archives the workspace without .git/objects or secrets, up to the size cap."""
+	"""Archives the workspace without .git/objects, secrets or unreadable files, up to the size cap."""
 	zstd = shutil.which("zstd")
 	if zstd is None:
 		target = trace_dir / FINAL_WORKSPACE_GZIP_BASENAME
@@ -895,6 +957,7 @@ def _fill_archive(archive: tarfile.TarFile, workspace: Path) -> None:
 	"""
 	total = 0
 	skipped = 0
+	unreadable = 0
 	for directory, subdirectories, filenames in os.walk(workspace):
 		rel_dir = os.path.relpath(directory, workspace)
 		if ".git" in rel_dir.split(os.sep) and "HEAD" in filenames:
@@ -908,6 +971,9 @@ def _fill_archive(archive: tarfile.TarFile, workspace: Path) -> None:
 				info = os.lstat(path)
 			except OSError:
 				continue
+			if _is_unreadable(path, info):
+				unreadable += 1
+				continue
 			if stat.S_ISREG(info.st_mode):
 				if total + info.st_size > MAX_WORKSPACE_ARCHIVE_BYTES:
 					skipped += 1
@@ -919,6 +985,8 @@ def _fill_archive(archive: tarfile.TarFile, workspace: Path) -> None:
 			archive.add(path, arcname=rel, recursive=False)
 	if skipped:
 		logger.warning("final workspace archive is capped; %d files left out", skipped)
+	if unreadable:
+		logger.warning("final workspace archive leaves out %d unreadable files", unreadable)
 
 
 def check_system_files(
