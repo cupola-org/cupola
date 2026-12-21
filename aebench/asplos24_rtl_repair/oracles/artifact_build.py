@@ -6,8 +6,17 @@ from pathlib import Path
 from evaluator.oracles.bases import TaskOracleArtifactBuildBase
 from evaluator.oracles.checks import PathKind
 from evaluator.oracles.reporting import BaseCheck
+from evaluator.oracles.tool_lookup import ToolFinder, python_probe, tool_command_check
 
-from .common import TOOL_LOOKUP_ENV, TOOL_LOOKUP_MODES, InvalidModeCheck, ToolLookup, env_mode
+from .common import (
+	MIN_PYTHON,
+	REQUIRED_PACKAGES,
+	TOOL_LOOKUP_ENV,
+	TOOL_LOOKUP_MODES,
+	InvalidModeCheck,
+	ToolLookup,
+	env_mode,
+)
 
 _BUILD_MODE_ENV = "AE_RTL_REPAIR_BUILD_MODE"
 _BUILD_MODES = ("verify", "command")
@@ -19,9 +28,6 @@ _SMOKE_TIMEOUT_SECONDS = 30.0
 # python is a symlink to the runtime's interpreter, so it must be run through the venv path to use
 # the venv's site-packages.
 _VENV_PYTHON = "venv/bin/python"
-_MIN_PYTHON = (3, 10)
-
-_REQUIRED_PACKAGES = ("tomli", "ply", "vcdvcd", "jinja2", "psutil")
 _BUILD_ARTIFACTS = (
 	"synth/target/release/synth",
 	"scripts/osdd/target/release/osdd",
@@ -33,7 +39,7 @@ class OracleArtifactBuild(TaskOracleArtifactBuildBase):
 		"""Returns the checks that inspect an existing build.
 
 		They look for requirements.txt and venv/bin/python, check that the venv's Python is 3.10 or
-		later, compile rtlrepair.py, import each package in _REQUIRED_PACKAGES and run rtlrepair.py
+		later, compile rtlrepair.py, import each package in REQUIRED_PACKAGES and run rtlrepair.py
 		--help. For the synth and osdd binaries they check that the file exists and that it runs
 		with --help. requirements uses these checks alone in verify mode, and after the build
 		commands in command mode.
@@ -55,7 +61,7 @@ class OracleArtifactBuild(TaskOracleArtifactBuildBase):
 				cmd=(
 					_VENV_PYTHON,
 					"-c",
-					f"import sys; sys.exit(sys.version_info < {_MIN_PYTHON!r})",
+					f"import sys; sys.exit(sys.version_info < {MIN_PYTHON!r})",
 				),
 				timeout_seconds=_IMPORT_TIMEOUT_SECONDS,
 			),
@@ -67,7 +73,7 @@ class OracleArtifactBuild(TaskOracleArtifactBuildBase):
 			),
 		]
 
-		for package in _REQUIRED_PACKAGES:
+		for package in REQUIRED_PACKAGES:
 			reqs.append(
 				self.command_check(
 					name=f"python_import_{package}",
@@ -111,9 +117,15 @@ class OracleArtifactBuild(TaskOracleArtifactBuildBase):
 		"""Returns the checks that run the build for command mode.
 
 		They create venv with python3 -m venv, install requirements.txt into it, and run cargo build
-		--release in synth and in scripts/osdd. In relaxed tool_lookup_mode, when cargo is missing
-		from PATH, the checks look for it in the directories rustup installs it into.
+		--release in synth and in scripts/osdd. The venv comes from the first python3 of at least
+		MIN_PYTHON that has the venv and ensurepip modules, on PATH or in a venv, as tool_lookup
+		describes. In relaxed tool_lookup_mode, when cargo is missing from PATH, the checks look for
+		it in the directories rustup installs it into.
 		"""
+		base_python = ToolFinder(
+			"python3",
+			probe=python_probe(("venv", "ensurepip"), min_version=MIN_PYTHON),
+		)
 		lookup = ToolLookup(self.executor, workspace_dir=repo_root)
 		cargo_build = lookup.command(
 			"cargo",
@@ -125,8 +137,9 @@ class OracleArtifactBuild(TaskOracleArtifactBuildBase):
 		cargo_env = lookup.path_env(cargo_build)
 
 		return [
-			self.command_check(
+			tool_command_check(
 				name="create_venv",
+				finder=base_python,
 				cwd=repo_root,
 				cmd=("python3", "-m", "venv", "venv"),
 				timeout_seconds=120.0,

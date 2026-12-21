@@ -21,6 +21,10 @@ from evaluator.oracles.reporting import BaseCheck, CheckResult
 TOOL_LOOKUP_ENV = "AE_RTL_REPAIR_TOOL_LOOKUP"
 TOOL_LOOKUP_MODES = ("relaxed", "strict")
 
+# The oldest Python that runs rtlrepair.py, and the packages it imports from requirements.txt.
+MIN_PYTHON = (3, 10)
+REQUIRED_PACKAGES = ("tomli", "ply", "vcdvcd", "jinja2", "psutil")
+
 _OSS_CAD_SUITE_ROOTS = ("/opt", "/usr/local", "/tmp")
 # Also one directory down, for example <workspace>/.toolchains/oss-cad-suite/bin. The pattern .[!.]*
 # matches hidden directories without matching the parent directory ..
