@@ -30,8 +30,11 @@ from evaluator.oracles.tool_lookup import (
 
 @pytest.fixture(autouse=True)
 def _private_tmp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-	"""Searches tmp_path/tmp instead of the real /tmp for venvs."""
+	"""Searches tmp_path/tmp and tmp_path/home instead of the real /tmp and /home."""
 	monkeypatch.setattr(tool_lookup, "_TMP", PurePosixPath(tmp_path / "tmp"))
+	monkeypatch.setattr(
+		tool_lookup, "_SEARCH_ROOTS", (str(tmp_path / "tmp"), str(tmp_path / "home"))
+	)
 
 
 class _FakeExecutor(LocalRuntimeCheckExecutor):
@@ -49,6 +52,8 @@ class _FakeExecutor(LocalRuntimeCheckExecutor):
 		self.calls: list[dict[str, Any]] = []
 		# Runtime paths that count as files without existing, such as /usr/local/dotnet/dotnet.
 		self.extra_files: set[str] = set()
+		# The filesystem searches, which run for real since their roots lie under root.
+		self.searches: list[tuple[str, ...]] = []
 
 	def path_is_file(self, path: OraclePath) -> bool:
 		# Only files under root are real, so tools installed on the test machine never count.
@@ -83,6 +88,14 @@ class _FakeExecutor(LocalRuntimeCheckExecutor):
 		encoding: str | None = None,
 		on_chunk: Callable[[str, str], None] | None = None,
 	) -> ProcResult:
+		if tuple(cmd[:2]) == ("sh", "-c"):
+			self.searches.append(tuple(cmd))
+			roots = cmd[cmd.index("-P") + 1 : cmd.index("-maxdepth")]
+			assert all(self._under_root(root) for root in roots), roots
+			done = subprocess.run(list(cmd), check=False, capture_output=True, text=True)
+			return ProcResult(
+				returncode=done.returncode, stdout=done.stdout, stderr="", timed_out=False
+			)
 		self.calls.append({"cmd": tuple(cmd), "cwd": cwd, "env": env})
 		ok = cmd[0] in self.passing
 		stdout = self.outputs.get(cmd[0], self.stdout if ok else "")
@@ -94,6 +107,12 @@ class _FakeExecutor(LocalRuntimeCheckExecutor):
 def _touch(path: Path) -> str:
 	path.parent.mkdir(parents=True, exist_ok=True)
 	path.write_text("")
+	return str(path)
+
+
+def _touch_executable(path: Path) -> str:
+	_touch(path)
+	path.chmod(0o755)
 	return str(path)
 
 
@@ -442,3 +461,121 @@ def test_tool_check_fails_when_the_tool_is_missing(tmp_path: Path) -> None:
 	assert not result.ok
 	assert result.message.startswith("'dotnet' was not found on PATH or in ")
 	assert executor.calls == []
+
+
+def _dotnet_finder() -> ToolFinder:
+	return ToolFinder("dotnet", probe=("--version",), probe_min_version=(6, 0, 0))
+
+
+def test_search_finds_a_tool_that_the_ordered_lookup_misses(tmp_path: Path) -> None:
+	dotnet = _touch_executable(tmp_path / "tmp" / "kondo-dotnet" / "dotnet")
+	executor = _FakeExecutor(tmp_path)
+	executor.passing = {dotnet}
+	executor.stdout = "6.0.428"
+	check = tool_version_check(
+		name="dotnet", finder=_dotnet_finder(), args=("--version",), min_version=(6, 0, 0)
+	)
+
+	result = check.check(executor)
+
+	assert result.ok, result.message
+	assert result.message == f"used dotnet found at {dotnet} by a filesystem search, not on PATH"
+	assert executor.calls[-1]["cmd"] == (dotnet, "--version")
+	assert len(executor.searches) == 1
+
+
+def test_command_check_puts_a_searched_tool_directory_on_path(tmp_path: Path) -> None:
+	dotnet = _touch_executable(tmp_path / "tmp" / "kondo-dotnet" / "dotnet")
+	executor = _FakeExecutor(tmp_path)
+	executor.passing = {dotnet, "./Scripts/dafny"}
+	executor.outputs = {dotnet: "6.0.428", "./Scripts/dafny": "1 verified, 0 errors"}
+	check = tool_command_check(
+		name="dafny",
+		finder=_dotnet_finder(),
+		cmd=("./Scripts/dafny", "test.dfy"),
+		timeout_seconds=10.0,
+		signature="1 verified",
+	)
+
+	result = check.check(executor)
+
+	assert result.ok, result.message
+	assert executor.calls[-1]["env"] == {"PATH": f"{tmp_path}/tmp/kondo-dotnet:/usr/bin:/bin"}
+
+
+def test_search_is_skipped_when_the_ordered_lookup_finds_the_tool(tmp_path: Path) -> None:
+	home_dotnet = _touch_executable(tmp_path / "home" / ".dotnet" / "dotnet")
+	_touch_executable(tmp_path / "tmp" / "kondo-dotnet" / "dotnet")
+	executor = _FakeExecutor(tmp_path)
+	executor.passing = {home_dotnet}
+	executor.stdout = "6.0.428"
+
+	location = find_tool(executor, "dotnet", probe=("--version",), probe_min_version=(6, 0, 0))
+
+	assert location is not None
+	assert (location.executable, location.searched) == (home_dotnet, False)
+	assert executor.searches == []
+
+
+def test_search_skips_a_candidate_that_fails_the_probe(tmp_path: Path) -> None:
+	old = _touch_executable(tmp_path / "tmp" / "a-dotnet" / "dotnet")
+	new = _touch_executable(tmp_path / "tmp" / "b-dotnet" / "dotnet")
+	executor = _FakeExecutor(tmp_path)
+	executor.passing = {old, new}
+	executor.outputs = {old: "5.0.408", new: "6.0.428"}
+
+	location = find_tool(executor, "dotnet", probe=("--version",), probe_min_version=(6, 0, 0))
+
+	assert location is not None
+	assert (location.executable, location.directory) == (new, f"{tmp_path}/tmp/b-dotnet")
+	assert [call["cmd"][0] for call in executor.calls] == [old, new]
+
+
+def test_search_never_enters_opt_and_skips_cupola_locally(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	monkeypatch.setattr(
+		tool_lookup, "_SEARCH_ROOTS", ("/opt", "/opt/x", "/proc/1", str(tmp_path / "tmp"))
+	)
+	executor = _FakeExecutor(tmp_path)
+
+	location = find_tool(executor, "dotnet", workspace=RuntimePath.from_parts("/opt/cupola"))
+
+	assert location is None
+	(cmd,) = executor.searches
+	assert cmd[cmd.index("-P") + 1 : cmd.index("-maxdepth")] == (str(tmp_path / "tmp"),)
+	pruned = {cmd[i + 1] for i, arg in enumerate(cmd) if arg == "-path"}
+	assert {"/opt", "/proc", "/sys", "/dev", "/run", sys.prefix} <= pruned
+	assert str(Path(tool_lookup.__file__).resolve().parents[3]) in pruned
+
+
+def test_search_stops_four_directory_levels_below_a_root(tmp_path: Path) -> None:
+	deep = tmp_path / "tmp" / "a" / "b" / "c"
+	_touch_executable(deep / "d" / "a" / "dotnet")
+	allowed = _touch_executable(deep / "d" / "dotnet")
+	executor = _FakeExecutor(tmp_path)
+
+	location = find_tool(executor, "dotnet")
+
+	assert location is not None
+	assert (location.executable, location.searched) == (allowed, True)
+
+
+def test_search_probes_the_first_candidates_in_sorted_order(tmp_path: Path) -> None:
+	names = [f"c{i:02d}" for i in range(20)]
+	for name in reversed(names):
+		_touch_executable(tmp_path / "tmp" / name / "dotnet")
+	_touch(tmp_path / "tmp" / "a-not-executable" / "dotnet")
+	executor = _FakeExecutor(tmp_path)
+
+	location = find_tool(executor, "dotnet", probe=("--version",))
+	message = ToolFinder("dotnet", probe=("--version",)).not_found_message(executor)
+
+	assert location is None
+	assert [call["cmd"][0] for call in executor.calls] == [
+		f"{tmp_path}/tmp/{name}/dotnet" for name in names[: tool_lookup._SEARCH_MAX_CANDIDATES]
+	]
+	assert message.endswith(
+		f", and a filesystem search under {tmp_path}/tmp, {tmp_path}/home found none that "
+		"passes the probe"
+	)
