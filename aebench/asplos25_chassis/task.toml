@@ -35,6 +35,12 @@ snapshot_timeout_seconds = 900
 docker = false
 compose = false
 
+[run.artifact_requirements.hardware]
+memory_gb = 32
+cpu_features = ["avx"]
+network = true
+notes = "ASPLOS25.md recommends an x86-64 machine with 32 GB of RAM or more and 4 evaluation threads, and the reduced evaluation took 2 to 3 hours on the authors' AMD EPYC machine. On ARM the evaluation leaves out the AVX target. The install downloads Racket, Rust, Julia and their packages, and the evaluation clones Herbie v2.0.2 from GitHub."
+
 [run.prompt]
 profile = "artifact-eval-v1"
 
