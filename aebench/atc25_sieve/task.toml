@@ -1,7 +1,7 @@
 id = "atc25_sieve"
 
 [goal]
-claim = "Sieve, a testing framework for fail-slow hardware failure bugs in cloud systems, reproduces ZK-4836 in ZooKeeper by triggering a delay at the fault point its exploration found, and its checker flags the resulting MarshallingError."
+claim = "Sieve, a testing framework for fail-slow hardware failure bugs in cloud systems, reproduces ZK-4836 in ZooKeeper by triggering a delay at the code location its exploration found, and its checker flags the resulting MarshallingError."
 outputs = "Sieve builds and instruments a three-node ZooKeeper cluster in Docker containers. In the ZK-4 reproduction (ZK-4836 in the paper), Sieve's controller triggers a delay in DataTree.serialize on node 2 while node 2 sends a snapshot to node 3, node 3's client then gets MarshallingError for getAcl /2 because the ACL is missing, and Sieve's log checker flags the error."
 variation = "The ZK-4 reproduction triggers one fixed 15-second delay, so node 3 either fails getAcl /2 with MarshallingError or not, and its snapshot synchronization waits out the delay. Build times and the number of instrumented points depend on the machine and the ZooKeeper sources."
 
