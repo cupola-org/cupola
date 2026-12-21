@@ -53,7 +53,9 @@ class OracleEnvSetup(TaskOracleEnvSetupBase):
 			),
 		]
 		for tool, version in (("clang", (14, 0, 0)), ("cmake", (3, 0, 0)), ("make", (3, 81, 0))):
-			checks.append(self.version_check(name=tool, cmd=(tool, "--version"), min_version=version))
+			checks.append(
+				self.version_check(name=tool, cmd=(tool, "--version"), min_version=version)
+			)
 		checks += [
 			tool_command_check(
 				name="python_evaluation_libraries",
