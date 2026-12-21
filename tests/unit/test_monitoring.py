@@ -190,7 +190,7 @@ def test_stop_reports_a_failed_final_snapshot(tmp_path: Path) -> None:
 	assert broker.stop_error is not None and "final workdir snapshot failed" in broker.stop_error
 
 
-def test_a_command_that_never_started_is_not_counted_as_in_flight(tmp_path: Path) -> None:
+def test_a_command_that_never_started_is_neither_counted_nor_in_flight(tmp_path: Path) -> None:
 	broker = BrokerProcess(trace_dir=tmp_path, workspace_dir=tmp_path, socket_root=tmp_path)
 	broker.trace_path.write_text(
 		'{"event": "start", "command_id": "1", "child_pid": 10}\n'
@@ -200,7 +200,7 @@ def test_a_command_that_never_started_is_not_counted_as_in_flight(tmp_path: Path
 		encoding="utf-8",
 	)
 
-	assert broker.command_count() == 2
+	assert broker.command_count() == 1
 	assert broker.in_flight_count() == 1
 
 
