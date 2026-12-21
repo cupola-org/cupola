@@ -11,5 +11,16 @@ export DSH_HOME="$AGENT_STATE_DIR/.dsh"
 export DSH_TELEMETRY_MODE=DISABLED
 export DSH_PERMISSION_MODE=danger-full-access
 
-printf '%s' "$PROMPT" | dsh --profile headless \
-    --patch "$AGENT_DIR/model.patch.yml" --json -
+set -- --profile headless --patch "$AGENT_DIR/model.patch.yml"
+if [[ -n "${AGENT_TOOL_HOOK_SETTINGS:-}" ]]; then
+    plugin=/opt/agents/deepseek/node_modules/@deepseek-ai/dsh-hooks-claude-code/lib/index.js
+    [[ -r "$plugin" ]] || { echo "Missing DSH hook plugin; rebuild the agent image" >&2; exit 1; }
+    cat > "$AGENT_STATE_DIR/hooks.yml" <<EOF
+- insert:
+  - name: $plugin
+    config:
+      configPath: $AGENT_TOOL_HOOK_SETTINGS
+EOF
+    set -- "$@" --patch "$AGENT_STATE_DIR/hooks.yml"
+fi
+printf '%s' "$PROMPT" | dsh "$@" --json -

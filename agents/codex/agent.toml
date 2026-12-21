@@ -2,6 +2,7 @@ description = "Codex CLI with an OpenAI API key"
 requires = ["codex"]
 reasoning_effort = "high"
 trace_format = "codex"
+tool_hooks = "codex"
 
 [[secrets]]
 name = "OPENAI_API_KEY"
