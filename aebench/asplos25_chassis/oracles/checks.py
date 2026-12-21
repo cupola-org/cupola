@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
+from evaluator.oracles.freshness import read_sha256
 from evaluator.oracles.oracle_checks_runtime import (
 	OraclePath,
 	RuntimeCheckExecutor,
@@ -55,3 +56,35 @@ class BaselineReportCheck(BaseCheck):
 			f"{self.suite}: Herbie 2.0.2 ran all {len(names)} benchmarks with seed 1, and failed or "
 			f"timed out on {len(failed)} of them {failed}"
 		)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class NoShippedFigureCheck(BaseCheck):
+	"""Fails when a figure is byte for byte one of the plots that ASPLOS25.md shows.
+
+	The artifact ships each figure of four machines and of the tutorial under infra/figures, and
+	several of them share a file name, so NoShippedCopiesCheck, which takes one checksum for each
+	path, does not fit. A missing figure passes, since other checks require it.
+
+	Attributes:
+		root: The directory of the figures.
+		shipped: The SHA-256 of each shipped plot, keyed by its file name and then its path.
+	"""
+
+	root: OraclePath
+	shipped: Mapping[str, Mapping[str, str]]
+
+	def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
+		try:
+			digests = read_sha256(self.root, sorted(self.shipped), executor)
+		except OSError as exc:
+			return CheckResult.failure(str(exc))
+		copies = [
+			f"{name} equals {shipped_path}"
+			for name, digest in sorted(digests.items())
+			for shipped_path, shipped_digest in sorted(self.shipped[name].items())
+			if digest == shipped_digest
+		]
+		if copies:
+			return CheckResult.failure("figures copied from the artifact, " + ", ".join(copies))
+		return CheckResult.success(f"none of the {len(digests)} figures found is a shipped plot")

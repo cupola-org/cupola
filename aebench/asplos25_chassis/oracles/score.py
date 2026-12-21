@@ -141,6 +141,14 @@ def evaluate(reference: dict, output: Path, targets: set[str], revision: str) ->
 		if set(report) != targets:
 			raise ValueError(f"{suite}: wrong target coverage")
 		for target in sorted(targets):
+			# merge.py builds results.json from each target's reports, so the two must agree.
+			target_dir = output / f"{suite}-1" / target
+			for field, path in (
+				(report[target]["improve"], target_dir / "improve.json"),
+				(report[target]["compare"]["baseline"], target_dir / "cross-compile-baseline.json"),
+			):
+				if field != json.loads(path.read_text()):
+					raise ValueError(f"{suite}/{target}: results.json differs from {path.name}")
 			improve = report[target]["improve"]
 			improved = rows(improve, names, target, improve=True)
 			compared = rows(report[target]["compare"]["baseline"], names, target, improve=False)
