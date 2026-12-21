@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Sequence
 
 from evaluator.oracles import TaskOracleExperimentRunsBase
@@ -32,40 +33,50 @@ from .common import (
 
 MAIN_KINDS = ("buggy", "buggy_variant", "fixed")
 
+# The share of the programs whose analysis completed in the reference run that may get another
+# verdict, and the share of the reference's detections that the programs it timed out on keep.
+COMPLETED_SLACK = 0.03
+BUDGET_SHARE = 0.5
+
 
 def _detected(row: dict[str, str] | None) -> bool | None:
 	return None if row is None else is_true(row.get("detected_all"))
 
 
-def _main_kind_counts(reference: Rows):
+def _budget_agreement(reference: Rows, label: str, kind: str | None = None):
+	"""Compares detections with the reference run, apart from the analyses that hit the budget.
+
+	An analysis that completes within its time budget gives the same warnings on every machine,
+	so its detected_all verdict must match the reference run's, but for COMPLETED_SLACK of the
+	programs (at least one). An analysis that reaches the budget finds what it reached in time,
+	which depends on the machine, so the programs whose reference analysis timed out must keep
+	BUDGET_SHARE of the reference's detections among them. A missing row counts as a mismatch and
+	as no detection. kind limits both to the rows of one kind of the main evaluation.
+	"""
+	rows = {k: r for k, r in reference.items() if kind is None or r.get("kind") == kind}
+	completed_keys = sorted(k for k, r in rows.items() if not is_true(r.get("timed_out")))
+	bound_keys = sorted(k for k, r in rows.items() if is_true(r.get("timed_out")))
+	allowed = max(1, math.floor(len(completed_keys) * COMPLETED_SLACK))
+	ref_found = sum(1 for k in bound_keys if _detected(rows[k]))
+	needed = math.ceil(ref_found * BUDGET_SHARE)
+
 	def evaluate(observed: Rows) -> tuple[bool, str]:
-		parts, ok = [], True
-		for kind in MAIN_KINDS:
-			ref = sum(
-				1 for r in reference.values() if r["kind"] == kind and is_true(r["detected_all"])
-			)
-			obs = sum(
-				1
-				for r in observed.values()
-				if r.get("kind") == kind and is_true(r.get("detected_all"))
-			)
-			ok &= obs >= need(ref)
-			parts.append(f"{kind} {obs}/{ref} (need >= {need(ref)})")
-		return ok, "correct per kind vs reference: " + ", ".join(parts)
+		differ = [k for k in completed_keys if _detected(observed.get(k)) != _detected(rows[k])]
+		found = sum(1 for k in bound_keys if _detected(observed.get(k)))
+		message = (
+			f"{label}: {len(completed_keys) - len(differ)} of the {len(completed_keys)} programs "
+			f"whose reference analysis completed have its detected_all verdict (up to {allowed} "
+			f"may differ){_examples(differ)}, and {found} of the {len(bound_keys)} that reached "
+			f"the time budget in the reference run are detected (reference {ref_found}, need "
+			f"{needed})"
+		)
+		return len(differ) <= allowed and found >= needed, message
 
 	return evaluate
 
 
-def _sweep_count(reference: Rows):
-	ref = detected_buggy(reference)
-
-	def evaluate(observed: Rows) -> tuple[bool, str]:
-		obs = detected_buggy(observed)
-		return obs >= need(
-			ref
-		), f"detected {obs} buggy programs, reference {ref} (need >= {need(ref)})"
-
-	return evaluate
+def _examples(keys: Sequence[str]) -> str:
+	return f", differing {', '.join(keys[:5])}" if keys else ""
 
 
 def _sweep_trend(observed: dict[str, Rows]) -> tuple[bool, str]:
@@ -145,42 +156,26 @@ class OracleExperimentRuns(TaskOracleExperimentRunsBase):
 			),
 		]
 
-		# Main eval (Fig. 10).
+		# Main eval (Fig. 10), each kind on its own, since the paper claims all three.
 		main_ref = load_ref_rows(ref_dir, MAIN_CSV)
-		checks.append(
-			rows_check(
-				name="main_eval_agreement",
-				path=results(MAIN_CSV),
-				evaluate=lambda obs: agreement(obs, main_ref, _detected, "detected_all"),
+		for kind in MAIN_KINDS:
+			checks.append(
+				rows_check(
+					name=f"main_eval_{kind}",
+					path=results(MAIN_CSV),
+					evaluate=_budget_agreement(main_ref, f"{MAIN_CSV} {kind}", kind),
+				)
 			)
-		)
-		checks.append(
-			rows_check(
-				name="main_eval_per_kind",
-				path=results(MAIN_CSV),
-				evaluate=_main_kind_counts(main_ref),
-			)
-		)
 
 		# Timeout sweep (Fig. 11).
 		for t in SWEEP_TIMEOUTS:
 			for mode in SWEEP_MODES:
 				rel = sweep_csv(t, mode)
-				sweep_ref = load_ref_rows(ref_dir, rel)
 				checks.append(
 					rows_check(
-						name=f"sweep_t{t}_{mode}_agreement",
+						name=f"sweep_t{t}_{mode}",
 						path=results(rel),
-						evaluate=lambda obs, ref=sweep_ref, label=f"t={t} {mode}": agreement(
-							obs, ref, _detected, label
-						),
-					)
-				)
-				checks.append(
-					rows_check(
-						name=f"sweep_t{t}_{mode}_detected",
-						path=results(rel),
-						evaluate=_sweep_count(sweep_ref),
+						evaluate=_budget_agreement(load_ref_rows(ref_dir, rel), rel),
 					)
 				)
 		checks.append(
