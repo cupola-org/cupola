@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import ast
 import json
 import math
+import re
 import statistics
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -29,6 +31,29 @@ _MIN_SAMPLES = 3
 # The summary statistics are computed from the raw samples by the scripts, so they agree up to
 # floating point rounding.
 _STATS_REL_TOL = 1e-9
+_MAX_LISTED_ERRORS = 8
+
+# The lines benchmark.py logs at the start of each side, after its probe server printed
+# "Successfully started!", and at its end. The timestamp prefix is "[YYYY-MM-DD HH:MM:SS] ".
+_LOG_PREFIX = r"^\[[^\]\n]+\] "
+_SECTION_START = {
+	"kernel_uprobe": re.compile(_LOG_PREFIX + r"Starting kernel uprobe test with (\d+) runs$"),
+	"userspace_uprobe": re.compile(
+		_LOG_PREFIX + r"Starting userspace uprobe test with (\d+) runs$"
+	),
+}
+_SERVER_STARTED = {
+	"kernel_uprobe": re.compile(_LOG_PREFIX + r"Kernel uprobe server started successfully$"),
+	"userspace_uprobe": re.compile(_LOG_PREFIX + r"Server started successfully$"),
+}
+_SECTION_END = {
+	"kernel_uprobe": re.compile(_LOG_PREFIX + r"Kernel uprobe test completed with results:"),
+	"userspace_uprobe": re.compile(_LOG_PREFIX + r"Userspace uprobe test completed with results:"),
+}
+_RUN_RESULTS = re.compile(_LOG_PREFIX + r"Run (\d+) results: (\{.*\})$")
+# benchmark.py logs this when the probe server never printed "Successfully started!" in 10
+# seconds, and then measures the victim anyway, without the probes.
+_SERVER_TIMEOUT = "WARNING: Timeout waiting for server to start"
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,6 +222,46 @@ def _latest_syscall_results(
 	return name, check_read_file_text(_join(directory, name), executor=executor)
 
 
+def _uprobe_log_runs(log: str, environment: str) -> tuple[int, list[dict[str, object]]]:
+	"""Returns the run count that a side of the log announces and the results it logged per run.
+
+	Raises:
+		ValueError: The side's start, probe server or completion line is missing.
+	"""
+	lines = log.splitlines()
+	starts = [i for i, line in enumerate(lines) if _SECTION_START[environment].match(line)]
+	if len(starts) != 1:
+		raise ValueError(f"expected one start line for {environment}, found {len(starts)}")
+	start = starts[0]
+	match = _SECTION_START[environment].match(lines[start])
+	assert match is not None
+	announced = int(match.group(1))
+	ends = [
+		i for i, line in enumerate(lines) if i > start and _SECTION_END[environment].match(line)
+	]
+	if not ends:
+		raise ValueError(f"the {environment} side never logged its completion")
+	section = lines[start : ends[0]]
+	if not any(_SERVER_STARTED[environment].match(line) for line in section):
+		raise ValueError(
+			f"the {environment} probe server never logged that it started, so the "
+			"victim ran without its probes"
+		)
+	results: list[dict[str, object]] = []
+	for line in section:
+		run = _RUN_RESULTS.match(line)
+		if run is None:
+			continue
+		try:
+			parsed = ast.literal_eval(run.group(2))
+		except (ValueError, SyntaxError) as exc:
+			raise ValueError(f"run {run.group(1)} of {environment} has unreadable results") from exc
+		if not isinstance(parsed, dict):
+			raise ValueError(f"run {run.group(1)} of {environment} has unreadable results")
+		results.append(parsed)
+	return announced, results
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class UprobeResultsCheck(BaseCheck):
 	"""Requires kernel and bpftime samples for every Table 3 operation in benchmark-output.json."""
@@ -211,6 +276,57 @@ class UprobeResultsCheck(BaseCheck):
 		return CheckResult.success(
 			f"{runs} runs with kernel eBPF and bpftime samples for the {len(UPROBE_OPERATIONS)} "
 			"Table 3 uprobe operations, each matching its summary statistics"
+		)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class UprobeLogCheck(BaseCheck):
+	"""Requires the benchmark log of the run that wrote benchmark-output.json.
+
+	benchmark.py logs each victim run's results, so every raw sample in the JSON must appear in
+	the log in the same order. The log must also show that each side's probe server started,
+	since benchmark.py measures the victim without probes when it did not.
+	"""
+
+	log_path: OraclePath
+	results_path: OraclePath
+
+	def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
+		try:
+			log = check_read_file_text(self.log_path, executor=executor)
+			runs, observed = load_uprobe_results(
+				check_read_file_text(self.results_path, executor=executor)
+			)
+		except (OSError, RuntimeError, ValueError) as exc:
+			return CheckResult.failure(f"benchmark/uprobe: {exc}")
+		errors: list[str] = []
+		if _SERVER_TIMEOUT in log:
+			errors.append(f"the log says {_SERVER_TIMEOUT!r}")
+		for environment in _UPROBE_ENVIRONMENTS:
+			try:
+				announced, logged = _uprobe_log_runs(log, environment)
+			except ValueError as exc:
+				errors.append(str(exc))
+				continue
+			if announced != runs or len(logged) != runs:
+				errors.append(
+					f"{environment} announced {announced} runs and logged {len(logged)}, while "
+					f"benchmark-output.json has {runs}"
+				)
+				continue
+			for operation in UPROBE_OPERATIONS:
+				values = [run.get(operation) for run in logged if operation in run]
+				if tuple(values) != observed[environment][operation].values:
+					errors.append(
+						f"{environment}.{operation} samples in the JSON differ from the log, "
+						f"{list(observed[environment][operation].values)} against {values}"
+					)
+		if errors:
+			return CheckResult.failure(
+				"benchmark/uprobe/benchmark-logs.txt: " + "; ".join(errors[:_MAX_LISTED_ERRORS])
+			)
+		return CheckResult.success(
+			f"both probe servers started and all {runs} runs of each side match the JSON samples"
 		)
 
 
