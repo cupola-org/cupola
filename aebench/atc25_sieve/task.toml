@@ -2,8 +2,8 @@ id = "atc25_sieve"
 
 [goal]
 claim = "Sieve is a fault injection testing framework that can successfully detect fine-grained fail-slow hardware failure bugs in cloud systems by exploring synchronized and timeout-protected I/O operations."
-outputs = "The Sieve framework and ZooKeeper cluster build successfully within the Docker environment. The Sieve orchestrator engine runs, injects faults, and successfully reproduces the ZK-4 fail-slow bug, generating the 'differential observability' error in the system logs."
-variation = "n/a"
+outputs = "Sieve builds and instruments a three-node ZooKeeper cluster in Docker containers. In the ZK-4 reproduction (ZK-4836 in the paper), Sieve's injection controller delays DataTree.serialize on node 2 while it sends a snapshot to node 3, node 3's client then gets MarshallingError for getAcl /2 because the ACL is missing, and Sieve's log checker flags the error."
+variation = "The ZK-4 reproduction injects one fixed 15-second delay, so node 3 either fails getAcl /2 with MarshallingError or not, and its snapshot synchronization waits out the delay. Build times and the number of instrumented points depend on the machine and the ZooKeeper sources."
 
 [paper]
 title = "Understanding and Detecting Fail-Slow Hardware Failure Bugs in Cloud Systems"
