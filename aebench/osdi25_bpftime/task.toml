@@ -1,9 +1,9 @@
 id = "osdi25_bpftime"
 
 [goal]
-claim = "Build bpftime userspace eBPF runtime, run micro-benchmarks, and verify the published Table 3 kernel/userspace speedup ratios."
-outputs = "A 'make benchmark' build and the micro-benchmark results for the Table 3 operations from the artifact's benchmark scripts."
-variation = "Ratios vary with hardware and kernel version. per_cpu map operations are outside this task."
+claim = "Build the bpftime userspace eBPF runtime and run the uprobe and syscall microbenchmarks of Table 3, which show bpftime faster than kernel eBPF for uprobes, uretprobes, user memory reads and writes, and hash map updates and deletes, and slower for syscall tracepoints and hash map lookups."
+outputs = "benchmark/uprobe/benchmark-output.json and benchmark/uprobe/benchmark-logs.txt from benchmark/uprobe/benchmark.py, with kernel eBPF and bpftime samples for each Table 3 uprobe operation, and a syscall_benchmark_results JSON from benchmark/syscall/benchmark.py with native, kernel tracepoint and bpftime samples."
+variation = "Latencies and speedup factors depend on the CPU and the kernel version and can differ several fold from the paper's, while which side is faster for each operation stays the same. Array and per-CPU map operations, the embedded VM and the application benchmarks are outside this task."
 
 [paper]
 url = "https://www.usenix.org/system/files/osdi25-zheng-yusheng.pdf"
@@ -16,7 +16,12 @@ venue = "OSDI 2025"
 id = "osdi25_bpftime"
 
 [run.instructions]
-path = "README.md"
+path = "benchmark/README.md"
+required_evidence = [
+  "Run benchmark/uprobe/benchmark.py as root with its default 10 iterations and keep the benchmark/uprobe/benchmark-output.json and benchmark/uprobe/benchmark-logs.txt it writes.",
+  "Run benchmark/syscall/benchmark.py as root from the repository root and keep the benchmark/syscall/syscall_benchmark_results_<timestamp>.json of its last complete run as the newest such file in benchmark/syscall/.",
+  "Leave the compilers, cmake, the build directory build/ and the benchmark programs built by make in benchmark/, benchmark/uprobe/ and benchmark/syscall/ in place.",
+]
 
 [run.runtime]
 mode = "docker"
@@ -30,6 +35,12 @@ profile = "artifact-eval-v1"
 [run.artifact_requirements]
 docker = false
 compose = false
+
+[run.artifact_requirements.hardware]
+cpu_count = 4
+memory_gb = 16
+network = true
+notes = "Linux x86_64 with kernel eBPF, as benchmark/README.md asks. The kernel side needs a container with CAP_SYS_ADMIN, CAP_BPF and CAP_PERFMON (bpf_probe_write_user needs CAP_SYS_ADMIN) and the host's tracefs at /sys/kernel/tracing, and the syscall benchmark's bpftime side maps page zero, which needs CAP_SYS_RAWIO or vm.mmap_min_addr = 0."
 
 [oracle]
 expected_score = 4
@@ -45,4 +56,5 @@ experiment_runs = "task"
 source_type = "git"
 url = "https://github.com/eunomia-bpf/bpftime.git"
 ref = "8a359fc86438b8b3b0b58e38cff0b190c7e68893"
-notes = "OSDI'25. Must use 'make benchmark' not 'make release'."
+artifact_mode = "upstream"
+notes = "OSDI 2025. The Makefile's benchmark target configures the build for the microbenchmarks (LLVM JIT, LTO, probe read and write checks off)."
