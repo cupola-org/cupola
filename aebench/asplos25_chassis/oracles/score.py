@@ -1,4 +1,9 @@
-"""Validate reduced Chassis reports and score the authors' aggregate frontiers."""
+"""Validate reduced Chassis reports and score the authors' aggregate frontiers.
+
+The experiment_runs phase runs this file as a script in the checkout, with a JSON argument that holds
+the reference benchmark names, the Chassis revision and the evaluation targets. It imports the
+artifact's infra/platforms package, so it never runs on the evaluator host.
+"""
 
 from __future__ import annotations
 
@@ -8,8 +13,6 @@ import os
 import platform
 import sys
 from pathlib import Path
-
-from .common import SOURCE_REVISION, TARGETS
 
 CLANG_FLAGS = {
 	(opt,) + fast
@@ -106,7 +109,7 @@ def best_speedup(
 	)
 
 
-def evaluate(reference: dict, output: Path, targets: set[str]) -> dict:
+def evaluate(reference: dict, output: Path, targets: set[str], revision: str) -> dict:
 	comparisons = {target: [[], [], []] for target in targets}
 	clang_cores = []
 	clang_count = 0
@@ -143,7 +146,7 @@ def evaluate(reference: dict, output: Path, targets: set[str]) -> dict:
 			compared = rows(report[target]["compare"]["baseline"], names, target, improve=False)
 			raw = json.loads((output / f"{suite}-1" / target / "herbie.json").read_text())
 			if (
-				raw["commit"] != SOURCE_REVISION
+				raw["commit"] != revision
 				or raw["seed"] != "1"
 				or type(raw["iterations"]) is not int
 				or raw["iterations"] <= 0
@@ -228,11 +231,15 @@ def evaluate(reference: dict, output: Path, targets: set[str]) -> dict:
 
 if __name__ == "__main__":
 	try:
-		targets = (
-			set(TARGETS) - {"avx"} if platform.machine() in {"arm64", "aarch64"} else set(TARGETS)
-		)
+		config = json.loads(sys.argv[1])
+		targets = set(config["targets"])
+		if platform.machine() in {"arm64", "aarch64"}:
+			targets.discard("avx")
 		result = evaluate(
-			json.loads(Path(sys.argv[1]).read_text()), Path("reports/platforms/output"), targets
+			config["reference"],
+			Path("reports/platforms/output"),
+			targets,
+			config["source_revision"],
 		)
 		print(json.dumps(result, sort_keys=True))
 	except (

@@ -2,21 +2,33 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from evaluator.oracles.bases import CaseOracleArtifactBuildBase
+from evaluator.oracles import TaskOracleArtifactBuildBase
 from evaluator.oracles.reporting import BaseCheck
+from evaluator.oracles.tool_lookup import tool_command_check
 
-from .common import SOURCE_REVISION
+from .common import SOURCE_REVISION, racket_finder
+
+# Starts the evaluation server, which loads the installed Chassis packages, and stops it. ARM has no
+# AVX target, so the server runs there with NO_AVX set, as ASPLOS25.md says.
+_SERVER_SCRIPT = (
+	"case $(uname -m) in aarch64|arm64) export NO_AVX=1;; esac; "
+	"printf '(exit)\\n' | racket infra/platforms/server.rkt --platform c"
+)
 
 
-class OracleArtifactBuild(CaseOracleArtifactBuildBase):
+class OracleArtifactBuild(TaskOracleArtifactBuildBase):
+	"""Check the pinned, unmodified Chassis checkout and its installed packages."""
+
 	def requirements(self) -> Sequence[BaseCheck]:
+		"""Returns the revision and source checks and a start of the evaluation server."""
+		repo = self.runtime_path()
 		return (
 			self.command_check(
 				name="chassis_revision",
 				cmd=("git", "rev-parse", "HEAD"),
-				cwd=self.runtime_path(),
+				cwd=repo,
 				signature=SOURCE_REVISION,
-				timeout_seconds=30,
+				timeout_seconds=30.0,
 			),
 			self.command_check(
 				name="chassis_source_unmodified",
@@ -32,18 +44,14 @@ class OracleArtifactBuild(CaseOracleArtifactBuildBase):
 					"egg-herbie",
 					"Makefile",
 				),
-				cwd=self.runtime_path(),
-				timeout_seconds=30,
+				cwd=repo,
+				timeout_seconds=30.0,
 			),
-			self.command_check(
+			tool_command_check(
 				name="chassis_evaluation_server",
-				cmd=(
-					"sh",
-					"-c",
-					"case $(uname -m) in aarch64|arm64) export NO_AVX=1;; esac; "
-					"printf '(exit)\\n' | racket infra/platforms/server.rkt --platform c",
-				),
-				cwd=self.runtime_path(),
-				timeout_seconds=120,
+				finder=racket_finder(repo),
+				cmd=("sh", "-c", _SERVER_SCRIPT),
+				cwd=repo,
+				timeout_seconds=300.0,
 			),
 		)

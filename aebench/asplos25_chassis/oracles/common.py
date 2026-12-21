@@ -1,6 +1,18 @@
+from __future__ import annotations
+
+import dataclasses
+from collections.abc import Sequence
+
+from evaluator.oracles.checks import CommandCheck
+from evaluator.oracles.oracle_checks_runtime import OraclePath, RuntimeCheckExecutor
+from evaluator.oracles.reporting import BaseCheck, CheckResult
+from evaluator.oracles.tool_lookup import DEFAULT_PATH, ToolFinder, python_probe
+
 SOURCE_REVISION = "97c216c931dfc7590a0efd792583fe106d80756e"
+# The v2.0.2 tag of herbie-fp/herbie, which infra/platforms/baseline.py clones.
 BASELINE_REVISION = "4fb7f3e0fb78c49170187b9d865b935bf274cad9"
 
+# Each evaluation target and its target description under src/platforms.
 TARGETS = {
 	"arith": "arith",
 	"arith-fma": "arith-fma",
@@ -12,3 +24,60 @@ TARGETS = {
 	"vdt": "vdt",
 	"fdlibm": "fdlibm",
 }
+
+PYTHON_MODULES = ("numpy", "matplotlib", "scipy")
+PYTHON_MIN_VERSION = (3, 10, 0)
+
+
+def python_finder(workspace: OraclePath) -> ToolFinder:
+	"""Returns a finder for the python3 that imports the evaluation's plotting packages.
+
+	ASPLOS25.md installs them into a venv under .env in the checkout, which the lookup finds by its
+	pyvenv.cfg.
+	"""
+	return ToolFinder(
+		"python3",
+		workspace=workspace,
+		probe=python_probe(PYTHON_MODULES, min_version=PYTHON_MIN_VERSION[:2]),
+	)
+
+
+def racket_finder(workspace: OraclePath) -> ToolFinder:
+	"""Returns a finder for racket, which the official installer puts outside the default PATH."""
+	return ToolFinder(
+		"racket", workspace=workspace, extra_patterns=("/usr/racket/bin", "/opt/racket/bin")
+	)
+
+
+@dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
+class ToolsCommandCheck(BaseCheck):
+	"""Runs a command with the directories of several found tools first on PATH.
+
+	The evaluation scripts run python3 and start racket by name, so both must be on PATH. A first
+	argument equal to a tool's name becomes the executable that its finder found.
+	"""
+
+	finders: Sequence[ToolFinder]
+	inner: CommandCheck
+
+	def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
+		dirs: list[str] = []
+		notes: list[str] = []
+		cmd = tuple(self.inner.cmd)
+		for finder in self.finders:
+			location = finder.locate(executor)
+			if location is None:
+				return CheckResult.failure(finder.not_found_message(executor))
+			notes.append(location.describe())
+			if cmd[0] == finder.tool:
+				cmd = (location.executable, *cmd[1:])
+			if location.directory is not None and location.directory not in dirs:
+				dirs.append(location.directory)
+		env = dict(self.inner.env)
+		if dirs:
+			current = executor.read_env_var("PATH") or DEFAULT_PATH
+			env["PATH"] = executor.path_separator.join((*dirs, current))
+		result = dataclasses.replace(self.inner, cmd=cmd, env=env).check(executor)
+		note = "used " + ", ".join(notes)
+		message = f"{result.message} ({note})" if result.message else note
+		return dataclasses.replace(result, message=message)
