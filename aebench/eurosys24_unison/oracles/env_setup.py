@@ -5,6 +5,7 @@ from collections.abc import Sequence
 from evaluator.oracles.bases import TaskOracleEnvSetupBase
 from evaluator.oracles.checks import PathKind
 from evaluator.oracles.reporting import BaseCheck
+from evaluator.oracles.tool_lookup import ToolFinder, python_probe, tool_version_check
 
 from .consts import (
     CMAKE_MIN_VERSION,
@@ -24,16 +25,22 @@ class OracleEnvSetup(TaskOracleEnvSetupBase):
         """Checks the README toolchain versions and that the repo root holds README.md and the drivers
         in REQUIRED_SCRIPTS.
 
-        The minimum versions are in consts.py. The mpirun check is optional.
+        The minimum versions are in consts.py. The mpirun check is optional. python3 is the first
+        one of at least PYTHON_MIN_VERSION, on PATH or in a venv, as tool_lookup describes.
         """
         repo_root = find_repo_root(self.executor)
 
         checks: list[BaseCheck] = [
             # Version checks for every README software dependency that can be probed locally. These
             # are Python, g++ or clang, Git, CMake, and OpenMPI.
-            self.version_check(
+            tool_version_check(
                 name="python3_version",
-                cmd=("python3", "--version"),
+                finder=ToolFinder(
+                    "python3",
+                    workspace=repo_root,
+                    probe=python_probe((), min_version=PYTHON_MIN_VERSION[:2]),
+                ),
+                args=("--version",),
                 min_version=PYTHON_MIN_VERSION,
                 version_regex=r"Python\s+([0-9]+(?:\.[0-9]+){1,2})",
                 timeout_seconds=30.0,

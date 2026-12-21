@@ -61,7 +61,6 @@ SETUP_SH_PATH = "setup.sh"
 # clean, parseable --version get a VersionCheck with a minimum version.
 REQUIRED_BINARIES = {
 	"bash": (4, 0, 0),
-	"python3": (3, 0, 0),
 	"git": (2, 0, 0),
 	"gawk": (4, 0, 0),
 	"make": (4, 0, 0),
@@ -93,7 +92,9 @@ PRESENCE_ALTERNATIVES = {
 # as a path.
 TIME_BINARY_PATH = "/usr/bin/time"
 
-# Python modules that the harness, analysis, ml, and weather pipelines import.
+# The python3 that runs the harness, analysis, ml, and weather pipelines, and the modules they
+# import.
+PYTHON_MIN_VERSION = (3, 0, 0)
 REQUIRED_PY_MODULES = ("numpy", "sklearn", "matplotlib")
 
 # Oracle 4, experiment_runs, checks the outputs the agent saved into the workspace.

@@ -4,7 +4,7 @@ from collections.abc import Sequence
 
 from evaluator.oracles import TaskOracleEnvSetupBase, PathKind
 from evaluator.oracles.reporting import BaseCheck
-from evaluator.oracles.tool_lookup import ToolFinder, tool_version_check
+from evaluator.oracles.tool_lookup import ToolFinder, python_probe, tool_version_check
 
 from .consts import DAFNY_DIR
 
@@ -22,13 +22,18 @@ class OracleEnvSetup(TaskOracleEnvSetupBase):
 
 		python3 must be at least 3.6, dotnet at least 6, and java and javac at least 17. make must
 		be on PATH. The README, the local Dafny source and the basilisk and kondo directories must
-		exist. dotnet is also found in ~/.dotnet, where dotnet-install.sh puts it, as tool_lookup
-		describes.
+		exist. dotnet is also found in ~/.dotnet, where dotnet-install.sh puts it, and python3 is
+		the first one of at least 3.6, on PATH or in a venv, as tool_lookup describes.
 		"""
 		return (
-			self.version_check(
+			tool_version_check(
 				name="python3_version",
-				cmd=("python3", "--version"),
+				finder=ToolFinder(
+					"python3",
+					workspace=self.runtime_path(),
+					probe=python_probe((), min_version=_PYTHON_MIN_VERSION[:2]),
+				),
+				args=("--version",),
 				min_version=_PYTHON_MIN_VERSION,
 			),
 			tool_version_check(

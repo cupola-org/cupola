@@ -6,8 +6,11 @@ from evaluator.oracles.bases import TaskOracleEnvSetupBase
 from evaluator.oracles.checks import PathKind
 from evaluator.oracles.oracle_checks_runtime import OraclePath, RuntimePath
 from evaluator.oracles.reporting import BaseCheck
+from evaluator.oracles.tool_lookup import ToolFinder, python_probe, tool_version_check
 
 from .common import (
+	MIN_PYTHON,
+	REQUIRED_PACKAGES,
 	TOOL_LOOKUP_ENV,
 	TOOL_LOOKUP_MODES,
 	InvalidModeCheck,
@@ -90,10 +93,22 @@ class OracleEnvSetup(TaskOracleEnvSetupBase):
 			fallback_dirs=lookup.cargo_dirs() if mode == "relaxed" else (),
 		)
 
+		# The python3 that runs rtlrepair.py is the first one, on PATH or in a venv such as the
+		# README's venv, in which all of REQUIRED_PACKAGES import, as tool_lookup describes. The
+		# version check imports them too, so it fails when no python3 has them.
+		python = ToolFinder(
+			"python3",
+			workspace=self.runtime_path(),
+			probe=python_probe(REQUIRED_PACKAGES, min_version=MIN_PYTHON),
+		)
+		imports = ", ".join((*REQUIRED_PACKAGES, "sys"))
+		version_args = ("-B", "-c", f"import {imports}; print('Python', sys.version.split()[0])")
+
 		return (
-			self.version_check(
+			tool_version_check(
 				name="python3_version",
-				cmd=("python3", "--version"),
+				finder=python,
+				args=version_args,
 				min_version=(3, 10, 0),
 				timeout_seconds=10.0,
 			),
