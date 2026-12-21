@@ -31,14 +31,14 @@ uv run cupola init
 `cupola task validate` checks that a task has `task.toml`, `refs/` and `oracles/` and that they load, so run it before you run the task or debug its oracle. It takes a task id, as `cupola task list` prints it, or the path of a task directory:
 
 ```bash
-uv run cupola task validate osdi24_anvil
-uv run cupola task validate aebench/osdi24_anvil
+uv run cupola task validate osdi24_eet
+uv run cupola task validate aebench/osdi24_eet
 ```
 
 A valid task prints its directory:
 
 ```text
-Task is valid: /path/to/cupola/aebench/osdi24_anvil
+Task is valid: /path/to/cupola/aebench/osdi24_eet
 ```
 
 ## 4. Run just the oracle
@@ -82,9 +82,9 @@ After `--delete-image`, the error says instead that the image `was deleted after
 To score an artifact workspace that you prepared by hand, without running an agent:
 
 ```bash
-uv run cupola task oracle osdi24_anvil \
+uv run cupola task oracle osdi24_eet \
   --workspace-dir /path/to/artifact/workspace \
-  --output-dir /tmp/cupola-osdi24-anvil-oracle
+  --output-dir /tmp/cupola-osdi24-eet-oracle
 ```
 
 `--workspace-dir` points at the directory that holds what the artifact's setup, build, preparation and experiments produced. Without it, the oracle checks the task directory itself, which is useful only for simple smoke checks. Since these checks run on this machine, use `--run` to rescore a run in its saved image.
@@ -299,7 +299,7 @@ These commands do not appear in `--help`, but the CLI still accepts them, with a
 
 ```bash
 uv run cupola run
-uv run cupola task export osdi24_anvil --output /tmp/tasks.jsonl
+uv run cupola task export osdi24_eet --output /tmp/tasks.jsonl
 uv run cupola task summarize /tmp/task-output --output-dir /tmp/summary
 uv run cupola runtime run --input-file /tmp/tasks.jsonl
 ```
@@ -374,8 +374,8 @@ max_size_bytes = 10_737_418_240  # 10 GB
 When a task fails in a way you do not understand, validate it first, then run its oracle on a workspace you choose and list the files the oracle wrote:
 
 ```bash
-uv run cupola task validate osdi24_anvil
-uv run cupola task oracle osdi24_anvil \
+uv run cupola task validate osdi24_eet
+uv run cupola task oracle osdi24_eet \
   --workspace-dir /path/to/artifact/workspace \
   --output-dir /tmp/cupola-oracle-check
 find /tmp/cupola-oracle-check -maxdepth 2 -type f -print

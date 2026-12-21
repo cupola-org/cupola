@@ -58,9 +58,6 @@
     "eurosys25_wali": {
       "path": "aebench/eurosys25_wali"
     },
-    "osdi24_anvil": {
-      "path": "aebench/osdi24_anvil"
-    },
     "osdi24_eet": {
       "path": "aebench/osdi24_eet"
     },
@@ -75,9 +72,6 @@
     },
     "osdi25_basilisk": {
       "path": "aebench/osdi25_basilisk"
-    },
-    "sosp23_acto": {
-      "path": "aebench/sosp23_acto"
     },
     "sosp24_wasabi": {
       "path": "aebench/sosp24_wasabi"
