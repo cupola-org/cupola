@@ -173,7 +173,7 @@ One JSON object per line, and one line for each run written to this directory.
 | Field | What it means |
 | --- | --- |
 | `id` | the task ID |
-| `status` | `success` when the agent exited with code 0 and no step failed; `error` otherwise, including a run whose agent stopped on a usage limit after it finished the work, which `agent.failure` tells apart |
+| `status` | `success` when the agent exited with code 0, did not end waiting for a wakeup (`agent_waiting`) and no step failed; `error` otherwise, including a run whose agent stopped on a usage limit after it finished the work, which `agent.failure` tells apart |
 | `started_at` | when the agent started (UTC) |
 | `finished_at` | when the agent finished (UTC) |
 | `prepare_duration_ms` | time spent preparing the workspace, container and monitors, in milliseconds |
@@ -202,9 +202,9 @@ One JSON object per line, and one line for each run written to this directory.
 | `agent.reasoning_effort` | the reasoning effort; null for the default |
 | `agent.message_count` | the agent's turns, from `runner_output.log`: those the result events of Claude Code, DSH or ZCode report, or for Codex the number of its agent messages, which only approximate turns, so counts are not exactly comparable across agents; null for a raw log or when the log reports none, and 0 in older runs |
 | `agent.output` | the agent's last message in `runner_output.log`, at most 8000 characters with secrets redacted; empty for a raw log and in older runs |
-| `agent.failure` | why the agent exited with a nonzero code; null when it exited with code 0, and in older runs |
-| `agent.failure.cause` | `usage_limit` (the account's usage limit, quota or rate limit), `provider_capacity` (the provider was overloaded or the model at capacity), `safety_filter` (the provider refused or flagged the request, e.g. for cybersecurity risk), `agent_error` (another error the log reports), `timeout` (the time limit stopped the agent), or `unknown` (the log gives no reason) |
-| `agent.failure.message` | the provider's message from `runner_output.log`, such as Codex's last `turn.failed` or Claude Code's `result` with `is_error`, on one line, at most 300 characters with secrets redacted; a Claude Code `rate_limit_event` that did not allow the request gives `rate limit rejected` and when the limit resets; null when the log has none |
+| `agent.failure` | why the agent exited with a nonzero code, or why it stopped early with code 0 (`agent_waiting`); null for any other run that exited with code 0, and in older runs |
+| `agent.failure.cause` | `usage_limit` (the account's usage limit, quota or rate limit), `provider_capacity` (the provider was overloaded or the model at capacity), `safety_filter` (the provider refused or flagged the request, e.g. for cybersecurity risk), `agent_error` (another error the log reports), `timeout` (the time limit stopped the agent), `unknown` (the log gives no reason), or `agent_waiting` (the agent exited with code 0, but its last tool call before Claude Code's successful `result` scheduled a wakeup with `ScheduleWakeup` or `CronCreate`, which a `--print` run never delivers, so it stopped before it finished) |
+| `agent.failure.message` | the provider's message from `runner_output.log`, such as Codex's last `turn.failed` or Claude Code's `result` with `is_error`, on one line, at most 300 characters with secrets redacted; a Claude Code `rate_limit_event` that did not allow the request gives `rate limit rejected` and when the limit resets, and `agent_waiting` names the tool it called; null when the log has none |
 | `command_monitor` | a summary of the monitor directory; null when no monitor ran |
 | `command_monitor.run_token` | the monitor directory's name |
 | `command_monitor.trace_path` | the path of `commands.jsonl` |
@@ -240,7 +240,7 @@ One JSON object per line, and one line for each run written to this directory.
 | `command_monitor.file_events.raw_path` | the path of `file_events.raw.tsv` |
 | `command_monitor.file_events.events` | the number of file opens and program starts recorded |
 | `command_monitor.file_events.lost` | events the kernel dropped |
-| `error` | what went wrong in the run, e.g. `agent exited with code 1 (usage_limit): You've hit your usage limit...` when the agent failed; null when nothing did |
+| `error` | what went wrong in the run, e.g. `agent exited with code 1 (usage_limit): You've hit your usage limit...` when the agent failed, or `agent exited with code 0 (agent_waiting): ...` when it ended waiting for a wakeup; null when nothing did |
 
 Each part of `command_monitor` is null if its record is missing.
 
