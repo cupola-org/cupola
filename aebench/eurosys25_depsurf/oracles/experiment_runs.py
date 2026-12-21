@@ -5,6 +5,7 @@ from collections.abc import Sequence
 
 from evaluator.oracles.bases import TaskOracleExperimentRunsBase
 from evaluator.oracles.checks import PathKind
+from evaluator.oracles.freshness import WrittenDuringRunCheck, run_start
 from evaluator.oracles.reporting import BaseCheck
 
 from .consts import (
@@ -25,6 +26,7 @@ from .parsing import (
 	LatexTableCheck,
 	ProgramReportsCheck,
 	SrcTableProvenanceCheck,
+	SummaryTableProvenanceCheck,
 )
 
 
@@ -34,11 +36,14 @@ class OracleExperimentRuns(TaskOracleExperimentRunsBase):
 	def requirements(self) -> Sequence[BaseCheck]:
 		"""Returns the checks on the pickles, version dumps, figures and Tables 3 to 8.
 
-		The expected table cells and the list of analyzed programs come from TABLES_REF.
+		The expected table cells and the list of analyzed programs come from TABLES_REF. The
+		pickles, figures and tables must also have been written during the run.
 		"""
 		refs = json.loads(self.read_text(self.ref_path(TABLES_REF)))
 		tables = self.workspace_path(*TABLES_DIR)
+		figures = self.workspace_path(*FIGURES_DIR)
 		output = self.workspace_path(*OUTPUT_DIR)
+		started_at = run_start(self.context)
 
 		checks: list[BaseCheck] = []
 
@@ -62,8 +67,8 @@ class OracleExperimentRuns(TaskOracleExperimentRunsBase):
 				)
 			)
 
-		# Figures are checked for existence and a PDF header only, since their data is in the
-		# pickles.
+		# Figures are checked for a PDF header here and for freshness below, since their data is in
+		# the pickles.
 		for name, filename in FIGURE_FILES.items():
 			checks.append(
 				self.command_check(
@@ -114,6 +119,31 @@ class OracleExperimentRuns(TaskOracleExperimentRunsBase):
 				programs=refs["programs"],
 				table_path=tables / TABLE_FILES["table7_bcc"],
 			)
+		)
+
+		checks.append(
+			SummaryTableProvenanceCheck(
+				name="table8_matches_bcc_table",
+				path=tables / TABLE_FILES["table8_summary"],
+				bcc_path=tables / TABLE_FILES["table7_bcc"],
+			)
+		)
+
+		# Freshness. The notebooks rewrite every pickle, figure and table, so each must have been
+		# written during the run.
+		written = [
+			*((f"output/{name}", output / name) for name in PKL_FILES),
+			*((f"paper/figs/{name}", figures / name) for name in FIGURE_FILES.values()),
+			*((f"paper/tabs/{name}", tables / name) for name in TABLE_FILES.values()),
+		]
+		checks.extend(
+			WrittenDuringRunCheck(
+				name=f"{label.replace('/', '_').replace('.', '_')}_written_during_run",
+				label=label,
+				path=path,
+				started_at=started_at,
+			)
+			for label, path in written
 		)
 
 		return checks

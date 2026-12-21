@@ -1,5 +1,5 @@
 {
- "source": "Saved outputs of the table cells in DepSurf's notebooks at e877bd88d6b27fcf51fa0f5de921b5c13de1dc3d; each row is a table body row with LaTeX formatting removed (see parsing.normalize_cell).",
+ "source": "Saved outputs of the table cells in DepSurf's notebooks at e877bd88d6b27fcf51fa0f5de921b5c13de1dc3d; each row is a table body row with LaTeX formatting removed (see parsing.normalize_cell). A cell given as a list accepts any of its values, since a build of the BCC commit the artifact pins gives readahead no struct or field dependencies while the saved outputs show them, which changes four cells of bcc.tex and eight of summary.tex.",
  "tables": {
   "src.tex": {
    "notebook": "35_src.ipynb",
@@ -895,10 +895,22 @@
      "3",
      "1",
      "1",
-     "2",
-     "1",
-     "1",
-     "1",
+     [
+      "2",
+      "-"
+     ],
+     [
+      "1",
+      "-"
+     ],
+     [
+      "1",
+      "-"
+     ],
+     [
+      "1",
+      "-"
+     ],
      "-",
      "-",
      "-",
@@ -1864,29 +1876,53 @@
     [
      "Struct",
      "$\\Sigma$",
-     "43",
-     "135",
+     [
+      "43",
+      "42"
+     ],
+     [
+      "135",
+      "133"
+     ],
      "-"
     ],
     [
      "Struct",
      "$\\varnothing$",
-     "13",
-     "31",
+     [
+      "13",
+      "12"
+     ],
+     [
+      "31",
+      "30"
+     ],
      "\\bccissue4340, \\bccissue4339"
     ],
     [
      "Field",
      "$\\Sigma$",
-     "43",
-     "342",
+     [
+      "43",
+      "42"
+     ],
+     [
+      "342",
+      "341"
+     ],
      "-"
     ],
     [
      "Field",
      "$\\varnothing$",
-     "22",
-     "102",
+     [
+      "22",
+      "21"
+     ],
+     [
+      "102",
+      "101"
+     ],
      "\\bccissue1384, \\bccissue3612, \\bccissue3647, \\bccissue3650, \\bccissue3658, \\bccissue3672"
     ],
     [
