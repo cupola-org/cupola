@@ -20,6 +20,7 @@ path = "README.md"
 required_evidence = [
   "Run test_scripts/<family>_no_storage_compare.py and test_scripts/<family>_storage_compare.py for qaoa_regular3 (30 qubits, instance i0), qsim_rand_0.3 (10 qubits, instance i0), qft (18 qubits), vqe (30 qubits), and bv (14 qubits), so that each writes data/<script>.txt.",
   "Save the complete stdout and stderr of each script run as logs/<script>.log.",
+  "Leave the Python environment the scripts ran with in place, and mvqc.py, enola.py, placer/, router/ and scheduler/ as the checkout has them.",
 ]
 
 [run.prompt]
