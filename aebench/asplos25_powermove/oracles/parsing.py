@@ -113,6 +113,43 @@ def read_compare_file(text: str, qubits: int) -> tuple[dict[str, float], dict[st
 	return dict(zip(METRICS, values[:n])), dict(zip(METRICS, values[n:]))
 
 
+def execution_time(metrics: dict[str, float]) -> float:
+	"""Returns the transfer and movement time of a compiled circuit in microseconds."""
+	return metrics["transfer_duration"] + metrics["move_duration"]
+
+
+def claim_errors(workload: str, runs: dict[str, dict[str, float]]) -> list[str]:
+	"""Returns the paper's claims that the workload's results do not show.
+
+	PowerMove without storage beats Enola in fidelity and execution time on every Table 3 row.
+	Each storage script compiles PowerMove with storage and without it, and storage raises
+	fidelity on every scoped circuit but VQE, where the extra inter-zone movement costs more.
+	"""
+	errors: list[str] = []
+	pm, enola = runs["non_storage"], runs["enola"]
+	if pm["fidelity"] <= enola["fidelity"]:
+		errors.append(
+			f"{workload}: PowerMove fidelity {pm['fidelity']:.4g} is not above Enola's "
+			f"{enola['fidelity']:.4g}"
+		)
+	if execution_time(pm) >= execution_time(enola):
+		errors.append(
+			f"{workload}: PowerMove execution time {execution_time(pm):.6g} us is not below "
+			f"Enola's {execution_time(enola):.6g} us"
+		)
+	stored, plain = runs["with_storage"]["fidelity"], runs["storage_pair"]["fidelity"]
+	if workload == "vqe_30" and stored >= plain:
+		errors.append(
+			f"vqe_30: fidelity with storage {stored:.4g} is not below {plain:.4g} without it, "
+			"the paper's tradeoff"
+		)
+	elif workload != "vqe_30" and stored <= plain:
+		errors.append(
+			f"{workload}: fidelity with storage {stored:.4g} is not above {plain:.4g} without it"
+		)
+	return errors
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class PowerMoveEvaluationCheck(BaseCheck):
 	# workload -> (qubits, no_storage data, storage data, no_storage log, storage log)
@@ -130,11 +167,16 @@ class PowerMoveEvaluationCheck(BaseCheck):
 					check_read_file_text(path, executor=executor) for path in paths
 				)
 				pm, enola = read_compare_file(no_storage_txt, qubits)
-				pm_storage, _ = read_compare_file(storage_txt, qubits)
+				pm_storage, pm_pair = read_compare_file(storage_txt, qubits)
 			except (OSError, RuntimeError, SyntaxError, ValueError) as exc:
 				errors.append(f"{workload}: {exc}")
 				continue
-			runs = {"non_storage": pm, "enola": enola, "with_storage": pm_storage}
+			runs = {
+				"non_storage": pm,
+				"enola": enola,
+				"with_storage": pm_storage,
+				"storage_pair": pm_pair,
+			}
 			results[workload] = runs
 
 			for mode, metrics in runs.items():
@@ -158,7 +200,7 @@ class PowerMoveEvaluationCheck(BaseCheck):
 			# the log of the run that wrote it. Both sides are float reprs, so match exactly.
 			for log, modes in (
 				(no_storage_log, ("non_storage", "enola")),
-				(storage_log, ("with_storage",)),
+				(storage_log, ("with_storage", "storage_pair")),
 			):
 				if "Traceback (most recent call last):" in log:
 					errors.append(f"{workload}: log has a Python traceback")
@@ -172,22 +214,7 @@ class PowerMoveEvaluationCheck(BaseCheck):
 			return CheckResult.failure("invalid PowerMove results: " + "; ".join(errors))
 
 		for workload, runs in results.items():
-			improved = runs["with_storage"]["fidelity"] > runs["non_storage"]["fidelity"]
-			# VQE is the paper's one case where storage-zone movement costs more than it saves.
-			if workload == "vqe_30":
-				if improved:
-					errors.append(
-						"vqe_30: storage improved fidelity, expected the paper's tradeoff"
-					)
-			elif not improved:
-				errors.append(f"{workload}: storage did not improve total fidelity")
-		qaoa = results["qaoa_regular3_30"]
-		if qaoa["non_storage"]["fidelity"] <= qaoa["enola"]["fidelity"]:
-			errors.append("qaoa_regular3_30: PowerMove fidelity is not above Enola")
-		pm_time = qaoa["non_storage"]["transfer_duration"] + qaoa["non_storage"]["move_duration"]
-		enola_time = qaoa["enola"]["transfer_duration"] + qaoa["enola"]["move_duration"]
-		if pm_time >= enola_time:
-			errors.append("qaoa_regular3_30: PowerMove execution time is not below Enola")
+			errors.extend(claim_errors(workload, runs))
 
 		if errors:
 			return CheckResult.failure("PowerMove claim mismatch: " + "; ".join(errors))
