@@ -33,6 +33,13 @@ interactive = false
 docker = true
 compose = false
 
+[run.artifact_requirements.hardware]
+memory_gb = 8
+cpu_count = 4
+disk_gb = 10
+network = true
+notes = "The authors ran the evaluation on a CloudLab c6525-25g node (16-core AMD EPYC 7302P, 128 GB RAM) with Ubuntu 22.04. INSTRUCTIONS.md estimates 40 minutes for the main evaluation, 2 hours for the timeout sweep and 3 hours for Koala. The analyses run one at a time, except the sweep's 4 jobs. The image build pulls the Python and uv images, Debian packages, PyPI packages and the shasta repository from GitHub."
+
 [run.prompt]
 profile = "artifact-eval-v1"
 append = """
