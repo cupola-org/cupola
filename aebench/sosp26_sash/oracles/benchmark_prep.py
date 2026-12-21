@@ -1,26 +1,50 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
-from pathlib import PurePosixPath
 
-from evaluator.oracles import TaskOracleBenchmarkPrepBase, PathKind
+from evaluator.oracles import TaskOracleBenchmarkPrepBase
 from evaluator.oracles.reporting import BaseCheck
 
-from .common import KOALA_CSV, MAIN_CSV, load_ref_rows
+from .checks import BenchmarkSetCheck, InputsUnchangedCheck
+from .common import (
+	BENCHMARK_INPUTS_REF,
+	KOALA_CSV,
+	MAIN_CSV,
+	RESULTS_DIR,
+	SWEEP_MODES,
+	SWEEP_TIMEOUTS,
+	load_ref_rows,
+	sweep_csv,
+)
 
 
 class OracleBenchmarkPrep(TaskOracleBenchmarkPrepBase):
-	"""The benchmark suites and their ground truth are present in the checkout."""
+	"""The run analyzed the full, unchanged benchmark sets.
+
+	The benchmarks ship with the checkout, so the work of this phase is choosing the full sets
+	of INSTRUCTIONS.md's Results Reproduced over its quick runs, which the result CSVs show.
+	"""
 
 	def requirements(self) -> Sequence[BaseCheck]:
-		main = load_ref_rows(self.ref_path(), MAIN_CSV)
-		koala = load_ref_rows(self.ref_path(), KOALA_CSV)
-		ground_truth = sorted(
-			str(PurePosixPath(key).parent / "info.yaml")
-			for key, row in main.items()
-			if row["kind"] == "buggy"
-		)
-		return tuple(
-			self.path_check(name=key, path=self.workspace_path(key), kind=PathKind.FILE)
-			for key in [*sorted(main), *ground_truth, *sorted(koala)]
+		inputs = json.loads(self.ref_path(BENCHMARK_INPUTS_REF).read_text(encoding="utf-8"))
+
+		def benchmark_set(label: str, rels: Sequence[str]) -> BenchmarkSetCheck:
+			return BenchmarkSetCheck(
+				name=f"{label.replace(' ', '_')}_benchmarks",
+				label=label,
+				paths={rel: self.workspace_path(RESULTS_DIR, rel) for rel in rels},
+				expected={rel: frozenset(load_ref_rows(self.ref_path(), rel)) for rel in rels},
+			)
+
+		sweep = [sweep_csv(t, mode) for t in SWEEP_TIMEOUTS for mode in SWEEP_MODES]
+		return (
+			InputsUnchangedCheck(
+				name="benchmark_inputs_unchanged",
+				root=self.workspace_path(),
+				expected=inputs["sha256"],
+			),
+			benchmark_set("main eval", [MAIN_CSV]),
+			benchmark_set("timeout sweep", sweep),
+			benchmark_set("koala", [KOALA_CSV]),
 		)

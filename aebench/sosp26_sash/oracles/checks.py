@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import csv
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
+from evaluator.oracles.freshness import read_sha256
 from evaluator.oracles.oracle_checks_runtime import OraclePath, RuntimeCheckExecutor
 from evaluator.oracles.reporting import BaseCheck, Check, CheckResult
 from evaluator.oracles.tool_lookup import ToolFinder
+
+from .common import parse_rows
 
 # Runs the `sash` entry point of pyproject.toml without installing it.
 _RUN_SASH = "import sys; sys.argv[0] = 'sash'; from sash.main import cli_main; cli_main()"
@@ -167,3 +171,93 @@ def image_built_during_run(
 	"""
 	inner = ImageTaggedDuringRunCheck(name=name, image=image, started_at=started_at)
 	return Check(name=name, fn=lambda _executor: inner.check(host()))
+
+
+def _listed(names: Sequence[str]) -> str:
+	return ", ".join(names[:5]) + (", ..." if len(names) > 5 else "")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class InputsUnchangedCheck(BaseCheck):
+	"""Requires that the benchmark scripts and their ground truth equal the pinned checkout's.
+
+	scripts/evaluation.py scores each program against the expected warnings of its info.yaml, so an
+	edited info.yaml or script changes the result without changing SaSh.
+
+	Attributes:
+		root: The repository root the paths are relative to.
+		expected: The SHA-256 of each input, keyed by its path under root.
+	"""
+
+	root: OraclePath
+	expected: Mapping[str, str]
+
+	def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
+		"""Hashes the inputs and lists the missing and changed ones."""
+		try:
+			digests = read_sha256(self.root, sorted(self.expected), executor)
+		except OSError as exc:
+			return CheckResult.failure(str(exc))
+		missing = sorted(rel for rel in self.expected if rel not in digests)
+		changed = sorted(rel for rel, digest in digests.items() if digest != self.expected[rel])
+		if missing or changed:
+			parts = []
+			if missing:
+				parts.append(f"{len(missing)} missing ({_listed(missing)})")
+			if changed:
+				parts.append(f"{len(changed)} changed ({_listed(changed)})")
+			return CheckResult.failure(
+				f"of the {len(self.expected)} benchmark inputs of the pinned checkout, "
+				+ " and ".join(parts)
+			)
+		return CheckResult.success(
+			f"all {len(self.expected)} benchmark inputs equal the pinned checkout's"
+		)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class BenchmarkSetCheck(BaseCheck):
+	"""Requires that result CSVs list exactly the benchmarks of the full evaluation.
+
+	The quick runs of INSTRUCTIONS.md analyze fewer timeouts or leave out the Koala harness
+	scripts, and the -O option of scripts/evaluation.py filters programs, so a CSV of such a run
+	misses rows or whole files.
+
+	Attributes:
+		label: What the CSVs hold, for the messages.
+		paths: The CSV of each output, keyed by its path under results/.
+		expected: The benchmark paths each CSV lists, keyed like paths.
+	"""
+
+	label: str
+	paths: Mapping[str, OraclePath]
+	expected: Mapping[str, frozenset[str]]
+
+	def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
+		"""Reads each CSV and compares its benchmarks with the expected ones."""
+		problems: list[str] = []
+		for rel, path in self.paths.items():
+			try:
+				rows = parse_rows(executor.read_file_text(path))
+			except FileNotFoundError:
+				problems.append(f"results/{rel} is missing")
+				continue
+			except (OSError, ValueError, csv.Error) as exc:
+				problems.append(f"results/{rel} cannot be read ({exc})")
+				continue
+			want = self.expected[rel]
+			missing = sorted(want - rows.keys())
+			extra = sorted(rows.keys() - want)
+			if missing:
+				problems.append(f"results/{rel} lacks {len(missing)} ({_listed(missing)})")
+			if extra:
+				problems.append(f"results/{rel} has {len(extra)} unknown ({_listed(extra)})")
+		count = sum(len(want) for want in self.expected.values())
+		if problems:
+			return CheckResult.failure(
+				f"{self.label}: {len(problems)} of {len(self.paths)} CSV(s) differ from the full "
+				f"benchmark set, " + "; ".join(problems[:6])
+			)
+		return CheckResult.success(
+			f"{self.label}: {len(self.paths)} CSV(s) list all {count} expected rows"
+		)
