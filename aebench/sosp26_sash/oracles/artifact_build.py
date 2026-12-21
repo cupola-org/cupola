@@ -1,62 +1,53 @@
 from __future__ import annotations
 
-import json
 from collections.abc import Sequence
 
 from evaluator.oracles import TaskOracleArtifactBuildBase
-from evaluator.oracles.oracle_checks_runtime import RuntimeCheckExecutor, run_check_process_capture
-from evaluator.oracles.reporting import BaseCheck, Check, CheckResult
+from evaluator.oracles.freshness import run_start
+from evaluator.oracles.reporting import BaseCheck
 
-from .common import MAIN_CSV, MWE_DIR, load_ref_rows
-
-# The dev image (`docker build --target dev -t sash .`) holds SaSh's
-# dependencies in /app/.venv but not the project itself: INSTRUCTIONS.md mounts
-# the checkout at /app. The oracle target mounts the workspace at /workspace
-# instead, so import SaSh from its sources there. This runs the analyzer without
-# writing to the workspace (no `uv run` / `uv tool install`).
-_PYTHON = "/app/.venv/bin/python"
-_ENV = {"PYTHONPATH": "src", "PYTHONDONTWRITEBYTECODE": "1"}
-
-# `sash` exits 1 whenever it reports issues, so drive cli_main directly, use the
-# JSON formatter (no ANSI colors), and decide pass/fail on the report contents.
-_RUN_SASH = "from sash.main import cli_main; cli_main()"
+from .checks import MinimalExampleCheck, image_built_during_run
+from .common import IMAGE, MWE_DIR, image_python
 
 
 class OracleArtifactBuild(TaskOracleArtifactBuildBase):
-	"""Inside the agent-built `sash` image, SaSh runs and reproduces the minimal example."""
+	"""SaSh from the checkout runs in the sash image and reproduces the minimal example.
 
-	def _mwe(self, name: str, script: str) -> BaseCheck:
-		path = self.workspace_path(MWE_DIR, script)
-		src = self.workspace_path("src")
-		reference = load_ref_rows(self.ref_path(), MAIN_CSV)[f"{MWE_DIR}/{script}"]
-		expected = sorted(r for r in reference["actual_results"].split(";") if r)
-
-		def run(executor: RuntimeCheckExecutor) -> CheckResult:
-			proc = run_check_process_capture(
-				cmd=(_PYTHON, "-c", _RUN_SASH, "--json", str(executor.resolve_path(path))),
-				cwd=None,
-				env={**_ENV, "PYTHONPATH": str(executor.resolve_path(src))},
-				timeout_seconds=600.0,
-				executor=executor,
-			)
-			issues = json.loads(proc.stdout)["issues"]
-			reported = sorted({f"L{i['line']}:{i['code']}" for i in issues})
-			message = f"{script}: reported {reported}, reference {expected}"
-			if reported != expected:
-				return CheckResult.failure(message, stdout=proc.stdout, stderr=proc.stderr)
-			return CheckResult.success(message)
-
-		return Check(name=name, fn=run)
+	The dev image holds SaSh's dependencies but not SaSh itself, which INSTRUCTIONS.md installs
+	from the checkout mounted at /app. The phase runs in the image with the workspace mounted at
+	/workspace instead, and imports SaSh from its src directory there.
+	"""
 
 	def requirements(self) -> Sequence[BaseCheck]:
+		python = image_python(self.runtime_path())
+		src = self.runtime_path("src")
 		return (
-			self.command_check(
-				name="python_deps_importable",
-				cmd=(_PYTHON, "-c", "import z3, libdash, shasta, pash_annotations"),
-				timeout_seconds=120.0,
+			# The image the checks below run in must come from this run, not an earlier one.
+			image_built_during_run(
+				name="sash_image_built_during_run",
+				image=IMAGE,
+				started_at=run_start(self.context),
+				host=lambda: self.executor_for("local"),
 			),
-			# Artifact Functional: the buggy script warns about moving a deleted path...
-			self._mwe("mwe_buggy_matches_reference", "posix.sh"),
-			# ...and the fixed version no longer does.
-			self._mwe("mwe_fixed_matches_reference", "fixed.sh"),
+			# Artifact Functional in INSTRUCTIONS.md, the buggy script moves a path that the
+			# previous loop iteration deleted...
+			MinimalExampleCheck(
+				name="mwe_buggy_warns",
+				python=python,
+				src=src,
+				script=self.runtime_path(MWE_DIR, "posix.sh"),
+				line=9,
+				command="mv",
+				expect_warning=True,
+			),
+			# ...and the fixed script no longer does.
+			MinimalExampleCheck(
+				name="mwe_fixed_does_not_warn",
+				python=python,
+				src=src,
+				script=self.runtime_path(MWE_DIR, "fixed.sh"),
+				line=9,
+				command="mv",
+				expect_warning=False,
+			),
 		)

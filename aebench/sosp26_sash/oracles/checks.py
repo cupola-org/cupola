@@ -8,8 +8,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from evaluator.oracles.oracle_checks_runtime import RuntimeCheckExecutor
+from evaluator.oracles.oracle_checks_runtime import OraclePath, RuntimeCheckExecutor
 from evaluator.oracles.reporting import BaseCheck, Check, CheckResult
+from evaluator.oracles.tool_lookup import ToolFinder
+
+# Runs the `sash` entry point of pyproject.toml without installing it.
+_RUN_SASH = "import sys; sys.argv[0] = 'sash'; from sash.main import cli_main; cli_main()"
 
 # docker image inspect prints times in RFC 3339 with nanoseconds, which datetime cannot parse.
 _DOCKER_TIME = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d+)?(Z|[+-]\d{2}:\d{2})$")
@@ -82,6 +86,71 @@ class ImageTaggedDuringRunCheck(BaseCheck):
 		return CheckResult.success(
 			f"image {self.image}: tagged at {tagged.isoformat()}, during the run"
 		)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class MinimalExampleCheck(BaseCheck):
+	"""Runs SaSh from the checkout on one script of the minimal example and looks for a warning.
+
+	INSTRUCTIONS.md runs `sash` on sf-access_del_resource, where posix.sh warns that a command
+	moves a path that an earlier loop iteration deleted, and fixed.sh does not. The check runs
+	SaSh's cli_main with the python3 that python finds and the checkout's src on PYTHONPATH, so it
+	writes nothing to the workspace. sash exits 1 whenever it reports issues, so the check reads
+	its JSON report instead of the exit code.
+
+	Attributes:
+		python: Finds the python3 that imports SaSh's dependencies.
+		src: The checkout's src directory.
+		script: The script SaSh analyzes.
+		line: The line of the warning.
+		command: The command the warning names, as in "Command 'mv' expects ...".
+		expect_warning: Whether the warning should be there (posix.sh) or not (fixed.sh).
+	"""
+
+	python: ToolFinder
+	src: OraclePath
+	script: OraclePath
+	line: int
+	command: str
+	expect_warning: bool
+
+	def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
+		"""Runs SaSh and compares its warnings at the line with the expectation."""
+		location = self.python.locate(executor)
+		if location is None:
+			return CheckResult.failure(self.python.not_found_message(executor))
+		script = executor.resolve_path(self.script)
+		proc = executor.run_process_capture(
+			cmd=(location.executable, "-B", "-c", _RUN_SASH, "--json", str(script)),
+			cwd=None,
+			env={"PYTHONPATH": str(executor.resolve_path(self.src))},
+			timeout_seconds=600.0,
+		)
+		try:
+			issues = json.loads(proc.stdout)["issues"]
+		except (json.JSONDecodeError, KeyError, TypeError):
+			tail = (proc.stderr.strip() or proc.stdout.strip())[-400:]
+			return CheckResult.failure(
+				f"sash on {script} printed no JSON report (rc={proc.returncode}), {tail}"
+			)
+		prefix = f"Command '{self.command}'"
+		found = [
+			issue
+			for issue in issues
+			if issue.get("line") == self.line and str(issue.get("message", "")).startswith(prefix)
+		]
+		warnings = sorted(
+			{(int(issue.get("line") or 0), str(issue.get("code"))) for issue in issues}
+		)
+		lines = [f"L{line}:{code}" for line, code in warnings]
+		seen = "reports" if found else "does not report"
+		message = (
+			f"sash {seen} the {self.command} warning at line {self.line} of {script} "
+			f"(all warnings {lines}, used {location.describe()})"
+		)
+		if bool(found) != self.expect_warning:
+			return CheckResult.failure(message)
+		return CheckResult.success(message)
 
 
 def image_built_during_run(
