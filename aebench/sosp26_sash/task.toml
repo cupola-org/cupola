@@ -1,9 +1,9 @@
 id = "sosp26_sash"
 
-[case_brief]
-core_claim = "Build the SaSh symbolic-execution shell analyzer in its Docker dev image and reproduce the paper's full evaluation: bug detection on the 61 buggy programs, their fixed versions, and the buggy variants (Fig. 10, §7.1-7.2); the 1-100s timeout sweep across the three engine configurations (Fig. 11, §7.3); and the Koala full-exploration runtime study with a 15-minute cap (inline CDF, §7.3)."
-acceptable_evidence = "scripts/eval.sh (all experiments, default full-size parameters) leaves results/main-eval/results_t60.csv, the 33 results/timeout-sweep/results_t{1,10,...,100}_{no_opts,smart_forking,dfs_on}.csv files, results/koala-eval/results_t900.csv, and the three figures. Main eval: >= 95% of programs agree with the reference run's detected_all verdict and each kind (buggy, buggy_variant, fixed) keeps >= 95% of the reference's correct count. Sweep: every config/timeout keeps >= 95% of the reference's detected buggy programs, and full SaSh (dfs_on) >= optimistic forking (smart_forking) >= base symbolic execution (no_opts) in total detections, with dfs_on > no_opts at every timeout. Koala: >= 95% of scripts agree with the reference's completed/timed-out/crashed status and >= 95% of the reference's completed analyses complete."
-allowed_tolerance = "Analysis times are hardware-dependent and not compared directly. Timeout-bound programs may flip verdicts, so every comparison allows a 5% margin against a reference full run on a Chameleon node (sash sosp26-ae 8987df4). Results must be produced by this run, not copied from results/precomputed."
+[goal]
+claim = "Build SaSh, the symbolic-execution analyzer for shell programs, in its Docker dev image and rerun the paper's evaluation. SaSh detects the documented bugs of 61 real buggy programs and of their syntactic variants, and stops warning about each bug once it is fixed (Fig. 10, §7.1 and §7.2). Optimistic forking and then risk-directed exploration each add detections under time budgets from 1 to 100 seconds (Fig. 11, §7.3), and SaSh fully analyzes most of the Koala programs within a second and all but a few within 15 minutes (§7.3)."
+outputs = "scripts/eval.sh with its default parameters, as INSTRUCTIONS.md runs it under Results Reproduced, writes results/main-eval/results_t60.csv for the buggy programs, their fixed versions and the variants, the 33 CSVs results/timeout-sweep/results_t<timeout>_<config>.csv for the timeouts 1, 10, 20, ..., 100 seconds and the configurations no_opts, smart_forking and dfs_on, results/koala-eval/results_t900.csv for the Koala scripts, and the figures main-eval.png, timeout-sweep.png and koala.png in results/figures."
+variation = "Analysis times depend on the hardware. An analysis that reaches its time budget can find a bug on one machine and miss it on another, so detection counts differ by a few programs between machines, most for the short budgets of the timeout sweep, and a few Koala scripts finish just under or just over 15 minutes. The pinned commit holds 112 documented bugs in the 61 programs and 40 bugs in 20 variants, where the paper counts 116 and 42 in 19, and the Koala run analyzes 270 scripts, its 119 programs and their harness scripts."
 
 [paper]
 url = "https://dl.acm.org/doi/pdf/10.1145/3830418.3843861"
@@ -45,8 +45,6 @@ SAFETY NOTE:
 
 [oracle]
 expected_score = 4
-phases = ["env_setup", "artifact_build", "benchmark_prep", "experiment_runs"]
-score_mode = "phase_count"
 placeholder = false
 
 [oracle.targets.sash]
