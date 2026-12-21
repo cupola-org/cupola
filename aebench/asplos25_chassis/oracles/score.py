@@ -286,13 +286,14 @@ def evaluate(reference: dict, output: Path, targets: set[str], revision: str) ->
 				}
 			)
 		)
+	# One call starts one Chassis server for every frontier, which takes a while to load.
+	compared_targets = sorted(set(comparisons) - set(excluded))
+	groups = [group for target in compared_targets for group in comparisons[target]]
+	*target_frontiers, clang_frontier = frontiers([*groups, clang_cores])
 	results = {}
-	for target, groups in sorted(comparisons.items()):
-		if target in excluded:
-			continue
-		chassis, supported, desugared = frontiers(groups)
+	for index, target in enumerate(compared_targets):
+		chassis, supported, desugared = target_frontiers[3 * index : 3 * index + 3]
 		results[target] = best_speedup(chassis, supported + desugared)
-	(clang_frontier,) = frontiers([clang_cores])
 	clang_speedup = best_speedup(clang_frontier, [tuple(p) for p in clang_baselines.values()])
 	summary = {
 		"benchmarks": benchmarks,

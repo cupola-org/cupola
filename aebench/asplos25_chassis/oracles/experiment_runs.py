@@ -20,8 +20,8 @@ from .common import (
 	racket_finder,
 )
 
-# Enough for the Pareto helper to combine the frontiers of every target in one Racket server.
-_SCORE_TIMEOUT_SECONDS = 900.0
+# Room for the Chassis server to load and combine the frontiers of every target in one call.
+_SCORE_TIMEOUT_SECONDS = 1800.0
 
 FIGURES = ("c-pareto.png", "baseline-pareto.png", "baseline-pareto2.png", "cost-vs-time.png")
 
