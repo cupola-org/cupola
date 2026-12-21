@@ -44,11 +44,11 @@ def _detected(row: dict[str, str] | None) -> bool | None:
 
 
 def _budget_agreement(reference: Rows, label: str, kind: str | None = None):
-	"""Compares detections with the reference run, apart from the analyses that hit the budget.
+	"""Compares detections with the reference run, by program where its analyses completed.
 
 	An analysis that completes within its time budget gives the same warnings on every machine,
 	so its detected_all verdict must match the reference run's, but for COMPLETED_SLACK of the
-	programs (at least one). An analysis that reaches the budget finds what it reached in time,
+	programs, and at least one. An analysis that reaches the budget finds what it reached in time,
 	which depends on the machine, so the programs whose reference analysis timed out must keep
 	BUDGET_SHARE of the reference's detections among them. A missing row counts as a mismatch and
 	as no detection. kind limits both to the rows of one kind of the main evaluation.
@@ -80,12 +80,13 @@ def _examples(keys: Sequence[str]) -> str:
 
 
 def _sweep_trend(observed: dict[str, Rows]) -> tuple[bool, str]:
-	"""Fig. 11's claim: each optimization adds detections.
+	"""Checks the claim of Fig. 11, that each optimization adds detections.
 
-	Full SaSh (dfs_on) >= optimistic forking (smart_forking) >= base symbolic
-	execution (no_opts) summed over all timeouts, and dfs_on beats no_opts at
-	every timeout. Per-timeout ties between adjacent configs are common (e.g.
-	at 1s), so only the aggregate ordering is required between neighbours.
+	Summed over all timeouts, full SaSh, dfs_on, detects at least as many buggy programs as
+	optimistic forking alone, smart_forking, which detects at least as many as base symbolic
+	execution, no_opts, and dfs_on detects more than no_opts at every timeout. Adjacent
+	configurations often tie at one timeout, for example at 1 second, so only their sums are
+	ordered.
 	"""
 	counts = {
 		m: [detected_buggy(observed[sweep_csv(t, m)]) for t in SWEEP_TIMEOUTS] for m in SWEEP_MODES
@@ -156,7 +157,7 @@ class OracleExperimentRuns(TaskOracleExperimentRunsBase):
 			),
 		]
 
-		# Main eval (Fig. 10), each kind on its own, since the paper claims all three.
+		# The main evaluation of Fig. 10, each kind on its own, since the paper claims all three.
 		main_ref = load_ref_rows(ref_dir, MAIN_CSV)
 		for kind in MAIN_KINDS:
 			checks.append(
@@ -167,7 +168,7 @@ class OracleExperimentRuns(TaskOracleExperimentRunsBase):
 				)
 			)
 
-		# Timeout sweep (Fig. 11).
+		# The timeout sweep of Fig. 11.
 		for t in SWEEP_TIMEOUTS:
 			for mode in SWEEP_MODES:
 				rel = sweep_csv(t, mode)
@@ -190,7 +191,7 @@ class OracleExperimentRuns(TaskOracleExperimentRunsBase):
 			)
 		)
 
-		# Koala full-exploration study (§7.3 CDF).
+		# The Koala full-exploration study, the CDF of §7.3.
 		koala_ref = load_ref_rows(ref_dir, KOALA_CSV)
 		checks.append(
 			rows_check(

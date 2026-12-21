@@ -109,7 +109,7 @@ class MinimalExampleCheck(BaseCheck):
 		script: The script SaSh analyzes.
 		line: The line of the warning.
 		command: The command the warning names, as in "Command 'mv' expects ...".
-		expect_warning: Whether the warning should be there (posix.sh) or not (fixed.sh).
+		expect_warning: Whether the warning should be there, as on posix.sh, or not, as on fixed.sh.
 	"""
 
 	python: ToolFinder

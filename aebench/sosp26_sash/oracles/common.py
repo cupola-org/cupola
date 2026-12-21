@@ -24,8 +24,8 @@ IMAGE = "sash"
 IMAGE_VENV_BIN = "/app/.venv/bin"
 PYTHON_MIN_VERSION = (3, 10, 0)
 
-# What SaSh imports (pyproject.toml), then what scripts/evaluation.py, scripts/run_on_dir.py and
-# scripts/plots.py import from the dev dependency group.
+# What SaSh imports, as pyproject.toml lists it, then what scripts/evaluation.py,
+# scripts/run_on_dir.py and scripts/plots.py import from the dev dependency group.
 PYTHON_MODULES = (
 	"z3",
 	"libdash",
@@ -56,16 +56,16 @@ def image_python(workspace: OraclePath) -> ToolFinder:
 
 BUGS_DIR = "benchmarks/bugs_and_variants"
 
-# Minimal working example (INSTRUCTIONS.md, Artifact Functional).
+# The minimal working example of Artifact Functional in INSTRUCTIONS.md.
 MWE_DIR = f"{BUGS_DIR}/sf-access_del_resource"
 
 
-# Outputs of scripts/eval.sh with default (full-size) parameters
+# The outputs of scripts/eval.sh with its default, full-size parameters.
 RESULTS_DIR = "results"
 MAIN_CSV = "main-eval/results_t60.csv"
 KOALA_CSV = "koala-eval/results_t900.csv"
 SWEEP_TIMEOUTS = (1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100)
-# Base symbolic execution, optimistic forking only, full SaSh (eval.sh).
+# Base symbolic execution, optimistic forking only and full SaSh, as eval.sh names them.
 SWEEP_MODES = ("no_opts", "smart_forking", "dfs_on")
 FIGURES = ("main-eval.png", "timeout-sweep.png", "koala.png")
 SHIPPED_OUTPUTS_REF = "shipped_outputs.ref.json"
@@ -82,18 +82,18 @@ def all_result_csvs() -> tuple[str, ...]:
 	return (MAIN_CSV, *sweep, KOALA_CSV)
 
 
-# CSV parsing
+# CSV parsing.
 Rows = dict[str, dict[str, str]]
 
 
 def benchmark_key(path: str) -> str:
-	"""Strip the machine-specific prefix from a benchmark path."""
+	"""Strips the machine-specific prefix from a benchmark path."""
 	_, sep, rest = path.partition("benchmarks/")
 	return f"benchmarks/{rest}" if sep else path
 
 
 def parse_rows(text: str) -> Rows:
-	"""Index a SaSh results CSV by benchmark path."""
+	"""Indexes a SaSh results CSV by benchmark path."""
 	reader = csv.DictReader(io.StringIO(text, newline=""))
 	if reader.fieldnames is None or "benchmark" not in reader.fieldnames:
 		raise ValueError("CSV has no 'benchmark' column")
@@ -120,7 +120,7 @@ def is_true(value: str | None) -> bool:
 
 
 def completed(row: dict[str, str] | None) -> bool | None:
-	"""A Koala analysis completed iff it neither timed out nor crashed."""
+	"""A Koala analysis completed when it neither timed out nor crashed."""
 	if row is None:
 		return None
 	return not is_true(row.get("timed_out")) and not is_true(row.get("crashed"))
@@ -137,10 +137,10 @@ def need(reference: int) -> int:
 	return math.ceil(round(reference * THRESHOLD, 6))
 
 
-# Checks
+# Checks.
 @dataclass(frozen=True, slots=True, kw_only=True)
 class RowsCheck(BaseCheck):
-	"""Load the observed CSVs (keyed by their relative name) and grade them with ``evaluate``."""
+	"""Loads the observed CSVs, keyed by their relative name, and grades them with evaluate."""
 
 	paths: dict[str, Path]
 	evaluate: Callable[[dict[str, Rows]], tuple[bool, str]]
@@ -169,7 +169,7 @@ def agreement(
 	verdict: Callable[[dict[str, str] | None], object],
 	label: str,
 ) -> tuple[bool, str]:
-	"""Fraction of reference programs whose verdict matches (missing rows disagree)."""
+	"""Grades the share of reference programs whose verdict matches, a missing row disagreeing."""
 	keys: Sequence[str] = sorted(reference)
 	unexpected = sorted(observed.keys() - reference.keys())
 	mismatched = [
