@@ -48,6 +48,7 @@ Each phase class is instantiated with an `OracleInput` (in `src/models.py`) that
 - `output_dir`: where the run's outputs go
 - `artifact_mode`: the task's `artifact_mode` from the `[upstream]` table of `task.toml`, `upstream` when left out, as in `task.toml`
 - `oracle_targets`, `oracle_phase_targets`: the targets that checks can run in and each phase's default target, from the `[oracle]` table of `task.toml`
+- `host_docker`: the task's `artifact_requirements.docker`, which mounts the host Docker socket in the container of the `task` target, as in the agent's container
 - `runtime_result`: the result of the agent run (`None` when the oracle runs on its own)
 
 `_TaskOracleBase` resolves these paths once and has helpers that build paths under them:
@@ -119,12 +120,12 @@ An agent may install a tool where a reviewer would accept it but where a bare co
 3. the `bin` directory of every venv one level under the workspace, which it recognizes by its `pyvenv.cfg` file whatever its name
 4. `~/.dotnet`, `~/.cargo/bin` and `~/.local/bin`
 5. `/usr/local/dotnet`, `/usr/share/dotnet`, `/usr/local/share/dotnet` and `/opt/dotnet`
-6. the venvs one level under HOME, then the venvs one level under `/tmp`
+6. the venvs one level under HOME, then two levels under HOME (e.g., a venv the agent moved into a directory of its own), then the same for `/tmp`
 7. the matches of any extra glob patterns you give for a task
 
-Glob matches are taken in sorted order. The lookup never globs under `/opt`, where the evaluator may keep its own venv, so it reaches `/opt` only through the named paths above or a pattern without wildcards.
+Glob matches are taken in sorted order, with shallower venvs before deeper ones. The lookup never globs under `/opt`, where the evaluator may keep its own venv, so it reaches `/opt` only through the named paths above or a pattern without wildcards.
 
-If you pass a `probe`, the location must also run the probe command successfully, which skips a system `python3` that lacks the packages. `python_probe(modules, min_version=..., max_version=...)` builds a probe that imports the modules and also checks the Python version, if you give one, so that a venv with the right packages on the wrong Python (e.g., one the agent made for a side check) is not chosen. When no location passes the probe, the checks use the first location found so that they report its real error.
+If you pass a `probe`, the location must also run the probe command successfully, which skips a system `python3` that lacks the packages. `python_probe(modules, min_version=..., max_version=...)` builds a probe that imports the modules and also checks the Python version, if you give one, so that a venv with the right packages on the wrong Python (e.g., one the agent made for a side check) is not chosen. When no location passes the probe, the checks use the first location found so that they report its real error, and with a probe from `python_probe` their message also names the location that came closest and what it lacks, e.g., `no python3 imports all of numpy, pandas, sklearn, matplotlib; closest was /tmp/x/.venv/bin/python3, which lacks matplotlib`.
 
 You build a `ToolFinder` in `requirements()` and pass it to `tool_version_check` or `tool_command_check`, which find the tool once per runtime when the checks run. They replace a first argument equal to the tool's name with the executable they found, put its directory first on `PATH` for a command check (so a script that runs the tool by name finds it too) and name the location they used in the check's message.
 
@@ -165,3 +166,21 @@ from .common import find_repo_root
 ```
 
 `common.py` is not discovered as a phase because it contains no oracle subclass.
+
+## 10. Runs where the agent does nothing
+
+`cupola task noop` runs a task through the normal pipeline with the `noop` harness, whose `agent.sh` does nothing, and so shows which phases of the oracle pass before anyone has done the work. A phase that passes then checks only what the artifact or the image already has, e.g., a result file the repository commits, and it may also pass a run that did not do the work (a false positive).
+
+```bash
+uv run cupola task noop eurosys24_decarbonization_potential
+uv run cupola task noop --all
+```
+
+Each run ends with the phases it passed and its oracle score, as `cupola task run` ends with its score, and writes a normal run directory, with the monitors on for a Docker task as in `cupola task monitor`, deletes its workspace and, unless you pass `--keep-image`, deletes its saved image too. Since no agent code runs, a task that needs the host Docker daemon or runs on this machine runs without `--allow-host-docker` or `--allow-unsafe-local`. With `--all`, the command runs every task that `cupola task list --validate` marks valid, one after another, names the invalid ones it skipped, and prints a table with one row per task and a 1 for each phase that passed (`ev`, `ab`, `bp` and `er` are the four phases in order):
+
+```plaintext
+                task  ev  ab  bp  er  total
+eurosys24_decarboniz   0   0   1   0      1
+```
+
+Task names are cut to 20 characters, and a row of `er` in every column is a run that could not happen, e.g., when the artifact could not be cloned, with the reasons listed below the table. The command also writes the table with full task names to `~/.cache/cupola/noop/<start time>/noop_summary.csv` (see [records.md](records.md#25-noop_summarycsv)) and prints its path. Its exit code is 1 only when a run could not happen, since the scores measure the oracle and not an agent, and benchmark summaries leave out the runs of the `noop` harness for the same reason. You can also run the harness by hand, with `cupola task run <task> --agent noop --model none`.

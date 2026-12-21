@@ -73,6 +73,7 @@ To run a task, users need credentials for at least one of the agents that Cupola
 | `codex_non_api` | Codex CLI with a ChatGPT subscription | `$HOME/.codex/auth.json`, or a file named by `CUPOLA_CODEX_AUTH_FILE` |
 | `deepseek` | DeepSeek Flash through the DSH CLI | `DEEPSEEK_API_KEY`, or a file named by `CUPOLA_DEEPSEEK_API_KEY_FILE` |
 | `zcode` | GLM-5.3-Flash through ZCode | `ZAI_CODING_PLAN_KEY`, or a file named by `CUPOLA_ZAI_CODING_PLAN_KEY_FILE` |
+| `noop` | no agent, to see which oracle phases pass without any work (see [`cupola task noop`](docs/architecture/oracle.md#10-runs-where-the-agent-does-nothing)) | none |
 
 To list the harnesses that Cupola finds, along with the credential each one needs, users can run
 ```bash

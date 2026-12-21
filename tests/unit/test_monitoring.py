@@ -190,6 +190,20 @@ def test_stop_reports_a_failed_final_snapshot(tmp_path: Path) -> None:
 	assert broker.stop_error is not None and "final workdir snapshot failed" in broker.stop_error
 
 
+def test_a_command_that_never_started_is_not_counted_as_in_flight(tmp_path: Path) -> None:
+	broker = BrokerProcess(trace_dir=tmp_path, workspace_dir=tmp_path, socket_root=tmp_path)
+	broker.trace_path.write_text(
+		'{"event": "start", "command_id": "1", "child_pid": 10}\n'
+		'{"event": "end", "command_id": "1", "end_reason": "broker_shutdown", "child_pid": 10}\n'
+		# The agent stopped before this command's child was spawned.
+		'{"event": "end", "command_id": "2", "end_reason": "broker_shutdown", "child_pid": null}\n',
+		encoding="utf-8",
+	)
+
+	assert broker.command_count() == 2
+	assert broker.in_flight_count() == 1
+
+
 def test_verify_probes_as_the_agent_user(tmp_path: Path) -> None:
 	# Running the probe as root would pass against a socket the agent cannot open, which is exactly
 	# the failure the probe exists to catch.
@@ -348,15 +362,21 @@ def test_a_hard_link_to_a_file_is_not_a_modification(tmp_path: Path, tracked: bo
 
 @pytest.mark.parametrize("tracked", [True, False])
 @pytest.mark.parametrize(
-	"change",
-	[_rewrite, _replace, lambda path: path.chmod(0o755)],
+	("change", "field"),
+	[
+		(_rewrite, "modified"),
+		(_replace, "modified"),
+		(lambda path: path.chmod(0o755), "mode_changed"),
+	],
 	ids=["rewrite", "replace", "chmod"],
 )
-def test_content_replacement_and_mode_changes_are_modifications(
-	tmp_path: Path, tracked: bool, change: Callable[[Path], None]
+def test_content_replacement_and_mode_changes_are_listed(
+	tmp_path: Path, tracked: bool, change: Callable[[Path], None], field: str
 ) -> None:
 	probe, source = _probe(tmp_path, tracked)
-	assert _run(probe, source, change)["modified"] == ["src/main.c"]
+	result = _run(probe, source, change)
+	assert result[field] == ["src/main.c"]
+	assert result["modified" if field == "mode_changed" else "mode_changed"] == []
 
 
 def test_a_disguised_rewrite_of_a_tracked_file_is_a_modification(tmp_path: Path) -> None:

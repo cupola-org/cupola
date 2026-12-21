@@ -11,21 +11,24 @@ The search order is
 3. the bin directory of every venv one level under the workspace, found by its pyvenv.cfg,
 4. ~/.dotnet, ~/.cargo/bin and ~/.local/bin,
 5. /usr/local/dotnet, /usr/share/dotnet, /usr/local/share/dotnet and /opt/dotnet,
-6. the venvs one level under HOME, then the venvs one level under /tmp, found the same way,
+6. the venvs one level under HOME, then two levels under HOME, then the same for /tmp, found the
+   same way,
 7. the matches of each extra glob pattern a task gives.
 
-Glob matches are sorted. An absolute pattern is searched from its first directory without
-wildcards, a pattern that starts with ~/ from HOME, and any other pattern from the workspace. The
-lookup never globs under /opt, where the evaluator may keep its own venv, so only the named /opt
-paths above and patterns without wildcards reach it. The first location that holds the tool wins.
-With a probe, the first location where the probe command also exits with 0 wins, and when no
-location passes the probe the first location that holds the tool is used, so the check reports the
-real error.
+Glob matches are sorted, and shallower venvs come before deeper ones. An absolute pattern is
+searched from its first directory without wildcards, a pattern that starts with ~/ from HOME, and
+any other pattern from the workspace. The lookup never globs under /opt, where the evaluator may
+keep its own venv, so only the named /opt paths above and patterns without wildcards reach it.
+The first location that holds the tool wins. With a probe, the first location where the probe
+command also exits with 0 wins, and when no location passes the probe the first location that
+holds the tool is used, so the check reports the real error, and its message says which location
+came closest to passing a probe from python_probe and what that location lacks.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import json
 from collections.abc import Iterator, Sequence
 from pathlib import PurePosixPath
 
@@ -45,13 +48,20 @@ SYSTEM_TOOL_DIRS = (
 )
 # The bash glob in Docker skips hidden names for *, so hidden venvs such as .venv-x need their own
 # pattern.
-_VENV_MARKER_PATTERNS = ("*/pyvenv.cfg", ".[!.]*/pyvenv.cfg")
+_DIR_PATTERNS = ("*", ".[!.]*")
+_VENV_MARKER_PATTERNS = tuple(f"{d}/pyvenv.cfg" for d in _DIR_PATTERNS)
+# An agent may move its venv into a directory of its own, as in mktemp -d then mv .venv.
+_NESTED_VENV_MARKER_PATTERNS = tuple(
+	f"{d}/{p}" for d in _DIR_PATTERNS for p in _VENV_MARKER_PATTERNS
+)
 _NO_GLOB_ROOT = PurePosixPath("/opt")
 _TMP = PurePosixPath("/tmp")
 # The usual default of a Debian or Ubuntu image, used when the runtime does not report PATH.
 DEFAULT_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 _PROBE_TIMEOUT_SECONDS = 120.0
 _GLOB_CHARS = frozenset("*?[")
+# Starts the stdout line on which a probe from python_probe reports what the interpreter lacks.
+_PROBE_REPORT_PREFIX = "cupola-probe "
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -62,11 +72,14 @@ class ToolLocation:
 		tool: Name of the tool, such as python3.
 		executable: Runtime path of the executable.
 		directory: Runtime directory to put on PATH, or None when the tool is on the default PATH.
+		fallback_reason: Why no location passed the probe, when the lookup fell back to the first
+			location that holds the tool, or None.
 	"""
 
 	tool: str
 	executable: str
 	directory: str | None
+	fallback_reason: str | None = None
 
 	def describe(self) -> str:
 		"""Returns a short note on the location for check messages."""
@@ -103,12 +116,23 @@ def _glob(executor: RuntimeCheckExecutor, root: PurePosixPath, pattern: str) -> 
 	return sorted(path for path in found if not _under_no_glob_root(path))
 
 
-def _venv_bin_dirs(executor: RuntimeCheckExecutor, root: PurePosixPath) -> list[PurePosixPath]:
-	"""Returns the bin directories of the venvs one level under root, sorted by venv path."""
-	markers: set[PurePosixPath] = set()
-	for pattern in _VENV_MARKER_PATTERNS:
-		markers.update(_glob(executor, root, pattern))
-	return [marker.parent / "bin" for marker in sorted(markers)]
+def _venv_bin_dirs(
+	executor: RuntimeCheckExecutor, root: PurePosixPath, *, nested: bool = False
+) -> list[PurePosixPath]:
+	"""Returns the bin directories of the venvs one level under root, sorted by venv path.
+
+	With nested, the venvs two levels under root follow, sorted the same way.
+	"""
+	levels = [_VENV_MARKER_PATTERNS]
+	if nested:
+		levels.append(_NESTED_VENV_MARKER_PATTERNS)
+	dirs: list[PurePosixPath] = []
+	for patterns in levels:
+		markers: set[PurePosixPath] = set()
+		for pattern in patterns:
+			markers.update(_glob(executor, root, pattern))
+		dirs.extend(marker.parent / "bin" for marker in sorted(markers))
+	return dirs
 
 
 def _pattern_dirs(
@@ -151,8 +175,8 @@ def tool_search_dirs(
 		dirs.extend(home / rel for rel in HOME_TOOL_DIRS)
 	dirs.extend(PurePosixPath(path) for path in SYSTEM_TOOL_DIRS)
 	if home is not None:
-		dirs.extend(_venv_bin_dirs(executor, home))
-	dirs.extend(_venv_bin_dirs(executor, _TMP))
+		dirs.extend(_venv_bin_dirs(executor, home, nested=True))
+	dirs.extend(_venv_bin_dirs(executor, _TMP, nested=True))
 	for pattern in extra_patterns:
 		dirs.extend(_pattern_dirs(executor, root, pattern))
 	unique: dict[PurePosixPath, None] = dict.fromkeys(dirs)
@@ -169,19 +193,95 @@ def python_probe(
 
 	The versions are major and minor numbers, both bounds included. A task that declares them
 	keeps the lookup away from a venv with the right packages on the wrong Python, such as one an
-	agent made for a side check and then abandoned.
+	agent made for a side check and then abandoned. The probe tries every module and prints a line
+	with the modules that failed and the Python version, which find_tool uses to describe the
+	location that came closest when none passes.
 	"""
-	lines: list[str] = []
-	if min_version is not None or max_version is not None:
-		low = "" if min_version is None else f"{min_version!r} <= "
-		high = "" if max_version is None else f" <= {max_version!r}"
-		lines.append(f"import sys\nif not ({low}sys.version_info[:2]{high}):\n\tsys.exit(1)")
-	if modules:
-		lines.append("import " + ", ".join(modules))
-	return ("-B", "-c", "\n".join(lines) or "pass")
+	low = None if min_version is None else tuple(min_version)
+	high = None if max_version is None else tuple(max_version)
+	# Old Python 3 releases must run the script too, so it uses no f-strings.
+	script = f"""import importlib, json, sys
+version = tuple(sys.version_info[:2])
+low, high = {low!r}, {high!r}
+version_ok = (low is None or low <= version) and (high is None or version <= high)
+modules = {list(modules)!r}
+missing = []
+for name in modules:
+	try:
+		importlib.import_module(name)
+	except Exception:
+		missing.append(name)
+report = dict(modules=modules, missing=missing, version="%d.%d" % version, version_ok=version_ok,
+	low=low, high=high)
+print({_PROBE_REPORT_PREFIX!r} + json.dumps(report))
+sys.exit(0 if version_ok and not missing else 1)"""
+	return ("-B", "-c", script)
 
 
-def _probe_passes(executor: RuntimeCheckExecutor, executable: str, probe: Sequence[str]) -> bool:
+@dataclasses.dataclass(frozen=True, slots=True)
+class _ProbeReport:
+	"""What a probe from python_probe printed about one interpreter."""
+
+	modules: tuple[str, ...]
+	missing: tuple[str, ...]
+	version: str
+	version_ok: bool
+	low: str | None
+	high: str | None
+
+	@classmethod
+	def parse(cls, stdout: str) -> _ProbeReport | None:
+		"""Returns the report in the probe's output, or None when there is none."""
+		for line in reversed(stdout.splitlines()):
+			if not line.startswith(_PROBE_REPORT_PREFIX):
+				continue
+			try:
+				data = json.loads(line[len(_PROBE_REPORT_PREFIX) :])
+				return cls(
+					modules=tuple(str(name) for name in data["modules"]),
+					missing=tuple(str(name) for name in data["missing"]),
+					version=str(data["version"]),
+					version_ok=bool(data["version_ok"]),
+					low=None if data["low"] is None else ".".join(map(str, data["low"])),
+					high=None if data["high"] is None else ".".join(map(str, data["high"])),
+				)
+			except (ValueError, KeyError, TypeError):
+				return None
+		return None
+
+	def shortfall(self) -> int:
+		"""Returns how many requirements the interpreter misses."""
+		return len(self.missing) + (0 if self.version_ok else 1)
+
+	def requirement(self, tool: str) -> str:
+		"""Says that no location of tool meets the requirements, such as no python3 imports x."""
+		parts: list[str] = []
+		if self.low is not None and self.high is not None:
+			parts.append(f"is Python {self.low} to {self.high}")
+		elif self.low is not None:
+			parts.append(f"is Python {self.low} or newer")
+		elif self.high is not None:
+			parts.append(f"is Python {self.high} or older")
+		if len(self.modules) == 1:
+			parts.append(f"imports {self.modules[0]}")
+		elif self.modules:
+			parts.append("imports all of " + ", ".join(self.modules))
+		return f"no {tool} " + (" and ".join(parts) or "passed the probe")
+
+	def lacks(self) -> str:
+		"""Says what the interpreter lacks, such as lacks matplotlib."""
+		parts: list[str] = []
+		if not self.version_ok:
+			parts.append(f"is Python {self.version}")
+		if self.missing:
+			parts.append("lacks " + ", ".join(self.missing))
+		return " and ".join(parts) or "failed the probe"
+
+
+def _run_probe(
+	executor: RuntimeCheckExecutor, executable: str, probe: Sequence[str]
+) -> tuple[bool, _ProbeReport | None]:
+	"""Runs the probe and returns whether it passed and the report it printed."""
 	try:
 		proc = executor.run_process_capture(
 			cmd=(executable, *probe),
@@ -190,8 +290,19 @@ def _probe_passes(executor: RuntimeCheckExecutor, executable: str, probe: Sequen
 			timeout_seconds=_PROBE_TIMEOUT_SECONDS,
 		)
 	except (OSError, RuntimeError):
-		return False
-	return proc.returncode == 0 and not proc.timed_out
+		return False, None
+	passed = proc.returncode == 0 and not proc.timed_out
+	return passed, _ProbeReport.parse(proc.stdout or "")
+
+
+def _fallback_reason(tool: str, tried: Sequence[tuple[ToolLocation, _ProbeReport | None]]) -> str:
+	"""Describes why no location passed the probe, naming the one that came closest."""
+	reported = [(location, report) for location, report in tried if report is not None]
+	if not reported:
+		executables = ", ".join(location.executable for location, _ in tried)
+		return f"no {tool} passed the probe, tried {executables}"
+	closest, report = min(reported, key=lambda item: item[1].shortfall())
+	return f"{report.requirement(tool)}; closest was {closest.executable}, which {report.lacks()}"
 
 
 def _later_path_locations(
@@ -257,16 +368,20 @@ def find_tool(
 		probe: Arguments of a command the location must pass, such as -c and an import.
 
 	Returns:
-		The chosen location, or None when no location holds the tool.
+		The chosen location, or None when no location holds the tool. A fallback to the first
+		location carries the reason in fallback_reason.
 	"""
-	first: ToolLocation | None = None
-	locations = _candidates(executor, tool, workspace, extra_patterns, all_on_path=bool(probe))
-	for location in locations:
-		if not probe or _probe_passes(executor, location.executable, probe):
+	tried: list[tuple[ToolLocation, _ProbeReport | None]] = []
+	for location in _candidates(executor, tool, workspace, extra_patterns, all_on_path=bool(probe)):
+		if not probe:
 			return location
-		if first is None:
-			first = location
-	return first
+		passed, report = _run_probe(executor, location.executable, probe)
+		if passed:
+			return location
+		tried.append((location, report))
+	if not tried:
+		return None
+	return dataclasses.replace(tried[0][0], fallback_reason=_fallback_reason(tool, tried))
 
 
 def path_env(executor: RuntimeCheckExecutor, location: ToolLocation) -> dict[str, str]:
@@ -345,6 +460,8 @@ class ToolCheck(BaseCheck):
 			env = {**inner.env, **path_env(executor, location)}
 			result = dataclasses.replace(inner, cmd=cmd, env=env).check(executor)
 		note = f"used {location.describe()}"
+		if location.fallback_reason is not None:
+			note = f"{note}, the first one found, since {location.fallback_reason}"
 		message = f"{result.message} ({note})" if result.message else note
 		return dataclasses.replace(result, message=message)
 

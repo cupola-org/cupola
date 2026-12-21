@@ -84,20 +84,33 @@
 //! | `signal`    | `int | null` | the signal that killed it, `null` otherwise     |
 //! | `t_exit`    | `float`      | wall clock when the child exited, in seconds    |
 //! | `orphans`   | `[object] | null` | `{pid, start_ticks, pname, still_running}` of each process left running; `null` unless a subreaper |
+//! | `held_open` | `[string]`   | the captured streams, `stdout` or `stderr`, that a process the child left running still held open 200 ms after the child exited |
 //!
 //! Byte counts are absent on purpose: nothing is dropped, so the server counts
 //! what it read.
+//!
+//! # Background jobs
+//!
+//! A job the command leaves running, such as `make &`, inherits the pipes and
+//! may keep them open long after the real shell has exited. The real shell
+//! would return at once, so the shell monitor stops reading 200 ms after the
+//! child exits and reports what it read. A detached process then forwards
+//! whatever the job writes later to the agent, so the job never meets a closed
+//! pipe. That later output reaches the agent but not the server, and `held_open`
+//! names the streams it could arrive on.
 
 use std::env;
 use std::ffi::{OsStr, OsString};
+use std::fs::File;
 use std::io::{self, Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -105,6 +118,8 @@ const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 const READ_BYTES: usize = 64 * 1024;
 const MAX_ANCESTORS: usize = 64;
 const ORPHAN_SECOND_LOOK: Duration = Duration::from_millis(100);
+/// How long the pipes are still read after the child exits, for a job it left running.
+const PIPE_GRACE: Duration = Duration::from_millis(200);
 
 const ENV_SOCKET: &str = "SHELL_WRAPPER_SOCKET";
 const ENV_REAL_SHELL: &str = "SHELL_WRAPPER_REAL_SHELL";
@@ -345,6 +360,7 @@ struct End {
     signal: Option<i32>,
     t_exit: f64,
     orphans: Option<Vec<Orphan>>,
+    held_open: Vec<&'static str>,
 }
 
 /// The body of the `decision` message, reduced to what the shell monitor acts on.
@@ -472,6 +488,7 @@ fn run_monitored(
                 signal: None,
                 t_exit: now_secs(),
                 orphans: None,
+                held_open: Vec::new(),
             }) {
                 let _ = stream.write_all(&encode_frame(FrameKind::End, &body));
             }
@@ -495,16 +512,24 @@ fn run_monitored(
         let _ = stream.write_all(&encode_frame(FrameKind::Started, &body));
     }
 
+    // Closing the write end tells the pumps that the child has exited. Without
+    // this pipe they fall back to reading until every writer is gone.
+    let (wake_read, wake_write) = match wake_pipe() {
+        Some((read, write)) => (Some(read), Some(write)),
+        None => (None, None),
+    };
+    let wake = wake_read.as_ref().map(AsRawFd::as_raw_fd);
+
     // Both pipes must be drained concurrently: a child that fills one while we
     // read the other would block forever.
     let stdout_pump = child
         .stdout
         .take()
-        .map(|pipe| spawn_pump(pipe, FrameKind::Stdout));
+        .map(|pipe| spawn_pump(pipe.into(), FrameKind::Stdout, wake));
     let stderr_pump = child
         .stderr
         .take()
-        .map(|pipe| spawn_pump(pipe, FrameKind::Stderr));
+        .map(|pipe| spawn_pump(pipe.into(), FrameKind::Stderr, wake));
 
     let status = if subreaper {
         wait_reaping(child.id() as libc::pid_t)
@@ -519,12 +544,18 @@ fn run_monitored(
         thread::spawn(reap_orphans);
     }
     let t_exit = now_secs();
+    drop(wake_write);
     let stdout = stdout_pump
         .and_then(|pump| pump.join().ok())
         .unwrap_or_default();
     let stderr = stderr_pump
         .and_then(|pump| pump.join().ok())
         .unwrap_or_default();
+    drop(wake_read);
+    let held_open = [("stdout", &stdout), ("stderr", &stderr)]
+        .into_iter()
+        .filter_map(|(name, pump)| pump.held.is_some().then_some(name))
+        .collect();
 
     let (exit_code, signal) = match &status {
         Ok(status) => (status.code(), status.signal()),
@@ -534,16 +565,21 @@ fn run_monitored(
     // sends nothing back, and what is written here reaches it even if this process
     // exits before the server reads it. If the server has gone away the send fails
     // and only the record is lost. The command itself is not affected.
-    let _ = send_output(&mut stream, FrameKind::Stdout, &stdout);
-    let _ = send_output(&mut stream, FrameKind::Stderr, &stderr);
+    let _ = send_output(&mut stream, FrameKind::Stdout, &stdout.collected);
+    let _ = send_output(&mut stream, FrameKind::Stderr, &stderr.collected);
     if let Ok(body) = serde_json::to_vec(&End {
         exit_code,
         signal,
         t_exit,
         orphans: subreaper.then(orphans_left_running),
+        held_open,
     }) {
         let _ = stream.write_all(&encode_frame(FrameKind::End, &body));
     }
+    // The forwarder must not keep the connection open, or the server would wait
+    // for it to end.
+    drop(stream);
+    forward_detached(stdout.held, stderr.held);
 
     match (exit_code, signal) {
         (Some(code), _) => code,
@@ -582,23 +618,91 @@ fn reap_orphans() {
     }
 }
 
+/// What one pump read, and the pipe if a writer still held it when the pump stopped.
+#[derive(Default)]
+struct Pump {
+    collected: Vec<u8>,
+    held: Option<OwnedFd>,
+}
+
+/// Returns a close-on-exec pipe as its read and write ends, or `None` if it cannot be made.
+fn wake_pipe() -> Option<(OwnedFd, OwnedFd)> {
+    let mut fds: [libc::c_int; 2] = [-1; 2];
+    // SAFETY: `fds` has room for the two descriptors, which are owned from here on.
+    unsafe {
+        if libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) != 0 {
+            return None;
+        }
+        Some((OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])))
+    }
+}
+
+/// Waits until `fd` is readable or `wake` hangs up, for at most `timeout` if given.
+///
+/// Returns whether `fd` is readable, and whether `wake` hung up.
+fn poll_pair(fd: RawFd, wake: Option<RawFd>, timeout: Option<Duration>) -> (bool, bool) {
+    let mut fds = [fd, wake.unwrap_or(-1)].map(|fd| libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    });
+    let timeout = timeout.map_or(-1, |left| left.as_millis().clamp(1, 60_000) as libc::c_int);
+    // SAFETY: `fds` is valid for the call, and poll skips a negative descriptor.
+    let ready = unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout) };
+    if ready == 0 {
+        return (false, false);
+    }
+    if ready < 0 {
+        // A failed poll other than EINTR leaves the decision to a blocking read.
+        let interrupted = io::Error::last_os_error().kind() == io::ErrorKind::Interrupted;
+        return (!interrupted, false);
+    }
+    (fds[0].revents != 0, fds[1].revents != 0)
+}
+
 /// Forwards one pipe to the inherited descriptor and accumulates a copy.
 ///
-/// This is required to make sure that the agent sees the output live.
-fn spawn_pump<R: Read + Send + 'static>(
-    mut source: R,
+/// This is required to make sure that the agent sees the output live. Once
+/// `wake` hangs up, the child has exited and the pipe is read for only
+/// [`PIPE_GRACE`] more, so a background job that holds it cannot hold this process.
+fn spawn_pump(
+    source: OwnedFd,
     message_type: FrameKind,
-) -> thread::JoinHandle<Vec<u8>> {
+    mut wake: Option<RawFd>,
+) -> thread::JoinHandle<Pump> {
     thread::spawn(move || {
+        let fd = source.as_raw_fd();
+        let mut source = File::from(source);
         let mut collected = Vec::new();
         let mut buffer = vec![0_u8; READ_BYTES];
+        let mut deadline: Option<Instant> = None;
         loop {
+            let left = deadline.map(|end| end.saturating_duration_since(Instant::now()));
+            if left.is_some_and(|left| left.is_zero()) {
+                return Pump {
+                    collected,
+                    held: Some(source.into()),
+                };
+            }
+            let (readable, woken) = poll_pair(fd, wake, left);
+            if woken {
+                wake = None;
+                deadline = Some(Instant::now() + PIPE_GRACE);
+            }
+            if !readable {
+                continue;
+            }
             let read = match source.read(&mut buffer) {
-                Ok(0) => return collected,
                 Ok(read) => read,
                 Err(ref err) if err.kind() == io::ErrorKind::Interrupted => continue,
-                Err(_) => return collected,
+                Err(_) => 0,
             };
+            if read == 0 {
+                return Pump {
+                    collected,
+                    held: None,
+                };
+            }
             let chunk = &buffer[..read];
 
             if message_type == FrameKind::Stdout {
@@ -613,6 +717,85 @@ fn spawn_pump<R: Read + Send + 'static>(
             collected.extend_from_slice(chunk);
         }
     })
+}
+
+/// Keeps forwarding the pipes a background job still holds from a detached
+/// process, so this process can exit as soon as the real shell has.
+///
+/// The job then never writes into a closed pipe, which would kill it with
+/// SIGPIPE where the real shell would not. This process has other threads, so
+/// the forked one calls only async-signal-safe functions.
+fn forward_detached(stdout: Option<OwnedFd>, stderr: Option<OwnedFd>) {
+    if stdout.is_none() && stderr.is_none() {
+        return;
+    }
+    let mut sources = [stdout, stderr].map(|fd| fd.map_or(-1, IntoRawFd::into_raw_fd));
+    // SAFETY: the forked process runs only async-signal-safe calls and ends in _exit.
+    if unsafe { libc::fork() } != 0 {
+        // In this process, or if the fork failed, the pipes close at exit.
+        return;
+    }
+    // SAFETY: async-signal-safe calls on constants. A background job of a
+    // non-interactive shell ignores SIGINT and SIGQUIT, and a job started with
+    // nohup ignores SIGHUP, so the forwarder outlives them too.
+    unsafe {
+        libc::signal(libc::SIGINT, libc::SIG_IGN);
+        libc::signal(libc::SIGQUIT, libc::SIG_IGN);
+        libc::signal(libc::SIGHUP, libc::SIG_IGN);
+        libc::signal(libc::SIGTERM, libc::SIG_DFL);
+        libc::close(libc::STDIN_FILENO);
+    }
+    let targets = [libc::STDOUT_FILENO, libc::STDERR_FILENO];
+    let mut buffer = [0_u8; READ_BYTES];
+    while sources.iter().any(|&fd| fd >= 0) {
+        let mut fds = sources.map(|fd| libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        });
+        // SAFETY: `fds` is valid for the call, and poll skips a negative descriptor.
+        if unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) } < 0 {
+            if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            break;
+        }
+        for index in 0..2 {
+            if fds[index].revents == 0 {
+                continue;
+            }
+            // SAFETY: `buffer` is valid for writes of its whole length.
+            let read =
+                unsafe { libc::read(sources[index], buffer.as_mut_ptr().cast(), READ_BYTES) };
+            if read < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            // A stream ends at its end of file, or once the agent stops reading it.
+            if read <= 0 || !write_raw(targets[index], &buffer[..read as usize]) {
+                // SAFETY: the descriptor is owned here and closed only once.
+                unsafe { libc::close(sources[index]) };
+                sources[index] = -1;
+            }
+        }
+    }
+    // SAFETY: _exit skips the exit handlers, which are not safe after fork.
+    unsafe { libc::_exit(0) }
+}
+
+/// Writes all of `bytes` to `fd` with async-signal-safe calls, returning whether it could.
+fn write_raw(fd: RawFd, mut bytes: &[u8]) -> bool {
+    while !bytes.is_empty() {
+        // SAFETY: `bytes` is valid for reads of its whole length.
+        let written = unsafe { libc::write(fd, bytes.as_ptr().cast(), bytes.len()) };
+        if written < 0 {
+            if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return false;
+        }
+        bytes = &bytes[written as usize..];
+    }
+    true
 }
 
 /// Sends a whole captured stream, split to respect the frame ceiling.

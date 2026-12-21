@@ -175,6 +175,92 @@ def test_an_over_cap_file_is_listed_but_left_out_of_the_diff(
 	assert "data.bin" not in (trace / FINAL_DIFF_BASENAME).read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize(
+	("cap", "value"), [("MAX_DIRECTORY_FILES", 3), ("MAX_DIRECTORY_BYTES", 30)]
+)
+def test_a_large_untracked_directory_is_one_entry(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cap: str, value: int
+) -> None:
+	monkeypatch.setattr(workspace_capture, cap, value)
+	monkeypatch.setattr(workspace_capture, "MAX_DIFF_FILE_BYTES", 1024)
+	repo, trace = _workspace(tmp_path)
+	(repo / "run.sh").write_text("echo faked\n", encoding="utf-8")
+	(repo / "results").mkdir()
+	(repo / "results" / "a.csv").write_text("1\n", encoding="utf-8")
+	build = repo / "build" / "lib"
+	build.mkdir(parents=True)
+	for name in ("a.o", "b.o", "c.o", "d.o"):
+		(build / name).write_bytes(b"\0" * 10)
+	(build / "big.a").write_bytes(b"\1" * 2048)
+	(build / "id_rsa").write_text("private\n", encoding="utf-8")
+
+	info = capture_final_workspace(repo, trace)
+
+	assert info is not None and info.omitted == 2
+	entries = _entries(trace)
+	assert set(entries) == {"run.sh", "results/a.csv", "build", "build/lib/id_rsa"}
+	assert entries["build"] == {
+		"path": "build",
+		"status": "A",
+		"size": 4 * 10 + 2048 + 8,
+		"sha256": None,
+		"in_diff": False,
+		"reason_omitted": "large_directory",
+		"file_count": 6,
+	}
+	assert entries["build/lib/id_rsa"]["reason_omitted"] == "secret_pattern"
+	diff = (trace / FINAL_DIFF_BASENAME).read_text(encoding="utf-8")
+	assert "results/a.csv" in diff and "build/" not in diff
+	assert info.workspace_path is not None
+	assert "build/lib/a.o" in _archive_names(Path(info.workspace_path))
+
+
+def test_files_and_directories_that_swapped_places_show_in_the_diff(tmp_path: Path) -> None:
+	repo, trace = _workspace(tmp_path)
+	(repo / "lib").mkdir()
+	(repo / "lib" / "x.c").write_text("x\n", encoding="utf-8")
+	(repo / "data").mkdir()
+	(repo / "data" / "y.csv").write_text("y\n", encoding="utf-8")
+	_git(repo, "add", ".")
+	_git(repo, "commit", "-q", "-m", "more")
+	commit = _git(repo, "rev-parse", "HEAD")
+	write_tracked_files(repo, trace)
+	shutil.rmtree(repo / "lib")
+	(repo / "lib").symlink_to("data")
+	shutil.rmtree(repo / "data")
+	(repo / "data").write_text("now a file\n", encoding="utf-8")
+	(repo / "run.sh").unlink()
+	(repo / "run.sh").mkdir()
+	(repo / "run.sh" / "inner.sh").write_text("echo inner\n", encoding="utf-8")
+
+	info = capture_final_workspace(repo, trace)
+
+	assert info is not None and info.error is None
+	entries = _entries(trace)
+	assert {path: entry["status"] for path, entry in entries.items()} == {
+		"lib": "A",
+		"lib/x.c": "D",
+		"data": "A",
+		"data/y.csv": "D",
+		"run.sh": "D",
+		"run.sh/inner.sh": "A",
+	}
+	clean = tmp_path / "clean"
+	subprocess.run(["git", "clone", "-q", str(repo), str(clean)], check=True)
+	_git(clean, "checkout", "-q", commit)
+	_git(clean, "apply", "--binary", str(trace / FINAL_DIFF_BASENAME))
+	assert os.readlink(clean / "lib") == "data"
+	assert (clean / "data").read_text(encoding="utf-8") == "now a file\n"
+	assert (clean / "run.sh" / "inner.sh").read_text(encoding="utf-8") == "echo inner\n"
+
+
+def test_the_git_timeout_grows_with_the_staged_files_up_to_a_cap() -> None:
+	scaled = workspace_capture._scaled_timeout
+	assert scaled(0, 0) == workspace_capture._GIT_TIMEOUT_SECONDS
+	assert scaled(0, 0) < scaled(100_000, 0) < scaled(100_000, 2**30)
+	assert scaled(10**7, 2**40) == workspace_capture._MAX_GIT_TIMEOUT_SECONDS
+
+
 def test_secret_files_are_left_out_and_secret_values_redacted(tmp_path: Path) -> None:
 	repo, trace = _workspace(tmp_path)
 	(repo / ".env").write_text("OPENAI_API_KEY=sk-live-0123456789\n", encoding="utf-8")
@@ -485,3 +571,147 @@ def test_a_nested_repository_without_its_objects_says_so(tmp_path: Path) -> None
 	assert entry["commit_after"] is not None
 	assert (entry["content_changed"], entry["changed_count"]) == (None, None)
 	assert str(entry["content_error"]).startswith(f"objects of {entry['commit_after']} missing")
+
+
+def _clone_with_submodule(tmp_path: Path) -> tuple[Path, Path, Path]:
+	"""Returns a workspace with a clone at vendor/lib whose own submodule sits at sub, and its trace."""
+	repo, trace = _workspace(tmp_path)
+	inner = tmp_path / "inner"
+	inner.mkdir()
+	(inner / "x.c").write_text("int x;\n", encoding="utf-8")
+	_commit_all(inner, "inner")
+	library = tmp_path / "library"
+	library.mkdir()
+	(library / "lib.c").write_text("int y;\n", encoding="utf-8")
+	_commit_all(library, "lib")
+	_git(library, *_FILE_PROTOCOL, "submodule", "add", "-q", str(inner), "sub")
+	_git(library, "commit", "-q", "-m", "inner")
+	clone = repo / "vendor" / "lib"
+	subprocess.run(
+		["git", *_FILE_PROTOCOL, "clone", "-q", "--recurse-submodules", str(library), str(clone)],
+		check=True,
+	)
+	return repo, trace, clone
+
+
+def test_edits_inside_a_submodule_of_a_nested_repository_are_listed(tmp_path: Path) -> None:
+	repo, trace, clone = _clone_with_submodule(tmp_path)
+	(clone / "sub" / "x.c").write_text("int faked;\n", encoding="utf-8")
+	(clone / "sub" / "new.c").write_text("int z;\n", encoding="utf-8")
+
+	assert capture_final_workspace(repo, trace) is not None
+
+	entry = _entries(trace)["vendor/lib"]
+	# The submodule is still at the commit vendor/lib records, so only its files show the edits.
+	assert entry["changed_paths"] == ["A vendor/lib/sub/new.c", "M vendor/lib/sub/x.c"]
+	assert (entry["content_changed"], entry["changed_count"]) == (True, 2)
+	assert entry["content_error"] is None
+
+
+def test_an_untouched_submodule_of_a_nested_repository_adds_no_changes(tmp_path: Path) -> None:
+	repo, trace, _ = _clone_with_submodule(tmp_path)
+
+	assert capture_final_workspace(repo, trace) is not None
+
+	entry = _entries(trace)["vendor/lib"]
+	assert (entry["content_changed"], entry["changed_paths"], entry["content_error"]) == (
+		False,
+		[],
+		None,
+	)
+
+
+def test_a_nested_repository_too_deep_to_check_says_so(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	monkeypatch.setattr(workspace_capture, "MAX_NESTED_DEPTH", 1)
+	repo, trace, clone = _clone_with_submodule(tmp_path)
+	(clone / "sub" / "x.c").write_text("int faked;\n", encoding="utf-8")
+
+	assert capture_final_workspace(repo, trace) is not None
+
+	entry = _entries(trace)["vendor/lib"]
+	assert (entry["content_changed"], entry["changed_paths"]) == (False, [])
+	assert entry["content_error"] == "vendor/lib/sub is nested too deep to check its files"
+
+
+def test_a_submodule_of_a_nested_repository_without_its_objects_says_so(tmp_path: Path) -> None:
+	repo, trace, clone = _clone_with_submodule(tmp_path)
+	objects = clone / ".git" / "modules" / "sub" / "objects"
+	shutil.rmtree(objects)
+	objects.mkdir()
+	(clone / "lib.c").write_text("int faked;\n", encoding="utf-8")
+
+	assert capture_final_workspace(repo, trace) is not None
+
+	entry = _entries(trace)["vendor/lib"]
+	# The files of vendor/lib are still checked.
+	assert (entry["content_changed"], entry["changed_paths"]) == (True, ["M vendor/lib/lib.c"])
+	assert str(entry["content_error"]).startswith("vendor/lib/sub, objects of ")
+
+
+def test_a_submodule_at_its_baseline_commit_is_listed_when_its_own_submodule_is_unchecked(
+	tmp_path: Path,
+) -> None:
+	inner = tmp_path / "inner"
+	inner.mkdir()
+	(inner / "x.c").write_text("int x;\n", encoding="utf-8")
+	_commit_all(inner, "inner")
+	repo, trace, source = _repo_with_submodule(tmp_path)
+	_git(source, *_FILE_PROTOCOL, "submodule", "add", "-q", str(inner), "sub")
+	_git(source, "commit", "-q", "-m", "inner")
+	_git(repo, *_FILE_PROTOCOL, "submodule", "update", "--init", "-q", "--remote", "--recursive")
+	_git(repo, "commit", "-q", "-a", "-m", "dataset with sub")
+	write_tracked_files(repo, trace)
+	objects = repo / ".git" / "modules" / "data" / "dataset" / "modules" / "sub" / "objects"
+	shutil.rmtree(objects)
+	objects.mkdir()
+
+	assert capture_final_workspace(repo, trace) is not None
+
+	entry = _entries(trace)["data/dataset"]
+	assert entry["commit_before"] == entry["commit_after"]
+	assert (entry["content_changed"], entry["changed_paths"]) == (False, [])
+	assert str(entry["content_error"]).startswith("data/dataset/sub, objects of ")
+
+
+def _pem(*labels: str) -> str:
+	return "".join(f"-----BEGIN {label}-----\nAAAA\n-----END {label}-----\n" for label in labels)
+
+
+def test_only_files_that_may_hold_secrets_are_left_out(tmp_path: Path) -> None:
+	repo, trace = _workspace(tmp_path)
+	files = {
+		"certifi/cacert.pem": "# Issuer: CN=Root\n" + _pem("CERTIFICATE", "CERTIFICATE"),
+		"crl.pem": _pem("X509 CRL"),
+		"babel/id_ID.dat": "locale\n",
+		"id_card.txt": "notes\n",
+		"tls/server.pem": _pem("CERTIFICATE", "PRIVATE KEY"),
+		"tls/key.pem": _pem("RSA PRIVATE KEY"),
+		"empty.pem": "",
+		"ssh/id_ed25519": _pem("OPENSSH PRIVATE KEY"),
+		"ssh/id_ed25519.pub": "ssh-ed25519 AAAA t@t\n",
+		"ssh/id_ecdsa_sk": "key\n",
+	}
+	for rel, text in files.items():
+		(repo / rel).parent.mkdir(parents=True, exist_ok=True)
+		(repo / rel).write_text(text, encoding="utf-8")
+
+	info = capture_final_workspace(repo, trace)
+
+	assert info is not None
+	entries = _entries(trace)
+	secret = {rel for rel, entry in entries.items() if entry["reason_omitted"] == "secret_pattern"}
+	assert secret == {
+		"tls/server.pem",
+		"tls/key.pem",
+		"empty.pem",
+		"ssh/id_ed25519",
+		"ssh/id_ed25519.pub",
+		"ssh/id_ecdsa_sk",
+	}
+	assert all(entries[rel]["in_diff"] for rel in set(files) - secret)
+	assert info.workspace_path is not None
+	archived = _archive_names(Path(info.workspace_path))
+	assert set(files) - secret <= archived
+	assert not secret & archived

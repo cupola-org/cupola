@@ -55,7 +55,9 @@ workspace mounted at `/repo` and the temporary support directory at
 it installs during the run are still there for the task's oracle. If the
 artifact itself uses Docker (`artifact_requirements.docker = true`), Cupola also
 mounts the host Docker socket and mounts the workspace at its absolute host
-path, so Docker can resolve the bind mounts that the artifact creates. Such a
+path, so Docker can resolve the bind mounts that the artifact creates. The
+oracle's check container, which starts from the run's saved image, gets the
+same socket, so the oracle can check what the agent did with the daemon. Such a
 run needs `--allow-host-docker` and, again, a disposable Chameleon instance.
 
 Nothing the agent can see names the benchmark or the task, including the mounts
@@ -137,6 +139,14 @@ socket mounted (as in the container that the oracle starts from that snapshot),
 it execs the preserved real shell and passes its output and exit status through
 unchanged.
 
+cush passes the command's output to the agent through pipes of its own, so it
+can record that output, and it returns as soon as the real shell exits, as bash
+would. A job that the command leaves running, as in `make && nohup ./run.sh &`,
+inherits those pipes and can hold them open long after the shell has exited, so
+cush reads them for only 200 ms more, records what it read and names the streams
+still held in the record's `held_open`. A detached process then forwards what
+the job writes later to the agent, so the job never writes into a closed pipe.
+
 Command monitoring requires `runtime.mode = "docker"`, and if cush cannot be
 installed or the probe fails, the run stops with an error.
 
@@ -216,12 +226,22 @@ wrapped, so `sh -c` and most `make` recipe lines do not appear in
 `artifact_requirements.docker = true` can start its own containers, which have
 neither cush nor the socket.
 
+Output that a background job writes more than 200 ms after its shell exits
+reaches the agent but not the trace, and `held_open` in the record says which
+streams it could have arrived on. The process that forwards it is a second
+`cush`, which an outer shell monitor that is a subreaper can list among its
+orphans.
+
 The agent can also defeat the monitor, as it runs with passwordless sudo and
 could put the original bash back itself or delete the preserved copy (which
 would leave the snapshot without a working shell). Nothing checks for this yet.
-Finally, the broker's probe that snapshots files walks the workspace before and
-after every command, and on a large artifact tree it runs out of time and
-reports `skipped`, so a missing file snapshot is normal.
+Finally, the broker's probe that snapshots files lists the workspace after
+commands end, off the path of the shells, and credits each shell with the
+changes whose ctime falls between its start and end (see
+[commands.jsonl](records.md#commandsjsonl)). The time a listing may take grows
+with the workspace, and when it runs out, or the workspace holds more than
+300,000 untracked files, the tracked files are still compared and only the
+untracked part is missing, which is normal on a large artifact tree.
 
 ## Oracle scoring
 
