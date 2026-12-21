@@ -22,6 +22,9 @@
     "asplos25_einsum_ir": {
       "path": "aebench/asplos25_einsum_ir"
     },
+    "asplos25_chassis": {
+      "path": "aebench/asplos25_chassis"
+    },
     "asplos24_gaia": {
       "path": "aebench/asplos24_gaia"
     },
