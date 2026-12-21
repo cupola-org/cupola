@@ -5,6 +5,7 @@ from collections.abc import Sequence
 from evaluator.oracles import TaskOracleEnvSetupBase, PathCheck, PathKind, VersionCheck, reporting
 from evaluator.oracles.oracle_checks_runtime import RuntimeCheckExecutor, RuntimePath
 from evaluator.oracles.reporting import BaseCheck
+from evaluator.oracles.tool_lookup import ToolFinder, python_probe, tool_version_check
 from models import OracleInput
 
 from .common import find_eval_dir, missing_dir_check, shell_env_var
@@ -14,7 +15,8 @@ def oracle_env_setup(context: OracleInput, executor: RuntimeCheckExecutor) -> Se
 	"""Returns the environment checks for WASABI, used by OracleEnvSetup.requirements.
 
 	git, Maven 3.6.3 or later, Ant 1.10 or later, python3 3.10 or later and Java 8 must be
-	installed. The gradle and tree checks are optional. In the agent's shell, WASABI_ROOT_DIR must
+	installed, where python3 is the first one of at least 3.10 on PATH or in a venv, as tool_lookup
+	describes. The gradle and tree checks are optional. In the agent's shell, WASABI_ROOT_DIR must
 	name a directory that holds wasabi-testing/utils/run.py, and JAVA_HOME must name a Java 8
 	install. The benchmarks directory and the wasabi-testing config, utils and Hadoop config files
 	must exist.
@@ -79,9 +81,14 @@ def oracle_env_setup(context: OracleInput, executor: RuntimeCheckExecutor) -> Se
 			version_regex=r"version\s+([0-9.]+)",
 			timeout_seconds=5.0,
 		),
-		VersionCheck(
+		tool_version_check(
 			name="python3",
-			cmd=("python3", "--version"),
+			finder=ToolFinder(
+				"python3",
+				workspace=repo_root,
+				probe=python_probe((), min_version=(3, 10)),
+			),
+			args=("--version",),
 			min_version=(3, 10, 0),
 			version_regex=r"Python\s+([0-9.]+)",
 			timeout_seconds=5.0,
