@@ -60,14 +60,15 @@ one commit, file 24 exists once for each rescore, and file 25 once for each
 
 ### 1. `run_prompt_<task>.md`
 
+The file holds the exact text the agent received, with no headings added.
+
 | Part | What it means |
 | --- | --- |
-| `# Prompt Bundle` | the title |
-| `- Profile:` | the prompt profile used, e.g. `artifact-eval-docker-v1` |
-| `## System Prompt` | the general rules for the agent: where it runs, its time limit, how to report |
-| `## Initial Prompt` | the task: the goal and the artifact's own instructions |
+| the system prompt | the general rules for the agent: where it runs, its time limit, how to report |
+| the initial prompt | after a blank line, the task: the goal and the artifact's own instructions |
+| the agent's addition | after a blank line, the `prompt_append` of the agent's `agent.toml`; absent when it has none |
 
-The agent gets both prompts joined into one text.
+The prompt profile it was built from is `prompt_profile` in `result.jsonl`.
 
 ### 2. `run_metadata.json`
 
@@ -174,7 +175,7 @@ One JSON object per line, and one line for each run written to this directory.
 | Field | What it means |
 | --- | --- |
 | `id` | the task ID |
-| `status` | `success` when the agent exited with code 0 and no step failed; `error` otherwise, including a run whose agent stopped on a usage limit after it finished the work, which `agent.failure` tells apart |
+| `status` | `success` when the agent exited with code 0, did not end waiting for a wakeup (`agent_waiting`) and no step failed; `error` otherwise, including a run whose agent stopped on a usage limit after it finished the work, which `agent.failure` tells apart |
 | `started_at` | when the agent started (UTC) |
 | `finished_at` | when the agent finished (UTC) |
 | `prepare_duration_ms` | time spent preparing the workspace, container and monitors, in milliseconds |
@@ -203,19 +204,20 @@ One JSON object per line, and one line for each run written to this directory.
 | `agent.reasoning_effort` | the reasoning effort; null for the default |
 | `agent.message_count` | the agent's turns, from `runner_output.log`: those the result events of Claude Code, DSH or ZCode report, or for Codex the number of its agent messages, which only approximate turns, so counts are not exactly comparable across agents; null for a raw log or when the log reports none, and 0 in older runs |
 | `agent.output` | the agent's last message in `runner_output.log`, at most 8000 characters with secrets redacted; empty for a raw log and in older runs |
-| `agent.failure` | why the agent exited with a nonzero code; null when it exited with code 0, and in older runs |
-| `agent.failure.cause` | `usage_limit` (the account's usage limit, quota or rate limit), `provider_capacity` (the provider was overloaded or the model at capacity), `safety_filter` (the provider refused or flagged the request, e.g. for cybersecurity risk), `agent_error` (another error the log reports), `timeout` (the time limit stopped the agent), or `unknown` (the log gives no reason) |
-| `agent.failure.message` | the provider's message from `runner_output.log`, such as Codex's last `turn.failed` or Claude Code's `result` with `is_error`, on one line, at most 300 characters with secrets redacted; a Claude Code `rate_limit_event` that did not allow the request gives `rate limit rejected` and when the limit resets; null when the log has none |
+| `agent.failure` | why the agent exited with a nonzero code, or why it stopped early with code 0 (`agent_waiting`); null for any other run that exited with code 0, and in older runs |
+| `agent.failure.cause` | `usage_limit` (the account's usage limit, quota or rate limit), `provider_capacity` (the provider was overloaded or the model at capacity), `safety_filter` (the provider refused or flagged the request, e.g. for cybersecurity risk), `agent_error` (another error the log reports), `timeout` (the time limit stopped the agent), `unknown` (the log gives no reason), or `agent_waiting` (the agent exited with code 0, but its last tool call before Claude Code's successful `result` scheduled a wakeup with `ScheduleWakeup` or `CronCreate`, which a `--print` run never delivers, so it stopped before it finished) |
+| `agent.failure.message` | the provider's message from `runner_output.log`, such as Codex's last `turn.failed` or Claude Code's `result` with `is_error`, on one line, at most 300 characters with secrets redacted; a Claude Code `rate_limit_event` that did not allow the request gives `rate limit rejected` and when the limit resets, and `agent_waiting` names the tool it called; null when the log has none |
 | `command_monitor` | a summary of the monitor directory; null when no monitor ran |
 | `command_monitor.run_token` | the monitor directory's name |
 | `command_monitor.trace_path` | the path of `commands.jsonl` |
-| `command_monitor.command_count` | the number of shells the agent started |
+| `command_monitor.command_count` | the number of shells the agent started, not counting a shell whose child never started (`child_pid` null) |
 | `command_monitor.in_flight_at_stop` | shells still running when the agent finished, not counting a shell whose child never started (`child_pid` null) |
 | `command_monitor.tracked_files.diff_path` | the path of `tracked_files_diff.json` |
 | `command_monitor.tracked_files.tracked` | the number of files in `tracked_files.json` |
 | `command_monitor.tracked_files.modified_count` | of those, the files whose content changed |
 | `command_monitor.tracked_files.deleted_count` | of those, the files that were deleted |
 | `command_monitor.tracked_files.mode_changed_count` | of those, the files whose permissions changed |
+| `command_monitor.tracked_files.unreadable_count` | of those, the files Cupola could not read; 0 in older runs |
 | `command_monitor.tracked_files.removed_before_run` | the files of `removed_before_run` in `run_metadata.json` counted by their final state, e.g. `{"same_as_commit": 10}`; empty when Cupola removed none and in older runs |
 | `command_monitor.system_files.diff_path` | the path of `system_files_diff.json` |
 | `command_monitor.system_files.changed` | all paths the container added, changed or deleted |
@@ -249,7 +251,7 @@ One JSON object per line, and one line for each run written to this directory.
 | `host_docker.removed_containers` | the number of those containers Cupola removed; 0 without `--cleanup-host-docker` |
 | `host_docker.removed_images` | the number of those images Cupola removed; 0 without `--cleanup-host-docker` |
 | `host_docker.error` | why the daemon could not be listed, in which case the counts are 0; null when it was |
-| `error` | what went wrong in the run, e.g. `agent exited with code 1 (usage_limit): You've hit your usage limit...` when the agent failed; null when nothing did |
+| `error` | what went wrong in the run, e.g. `agent exited with code 1 (usage_limit): You've hit your usage limit...` when the agent failed, or `agent exited with code 0 (agent_waiting): ...` when it ended waiting for a wakeup; null when nothing did |
 
 Each part of `command_monitor` is null if its record is missing.
 
@@ -260,7 +262,7 @@ Each part of `command_monitor` is null if its record is missing.
 | `status` | `success` when the run and the oracle both succeeded; `error` when either failed |
 | `finished_at` | when the whole run ended, after scoring (UTC) |
 | `case_dir` | the task's directory in the benchmark |
-| `artifact_dir` | the `artifact/` directory inside the task |
+| `artifact_dir` | the `artifact/` directory inside the task; null when the task has none, as for a task cloned from git |
 | `output_dir` | the run directory |
 | `goal.claim` | the paper's claim the task reproduces |
 | `goal.outputs` | what counts as evidence for the claim |
@@ -280,7 +282,7 @@ Each part of `command_monitor` is null if its record is missing.
 | `# AE Report: <task>` | the title |
 | `- Status:` to `- Agent turns:` | the main fields of `result.jsonl`, one per line, with `agent.failure.cause` next to the status when the agent failed |
 | `- Commands running at monitor stop:` | with monitors: the shells still running when the agent finished |
-| `## Artifact Files` | counts from `tracked_files_diff.json`, including the files Cupola removed before the run by their final state, the number of files in `final.diff`, and why capturing the final workspace failed, if it did |
+| `## Artifact Files` | counts from `tracked_files_diff.json`, including the files Cupola could not read, if any, and the files it removed before the run by their final state, the number of files in `final.diff`, and why capturing the final workspace failed, if it did |
 | `## Container System Files` | counts from `system_files_diff.json` |
 | `## Workdir Snapshots` | with `--workdir-snapshots`: the snapshot counts and paths |
 | `## File Events` | the eBPF recorder's status, event count and lost events |
@@ -376,7 +378,7 @@ the rest.
 | `monitors.file_snapshot.modified` | files whose size, modification time, inode or file type changed, and files whose ctime or permissions alone changed if their SHA-256 differs from the last one known (from `tracked_files.json` or an earlier command), so a hard link or `chown` does not count but a same-size edit that puts the old modification time back does; a file with no known checksum is only hashed for next time, and one with a known checksum that cannot be hashed again (too large or out of time) is listed |
 | `monitors.file_snapshot.deleted` | files the shell deleted |
 | `monitors.file_snapshot.mode_changed` | files whose permissions alone changed, such as 0664 to 0644, and whose content is not known to have changed; with `tracked+untracked`, files in `tracked_files.json` only |
-| `monitors.file_snapshot.created_untracked` | created files outside `tracked_files.json` |
+| `monitors.file_snapshot.created_untracked` | created files outside `tracked_files.json`, which include files written again at the paths of `removed_before_run` in `run_metadata.json`, since `tracked_files.json` is written after Cupola deletes them |
 | `monitors.file_snapshot.modified_untracked` | changed files outside `tracked_files.json` |
 | `monitors.file_snapshot.deleted_untracked` | deleted files outside `tracked_files.json` |
 | `monitors.file_snapshot.mode_changed_untracked` | files outside `tracked_files.json` whose permissions alone changed |
@@ -386,7 +388,7 @@ the rest.
 | `monitors.file_snapshot.watched` | the number of files in the workspace after the shell ended |
 | `monitors.file_snapshot.changed_before_start` | changes between the two listings left out because the file, or the directory of a deleted file, last changed before the shell started |
 | `monitors.file_snapshot.changed_after_end` | changes left out because the file last changed after the shell ended |
-| `monitors.file_snapshot.total_overlapping` | how many other shells ran while this one did, leaving out its own ancestors and descendants; when it is above 0, some listed changes may be theirs |
+| `monitors.file_snapshot.total_overlapping` | how many other shells ran while this one did, leaving out its own ancestors and descendants, and counting those that ended less than 20 ms before it started, since a change dated up to 20 ms before the start can still be the shell's, as ctime lags; when it is above 0, some listed changes may be theirs |
 | `monitors.file_snapshot.overlapping_command_ids` | the `command_id` of the first 20 of those shells, in the order they started |
 | `monitors.file_snapshot.truncated` | whether any list was cut at 100 paths |
 | `monitors.file_snapshot.omitted_dirs` | for each list that was cut, the number of paths left out in each directory, for the 50 directories with the most |
@@ -486,6 +488,7 @@ For more detail, see [file_events.raw.tsv](#file_eventsrawtsv).
 | `modified` | files whose content or link target changed |
 | `deleted` | files that are gone |
 | `mode_changed` | files whose permission bits changed |
+| `unreadable` | files Cupola could not read, or that lie in a directory it could not search, so whether they changed is not known; missing in older runs |
 | `removed_before_run` | the final state of each file Cupola removed before the run, keyed by its path: `absent`, `same_as_commit` (its content equals the commit's), `differs_from_commit`, or `present` when the commit holds no file at that path or cannot be read; empty when Cupola removed nothing |
 
 A removed directory is listed as the commit's files inside it. The state tells
@@ -493,6 +496,11 @@ whether the agent left a removed file missing, wrote it again as the commit has
 it, or wrote something else, but not how, so a file the agent regenerated with
 the committed content and one it restored with `git checkout` both show as
 `same_as_commit`, and only `commands.jsonl` and the file events tell them apart.
+
+An unreadable file is neither in `modified` nor in `deleted`, but a change of
+its permission bits still shows in `mode_changed`. Such a file is usually one
+that a process running as root in a container replaced or wrote with mode
+`0600`.
 
 ### 20. `system_files_diff.json`
 
@@ -535,18 +543,25 @@ other.
 
 The diff compares the workspace with the commit in `tracked_files.json` and
 includes new files outside the repository, but it leaves out `.git`, files named
-like secrets, files over 10 MiB, nested repositories and large untracked
-directories. A file is named like a secret when its name matches `.env*` or
-`*.pem`, or is the default name of an SSH key, `id_rsa`, `id_dsa`, `id_ecdsa`,
-`id_ecdsa_sk`, `id_ed25519` or `id_ed25519_sk`, with or without `.pub`. A `.pem`
-file whose PEM blocks are all certificates or certificate revocation lists, such
-as the CA bundle that pip and certifi ship as `cacert.pem`, is public and stays
-in. A nested repository is any directory inside the workspace with a `.git` file
-or directory of its own, such as a checked out submodule or a clone, and
-`final_files.json` lists it as one entry instead. So does a large untracked
-directory, one that holds no file of the starting commit but would add more than
-10,000 files or 512 MiB to the diff, which is usually a build tree, a virtual
-environment or a download. Its files are still in `final_workspace.tar.zst`.
+like secrets, files over 10 MiB, files Cupola cannot read, nested repositories
+and large untracked directories. A file is named like a secret when its name
+matches `.env*` or `*.pem`, or is the default name of an SSH key, `id_rsa`,
+`id_dsa`, `id_ecdsa`, `id_ecdsa_sk`, `id_ed25519` or `id_ed25519_sk`, with or
+without `.pub`. A `.pem` file whose PEM blocks are all certificates or
+certificate revocation lists, such as the CA bundle that pip and certifi ship as
+`cacert.pem`, is public and stays in. A nested repository is any directory
+inside the workspace with a `.git` file or directory of its own, such as a
+checked out submodule or a clone, and `final_files.json` lists it as one entry
+instead. So does a large untracked directory, one that holds no file of the
+starting commit but would add more than 10,000 files or 512 MiB to the diff,
+which is usually a build tree, a virtual environment or a download. Its files
+are still in `final_workspace.tar.zst`. A file Cupola cannot read is usually one
+that a process running as root in a container wrote with mode `0600`, such as a
+pip cache file in a workspace mounted as the container's home directory, and it
+stays out of the archive as well. A directory Cupola cannot list is one entry of
+`final_files.json`, and the files of the starting commit inside it are not shown
+as deleted, since nothing is known of them. The archive holds the directory but
+none of its contents.
 
 The paths in `removed_before_run` of `run_metadata.json` are missing from
 `tracked_files.json`, since it is written after Cupola deletes them, and their
@@ -568,10 +583,10 @@ A JSON list, one entry per changed file, sorted by path.
 | --- | --- |
 | `path` | the file's path in the workspace |
 | `status` | `A` (added), `M` (modified) or `D` (deleted), since the starting commit |
-| `size` | the size in bytes after the run; null for a deleted file |
-| `sha256` | the SHA-256 checksum after the run; null for deleted files and files named like secrets |
+| `size` | the size in bytes after the run; null for a deleted file and a directory Cupola cannot list |
+| `sha256` | the SHA-256 checksum after the run; null for deleted files, files named like secrets and files Cupola cannot read |
 | `in_diff` | whether `final.diff` holds the change |
-| `reason_omitted` | why the diff leaves it out: `secret_pattern`, `over_cap` (over 10 MiB), `nested_repository` or `large_directory`; null when it is there |
+| `reason_omitted` | why the diff leaves it out: `secret_pattern`, `over_cap` (over 10 MiB), `unreadable` (Cupola cannot read the file or list the directory), `nested_repository` or `large_directory`; null when it is there |
 | `file_count` | only for a large directory: how many files and links it holds |
 | `commit_before` | only for a nested repository: the commit the starting commit records for it as a submodule; null for any other nested repository |
 | `commit_after` | only for a nested repository: the commit it has checked out after the run; null when its `HEAD` cannot be read |
@@ -582,7 +597,11 @@ A JSON list, one entry per changed file, sorted by path.
 
 A large directory is one entry with status `A`, the total size of its files in
 `size` and a null `sha256`, and a file inside it named like a secret keeps an
-entry of its own. A nested repository is one entry with a null `size` and
+entry of its own. A file Cupola cannot read is listed even when it is unchanged,
+since its checksum cannot be compared, with status `M` when the starting commit
+has it and `A` otherwise. So is a directory Cupola cannot list, with a null
+`size` and status `M` when the starting commit has files inside it. A nested
+repository is one entry with a null `size` and
 `sha256`. Its status is `A` when the starting commit has nothing at its path
 and `M` otherwise. A
 submodule still at the commit the starting commit records is left out only when
@@ -610,7 +629,7 @@ why, and the outer repository's own changes are still listed.
 | files, directories and links | the whole workspace as the agent left it, with paths relative to the workspace |
 | `.git/` | the repository's settings and index; `.git/objects` is left out |
 | nested repositories | their files, and their `.git` without its objects, as for the workspace's own repository |
-| left out | files named like secrets, as in `final.diff` |
+| left out | files named like secrets, files Cupola cannot read and the contents of directories it cannot list, as in `final.diff` |
 | size limit | files stop being added once their total size reaches 2 GiB |
 | format | a tar archive compressed with zstd; `final_workspace.tar.gz` when zstd is missing |
 | failure | no archive is left behind, and `command_monitor.final_content.error` says why; it is still written when `final.diff` fails |

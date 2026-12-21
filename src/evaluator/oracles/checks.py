@@ -180,7 +180,8 @@ class VersionCheck(BaseCheck):
 		group, the group holds the version text, and otherwise the whole match does. The first
 		major.minor or major.minor.patch number in that text is the version, and a missing patch
 		counts as 0. The check fails if the command cannot run, times out, exits nonzero or prints
-		no version in range.
+		no version in range. The message names the program by its file name and the version it
+		found, in range or not.
 		"""
 		executable = self.cmd[0]
 		try:
@@ -250,22 +251,27 @@ class VersionCheck(BaseCheck):
 				stderr=proc.stderr,
 				returncode=proc.returncode,
 			)
+		# A ToolCheck names the found path after this message, so the message names only the program.
+		program = pathlib.PurePath(executable).name
 		if self.min_version is not None and found_version < self.min_version:
 			return CheckResult.failure(
-				f"{executable!r} version {self._format_version(found_version)} does not satisfy {self._format_requirement()}",
+				f"{program} version {self._format_version(found_version)} does not satisfy {self._format_requirement()}",
 				stdout=proc.stdout,
 				stderr=proc.stderr,
 				returncode=proc.returncode,
 			)
 		if self.max_version is not None and found_version > self.max_version:
 			return CheckResult.failure(
-				f"{executable!r} version {self._format_version(found_version)} does not satisfy {self._format_requirement()}",
+				f"{program} version {self._format_version(found_version)} does not satisfy {self._format_requirement()}",
 				stdout=proc.stdout,
 				stderr=proc.stderr,
 				returncode=proc.returncode,
 			)
 		return CheckResult.success(
-			stdout=proc.stdout, stderr=proc.stderr, returncode=proc.returncode
+			f"{program} version {self._format_version(found_version)} satisfies {self._format_requirement()}",
+			stdout=proc.stdout,
+			stderr=proc.stderr,
+			returncode=proc.returncode,
 		)
 
 

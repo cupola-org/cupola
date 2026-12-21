@@ -52,6 +52,33 @@ def _claude_result(**fields: str | int | bool | None) -> str:
 	return _CLAUDE_LOG.rsplit('{"type":"result"', 1)[0] + json.dumps(payload) + "\n"
 
 
+def _claude_event(event_type: str, *content: dict[str, object], parent: str | None = None) -> str:
+	payload = {
+		"type": event_type,
+		"session_id": "session-1",
+		"parent_tool_use_id": parent,
+		"message": {"content": list(content)},
+	}
+	return json.dumps(payload) + "\n"
+
+
+def _tool_call(name: str, *, parent: str | None = None) -> str:
+	block = {"type": "tool_use", "id": f"tool-{name}", "name": name, "input": {}}
+	return _claude_event("assistant", block, parent=parent)
+
+
+def _claude_ending(*events: str, is_error: bool = False) -> str:
+	"""The finished Claude Code log of _CLAUDE_LOG with events added before its result."""
+	text = _claude_event("assistant", {"type": "text", "text": "In progress, the build is at 47%."})
+	return _claude_result(is_error=is_error).replace(
+		'{"type": "result"', "".join(events) + text + '{"type": "result"'
+	)
+
+
+_WAKEUP = _tool_call("ScheduleWakeup") + _claude_event(
+	"user",
+	{"type": "tool_result", "tool_use_id": "tool-ScheduleWakeup", "content": "end the turn"},
+)
 _REJECTED = (
 	'{"type":"rate_limit_event","rate_limit_info":{"status":"rejected",'
 	'"resetsAt":1797690000,"rateLimitType":"five_hour"},"session_id":"session-1"}\n'
@@ -167,6 +194,43 @@ def test_agent_log_of_a_finished_run_has_no_failure(
 	assert read_agent_log(path, trace_format, {}).failure is None
 
 
+@pytest.mark.parametrize("tool", ["ScheduleWakeup", "CronCreate"])
+def test_agent_that_ended_its_turn_after_scheduling_a_wakeup_was_waiting(
+	tmp_path: Path, tool: str
+) -> None:
+	path = tmp_path / "runner_output.log"
+	path.write_text(_claude_ending(_WAKEUP.replace("ScheduleWakeup", tool)), encoding="utf-8")
+
+	assert read_agent_log(path, TraceFormat.CLAUDE_CODE, {}).failure == AgentFailure(
+		cause=AgentFailureCause.AGENT_WAITING,
+		message=f"the agent ended its turn after calling {tool}, "
+		"but a non-interactive run never wakes it",
+	)
+
+
+@pytest.mark.parametrize(
+	("events", "is_error", "cause"),
+	[
+		# It kept working after the wakeup was scheduled.
+		(_WAKEUP + _tool_call("Bash"), False, None),
+		# A subagent's wakeup does not end the main agent's turn.
+		(_tool_call("Task") + _tool_call("ScheduleWakeup", parent="tool-Task"), False, None),
+		# A failed result keeps its own cause.
+		(_WAKEUP, True, AgentFailureCause.AGENT_ERROR),
+	],
+	ids=["later-tool-call", "subagent", "failed-result"],
+)
+def test_agent_is_not_waiting_unless_its_last_tool_call_scheduled_a_wakeup(
+	tmp_path: Path, events: str, is_error: bool, cause: AgentFailureCause | None
+) -> None:
+	path = tmp_path / "runner_output.log"
+	path.write_text(_claude_ending(events, is_error=is_error), encoding="utf-8")
+
+	failure = read_agent_log(path, TraceFormat.CLAUDE_CODE, {}).failure
+
+	assert (failure.cause if failure else None) == cause
+
+
 def test_failure_message_is_redacted_and_cut(tmp_path: Path) -> None:
 	path = tmp_path / "runner_output.log"
 	path.write_text(_codex_failed("usage limit for secret-value " + "x" * 500), encoding="utf-8")
@@ -193,8 +257,10 @@ class ExitingRuntime(FakeRuntime):
 		return subprocess.CompletedProcess(cmd, self.exit_code, "", "")
 
 
-def _run(tmp_path: Path, runtime: ExitingRuntime) -> AgentResult:
-	agent = _write_agent(tmp_path / "agents" / "codex", "true\n", 'trace_format = "codex"\n')
+def _run(tmp_path: Path, runtime: ExitingRuntime, trace_format: str = "codex") -> AgentResult:
+	agent = _write_agent(
+		tmp_path / "agents" / trace_format, "true\n", f'trace_format = "{trace_format}"\n'
+	)
 	return run_agent(
 		agent,
 		model="model-test",
@@ -251,6 +317,20 @@ def test_runner_records_no_failure_for_a_zero_exit_code(tmp_path: Path) -> None:
 
 	assert result.failure is None
 	assert agent_exit_error(result) == "agent exited with code 0"
+
+
+def test_runner_records_an_agent_that_exited_with_zero_while_waiting(tmp_path: Path) -> None:
+	runtime = ExitingRuntime(exit_code=0)
+	runtime.log = _claude_ending(_WAKEUP)
+
+	result = _run(tmp_path, runtime, "claude_code")
+
+	assert result.failure is not None
+	assert result.failure.cause == AgentFailureCause.AGENT_WAITING
+	assert agent_exit_error(result) == (
+		"agent exited with code 0 (agent_waiting): the agent ended its turn after calling "
+		"ScheduleWakeup, but a non-interactive run never wakes it"
+	)
 
 
 def test_report_shows_the_failure_cause_next_to_the_status(tmp_path: Path) -> None:

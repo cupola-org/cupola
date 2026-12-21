@@ -322,7 +322,10 @@ class PromptBundle(_Model):
 
 
 class AgentFailureCause(str, Enum):
-	"""Why an agent exited with a nonzero code, as its log or the time limit shows."""
+	"""Why an agent failed, as its log or the time limit shows.
+
+	Every cause but agent_waiting comes with a nonzero exit code.
+	"""
 
 	# The account's usage limit, quota or rate limit.
 	USAGE_LIMIT = "usage_limit"
@@ -336,6 +339,9 @@ class AgentFailureCause(str, Enum):
 	TIMEOUT = "timeout"
 	# The log gives no reason.
 	UNKNOWN = "unknown"
+	# The agent exited with 0 but ended its turn waiting for a wakeup it had scheduled, such as with
+	# Claude Code's ScheduleWakeup, which a non-interactive run never delivers.
+	AGENT_WAITING = "agent_waiting"
 
 
 class AgentFailure(_Model):
@@ -353,7 +359,8 @@ class AgentResult(_Model):
 	message_count: int | None = None
 	# The agent's last message, which the report shows as its summary.
 	output: str = ""
-	# Why the agent exited with a nonzero code. None when it exited with 0, and in older runs.
+	# Why the agent exited with a nonzero code, or agent_waiting when it exited with 0 while waiting
+	# for a wakeup. None for any other run that exited with 0, and in older runs.
 	failure: AgentFailure | None = None
 
 
@@ -397,6 +404,8 @@ class TrackedFilesCheck(_Model):
 	modified_count: int = 0
 	deleted_count: int = 0
 	mode_changed_count: int = 0
+	# Files whose content could not be read, so neither modified nor deleted is known.
+	unreadable_count: int = 0
 	# The files Cupola removed before the run, counted by their final state, such as
 	# {"same_as_commit": 10}. Empty when it removed none.
 	removed_before_run: dict[str, int] = Field(default_factory=dict)
@@ -864,7 +873,8 @@ class TaskRunResult(BaseModel):
 	status: TaskStatus
 	finished_at: datetime
 	case_dir: str
-	artifact_dir: str
+	# None for a task without a bundled artifact/ directory, such as one cloned from git.
+	artifact_dir: str | None
 	output_dir: str
 	goal: Goal
 	runtime_result: RunResult

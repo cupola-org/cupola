@@ -8,6 +8,8 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from runtime.workspace_capture import (
 	TRACKED_FILES_BASENAME,
 	TRACKED_FILES_DIFF_BASENAME,
@@ -88,6 +90,7 @@ def test_the_check_reports_modified_and_deleted_tracked_files(tmp_path: Path) ->
 		"modified": ["scripts/aggregate.py"],
 		"deleted": ["src.c"],
 		"mode_changed": [],
+		"unreadable": [],
 		"removed_before_run": {},
 	}
 
@@ -110,6 +113,36 @@ def test_a_chmod_is_reported_as_a_mode_change_not_a_modification(tmp_path: Path)
 	diff = json.loads((trace / TRACKED_FILES_DIFF_BASENAME).read_text(encoding="utf-8"))
 	assert diff["mode_changed"] == ["scripts/aggregate.py"]
 	assert diff["modified"] == []
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads files of any mode")
+def test_unreadable_tracked_files_are_listed_not_modified_or_deleted(tmp_path: Path) -> None:
+	repo = _artifact_checkout(tmp_path)
+	trace = tmp_path / "trace"
+	trace.mkdir()
+	write_tracked_files(repo, trace)
+	(repo / "link.c").unlink()
+	locked = (repo / "src.c", repo / "scripts")
+	for path in locked:
+		path.chmod(0)
+
+	try:
+		check = check_tracked_files(repo, trace)
+	finally:
+		(repo / "src.c").chmod(0o644)
+		(repo / "scripts").chmod(0o755)
+
+	assert check is not None
+	assert check.unreadable_count == 2
+	diff = json.loads((trace / TRACKED_FILES_DIFF_BASENAME).read_text(encoding="utf-8"))
+	assert diff == {
+		"tracked": 3,
+		"modified": [],
+		"deleted": ["link.c"],
+		"mode_changed": ["src.c"],
+		"unreadable": ["scripts/aggregate.py", "src.c"],
+		"removed_before_run": {},
+	}
 
 
 def test_a_list_recorded_without_modes_reports_no_mode_changes(tmp_path: Path) -> None:

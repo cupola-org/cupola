@@ -9,6 +9,7 @@ from pathlib import Path
 from evaluator.oracles.oracle_checks_runtime import (
 	OraclePath,
 	RuntimeCheckExecutor,
+	check_path_exists,
 	check_read_file_text,
 )
 from evaluator.oracles.reporting import BaseCheck, CheckResult
@@ -178,7 +179,13 @@ class VerifyAllLogCheck(BaseCheck):
 		least one verified obligation in all. It may not contain a Dafny error line. Timeouts fail
 		the section, except one timeout of each lemma that _KNOWN_SLOW_LEMMAS lists for that
 		section, when the summaries count exactly as many timeouts as the log names such lemmas.
+		A missing log fails with a reminder that verify-all deletes *.log files when it starts.
 		"""
+		if not check_path_exists(self.path, executor=executor):
+			return CheckResult.failure(
+				f"{self.path} does not exist, and verify-all starts by running ./clean, which "
+				"deletes every *.log file under kondoPrototypes"
+			)
 		try:
 			text = _read_runtime_text(
 				self.path,
