@@ -28,9 +28,9 @@ append = """
 EVALUATION:
 - README.md only names the project. The paper's evaluation is produced by the scripts in test_scripts/, run from the repository root. Each <family>_no_storage_compare.py compares PowerMove without the storage zone against Enola; each <family>_storage_compare.py compares PowerMove with and without the storage zone. Each writes data/<script>.txt.
 - Run both scripts for these families and sizes only: qaoa_regular3 at 30 qubits, qsim_rand_0.3 at 10 qubits, qft at 18 qubits, vqe at 30 qubits, bv at 14 qubits. Larger sizes are not needed.
-- You may edit the scripts' N_Qubit_List to the size above, and fix the instance index to 0 where a script picks it with random.choice. Do not change mvqc.py, enola.py, or anything under placer/, router/, or scheduler/.
+- Set each script's N_Qubit_List to the size above, and set the instance index to 0 where a script picks it with random.choice, since the unedited QFT scripts also compile QFT-29 and QFT-63, which take Enola many hours. Do not change mvqc.py, enola.py, or anything under placer/, router/, or scheduler/.
 - Save the complete stdout and stderr of each script run as logs/<script>.log, e.g. mkdir -p logs && PYTHONPATH=. python3 test_scripts/qft_no_storage_compare.py 2>&1 | tee logs/qft_no_storage_compare.log.
-- Enola is slow on QFT; let it finish.
+- Enola takes about three hours on QFT-18, so let qft_no_storage_compare.py finish.
 """
 
 [run.runtime]
