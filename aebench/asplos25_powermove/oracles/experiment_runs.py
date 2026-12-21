@@ -3,15 +3,30 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from evaluator.oracles import TaskOracleExperimentRunsBase
+from evaluator.oracles.freshness import FilesWrittenDuringRunCheck, run_start
 from evaluator.oracles.reporting import BaseCheck
 
-from .consts import WORKLOADS
+from .consts import DATA_FILES, LOG_FILES, WORKLOADS
 from .parsing import PowerMoveEvaluationCheck
 
 
 class OracleExperimentRuns(TaskOracleExperimentRunsBase):
 	def requirements(self) -> Sequence[BaseCheck]:
+		"""Returns the checks on the comparison files and logs of the ten scoped scripts.
+
+		The repository commits data/, and Cupola removes the scoped files before the run, so each
+		of them and its log must have been written during the run.
+		"""
+		outputs = DATA_FILES + LOG_FILES
 		return (
+			FilesWrittenDuringRunCheck(
+				name="outputs_written_during_run",
+				label="comparison files and logs",
+				root=self.runtime_path(),
+				patterns=outputs,
+				started_at=run_start(self.context),
+				min_count=len(outputs),
+			),
 			PowerMoveEvaluationCheck(
 				name="powermove_evaluation",
 				workloads={

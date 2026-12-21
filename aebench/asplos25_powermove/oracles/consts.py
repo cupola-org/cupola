@@ -8,3 +8,12 @@ WORKLOADS = {
 	"vqe_30": ("vqe", 30, "vqe/vqe_n30.qasm"),
 	"bv_14": ("bv", 14, "bv/bv_n14.qasm"),
 }
+
+# The comparison files each scoped test script writes under data/, with its log under logs/.
+SCRIPT_STEMS = tuple(
+	f"{family}_{kind}_compare"
+	for family, _, _ in WORKLOADS.values()
+	for kind in ("no_storage", "storage")
+)
+DATA_FILES = tuple(f"data/{stem}.txt" for stem in SCRIPT_STEMS)
+LOG_FILES = tuple(f"logs/{stem}.log" for stem in SCRIPT_STEMS)

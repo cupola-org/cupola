@@ -47,6 +47,22 @@ compose = false
 [run.artifact_requirements.hardware]
 network = true
 
+# The repository commits the comparison files the oracle checks. Cupola deletes them before the
+# agent starts, so the oracle sees the files the run wrote.
+[run.prepare]
+remove = [
+  "data/qaoa_regular3_no_storage_compare.txt",
+  "data/qaoa_regular3_storage_compare.txt",
+  "data/qsim_rand_0.3_no_storage_compare.txt",
+  "data/qsim_rand_0.3_storage_compare.txt",
+  "data/qft_no_storage_compare.txt",
+  "data/qft_storage_compare.txt",
+  "data/vqe_no_storage_compare.txt",
+  "data/vqe_storage_compare.txt",
+  "data/bv_no_storage_compare.txt",
+  "data/bv_storage_compare.txt",
+]
+
 [oracle]
 expected_score = 4
 placeholder = false
@@ -62,4 +78,4 @@ source_type = "git"
 url = "https://github.com/Scarlett0815/PowerMove.git"
 ref = "5918ada6a19a0824ec8f3dd65344344d8bb3cb21"
 requested_ref = "main"
-artifact_mode = "overlay"
+artifact_mode = "upstream"
