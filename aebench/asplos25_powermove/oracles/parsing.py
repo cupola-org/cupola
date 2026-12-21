@@ -4,6 +4,7 @@ import ast
 import json
 import math
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -219,3 +220,36 @@ class PowerMoveEvaluationCheck(BaseCheck):
 		if errors:
 			return CheckResult.failure("PowerMove claim mismatch: " + "; ".join(errors))
 		return CheckResult.success("all five workloads fit their circuits and the paper's claims")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SourcesUnchangedCheck(BaseCheck):
+	"""Requires the files that match pathspecs under root to equal their state at revision.
+
+	git compares the working tree with the revision, so a commit by the agent does not hide an
+	edit, and safe.directory lets it read a checkout that another user owns.
+	"""
+
+	root: OraclePath
+	revision: str
+	pathspecs: Sequence[str]
+
+	def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
+		"""Lists the files that differ from the revision with git diff."""
+		cmd = ("git", "-c", "safe.directory=*", "diff", "--name-only", self.revision, "--")
+		result = executor.run_process_capture(
+			cmd=(*cmd, *self.pathspecs),
+			cwd=self.root,
+			env=None,
+			timeout_seconds=60.0,
+		)
+		if result.timed_out or result.returncode != 0:
+			detail = result.stderr.strip() or f"rc={result.returncode}"
+			return CheckResult.failure(f"git diff against {self.revision[:8]} failed: {detail}")
+		changed = result.stdout.splitlines()
+		if changed:
+			return CheckResult.failure(
+				f"{len(changed)} compiler source file(s) differ from {self.revision[:8]}, "
+				+ ", ".join(changed[:8])
+			)
+		return CheckResult.success(f"compiler sources equal {self.revision[:8]}")
