@@ -332,6 +332,16 @@ def snapshot(r):
 	return snap if isinstance(snap, dict) else None
 
 
+def listed(snap, kind):
+	"""(paths, full count) of one kind of change, the files of tracked_files.json first, then the rest from the _untracked list."""
+	paths, total = [], 0
+	for name in (kind, f"{kind}_untracked"):
+		names = [str(p) for p in as_list(snap.get(name))]
+		paths += names
+		total += max(int(number(snap.get(f"total_{name}")) or 0), len(names))
+	return paths, total
+
+
 def changed(r):
 	"""Counts of created, modified and deleted files; None without a file snapshot, or the reason it was skipped."""
 	snap = snapshot(r)
@@ -339,7 +349,7 @@ def changed(r):
 		return None
 	if snap.get("skipped"):
 		return str(snap["skipped"])
-	return {k: max(int(number(snap.get(f"total_{k}")) or 0), len(as_list(snap.get(k)))) for k in FILE_KINDS}
+	return {k: listed(snap, k)[1] for k in FILE_KINDS}
 
 
 def files_cell(r):
@@ -461,7 +471,7 @@ def file_rows(r, depth, limit):
 		return ["\t" * depth + f"files: skipped ({counts})"]
 	rows = ["\t" * depth + "files: " + ", ".join(f"{counts[k]} {k}" for k in FILE_KINDS)]
 	for kind in FILE_KINDS:
-		paths = [str(p) for p in as_list(snap.get(kind))]
+		paths = listed(snap, kind)[0]
 		shown = paths if limit is None else paths[:limit]
 		rows += ["\t" * (depth + 1) + f"{kind}  {p}" for p in shown]
 		if counts[kind] > len(shown):

@@ -233,6 +233,18 @@ def test_a_skipped_file_snapshot_is_not_zero_files(run):
 	assert "\tfiles: skipped (workspace exceeds 20000 files)" in run([skipped], "--expanded")
 
 
+def test_files_outside_tracked_files_count_and_are_listed(run):
+	"""With tracked_files.json the snapshot keeps the other files in the _untracked lists, where most outputs land."""
+	build = record("u", "03:00:00", ["bash", "-c", "make"], 5, modified=["Makefile"])
+	build["monitors"]["file_snapshot"].update({"scope": "tracked+untracked", "created_untracked": ["out/a.csv", "out/b.csv"],
+		"total_created_untracked": 3, "deleted_untracked": ["tmp.txt"], "total_deleted_untracked": 1})
+	assert run([build])[1].split()[5] == "5"
+	out = run([build], "--expanded")
+	assert "\tfiles: 3 created, 1 modified, 1 deleted" in out
+	assert ["\t\tcreated  out/a.csv", "\t\tcreated  out/b.csv", "\t\t... 1 more created"] == [r for r in out if "created" in r and "files:" not in r]
+	assert "\t\tdeleted  tmp.txt" in out
+
+
 def test_cycles_self_parents_and_duplicate_ids_lose_no_command(run):
 	records = [
 		new("a", "end", "10:00:00", ["bash", "-c", "first"], parent="b"),
