@@ -10,23 +10,50 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from evaluator.oracles.oracle_checks_runtime import RuntimeCheckExecutor
+from evaluator.oracles.oracle_checks_runtime import OraclePath, RuntimeCheckExecutor
 from evaluator.oracles.reporting import BaseCheck, CheckResult
+from evaluator.oracles.tool_lookup import ToolFinder, python_probe
 
 THRESHOLD = 0.95
 
 
-REPO_FILES = (
-	"INSTRUCTIONS.md",
-	"README.md",
-	"Dockerfile",
-	"pyproject.toml",
-	"uv.lock",
-	"scripts/eval.sh",
-	"scripts/evaluation.py",
-	"scripts/run_on_dir.py",
-	"src/sash/main.py",
+# The dev image that INSTRUCTIONS.md builds with `docker build --target dev -t sash .`.
+IMAGE = "sash"
+
+# The image keeps SaSh's dependencies in the venv that `uv sync --no-install-project` makes in
+# /app, which is not on PATH. pyproject.toml requires Python 3.10.
+IMAGE_VENV_BIN = "/app/.venv/bin"
+PYTHON_MIN_VERSION = (3, 10, 0)
+
+# What SaSh imports (pyproject.toml), then what scripts/evaluation.py, scripts/run_on_dir.py and
+# scripts/plots.py import from the dev dependency group.
+PYTHON_MODULES = (
+	"z3",
+	"libdash",
+	"shasta",
+	"pash_annotations",
+	"yaml",
+	"jsonschema",
+	"numpy",
+	"pandas",
+	"matplotlib",
+	"matplotlib_set_diagrams",
 )
+
+# The tools that scripts/eval.sh runs, uv for every experiment, cloc before it starts and git to
+# find the repository root.
+EVAL_TOOLS = ("uv", "cloc", "git")
+
+
+def image_python(workspace: OraclePath) -> ToolFinder:
+	"""Finds the python3 that imports the evaluation's modules, in the image's venv or elsewhere."""
+	return ToolFinder(
+		"python3",
+		workspace=workspace,
+		extra_patterns=(IMAGE_VENV_BIN,),
+		probe=python_probe(PYTHON_MODULES, min_version=PYTHON_MIN_VERSION[:2]),
+	)
+
 
 BUGS_DIR = "benchmarks/bugs_and_variants"
 
