@@ -106,10 +106,10 @@ asplos24_crocus                      registered    aebench/asplos24_crocus
 asplos24_gaia                        registered    aebench/asplos24_gaia
 asplos24_morphqpv                    registered    aebench/asplos24_morphqpv
 asplos24_rtl_repair                  registered    aebench/asplos24_rtl_repair
+asplos25_chassis                     registered    aebench/asplos25_chassis
 asplos25_cinnamon                    registered    aebench/asplos25_cinnamon
 asplos25_einsum_ir                   registered    aebench/asplos25_einsum_ir
 asplos25_golf                        registered    aebench/asplos25_golf
-asplos25_herbie                      registered    aebench/asplos25_herbie
 asplos25_icemu                       registered    aebench/asplos25_icemu
 asplos25_unizk                       registered    aebench/asplos25_unizk
 atc24_calchas                        registered    aebench/atc24_calchas
