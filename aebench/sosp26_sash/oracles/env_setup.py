@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from evaluator.oracles import CaseOracleEnvSetupBase, PathKind
+from evaluator.oracles import TaskOracleEnvSetupBase, PathKind
 from evaluator.oracles.reporting import BaseCheck
 
 from .common import REPO_FILES
@@ -12,7 +12,7 @@ from .common import REPO_FILES
 DOCKER_MIN_VERSION = (20, 10, 0)
 
 
-class OracleEnvSetup(CaseOracleEnvSetupBase):
+class OracleEnvSetup(TaskOracleEnvSetupBase):
 	"""Host side: Docker is available and the sosp26-ae checkout is intact."""
 
 	def requirements(self) -> Sequence[BaseCheck]:

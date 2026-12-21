@@ -3,13 +3,13 @@ from __future__ import annotations
 from collections.abc import Sequence
 from pathlib import PurePosixPath
 
-from evaluator.oracles import CaseOracleBenchmarkPrepBase, PathKind
+from evaluator.oracles import TaskOracleBenchmarkPrepBase, PathKind
 from evaluator.oracles.reporting import BaseCheck
 
 from .common import KOALA_CSV, MAIN_CSV, load_ref_rows
 
 
-class OracleBenchmarkPrep(CaseOracleBenchmarkPrepBase):
+class OracleBenchmarkPrep(TaskOracleBenchmarkPrepBase):
 	"""The benchmark suites and their ground truth are present in the checkout."""
 
 	def requirements(self) -> Sequence[BaseCheck]:

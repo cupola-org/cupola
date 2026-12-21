@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 
-from evaluator.oracles import CaseOracleExperimentRunsBase, PathKind
+from evaluator.oracles import TaskOracleExperimentRunsBase, PathKind
 from evaluator.oracles.reporting import BaseCheck
 
 from .common import (
@@ -110,7 +110,7 @@ def _koala_completed(reference: Rows):
 	return evaluate
 
 
-class OracleExperimentRuns(CaseOracleExperimentRunsBase):
+class OracleExperimentRuns(TaskOracleExperimentRunsBase):
 	def requirements(self) -> Sequence[BaseCheck]:
 		ref_dir = self.ref_path()
 		results = lambda *parts: self.workspace_path(RESULTS_DIR, *parts)  # noqa: E731

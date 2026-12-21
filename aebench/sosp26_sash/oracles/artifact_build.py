@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 
-from evaluator.oracles import CaseOracleArtifactBuildBase
+from evaluator.oracles import TaskOracleArtifactBuildBase
 from evaluator.oracles.oracle_checks_runtime import RuntimeCheckExecutor, run_check_process_capture
 from evaluator.oracles.reporting import BaseCheck, Check, CheckResult
 
@@ -22,7 +22,7 @@ _ENV = {"PYTHONPATH": "src", "PYTHONDONTWRITEBYTECODE": "1"}
 _RUN_SASH = "from sash.main import cli_main; cli_main()"
 
 
-class OracleArtifactBuild(CaseOracleArtifactBuildBase):
+class OracleArtifactBuild(TaskOracleArtifactBuildBase):
 	"""Inside the agent-built `sash` image, SaSh runs and reproduces the minimal example."""
 
 	def _mwe(self, name: str, script: str) -> BaseCheck:
