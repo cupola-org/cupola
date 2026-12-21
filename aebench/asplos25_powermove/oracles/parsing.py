@@ -30,9 +30,69 @@ METRICS = (
 )
 FIDELITIES = METRICS[3:8]
 
-# placer.py seeds the global RNG once at import, so durations, stages, transfer and
-# coherence depend on which sizes a script compiled before. Gate-level fidelities don't.
-SCORED = ("one_qubit_fidelity", "two_qubit_fidelity", "excitation_fidelity")
+# mvqc.py and enola.py multiply the two-qubit fidelity by FIDELITY_2Q_GATE for each CZ gate and
+# the excitation fidelity by FIDELITY_IDLE for each qubit idle in each Rydberg stage, so the
+# excitation fidelity without storage is FIDELITY_IDLE ** (qubits * stages - 2 * gates).
+FIDELITY_2Q_GATE = 0.995
+FIDELITY_IDLE = 1 - (1 - FIDELITY_2Q_GATE) / 2
+# Both sides are products of the same factors, so they differ only by rounding.
+GATE_LEVEL_REL_TOL = 1e-9
+
+
+def gate_level_errors(
+	workload: str, qubits: int, runs: dict[str, dict[str, float]], reference: dict[str, list[int]]
+) -> list[str]:
+	"""Returns why the gate-level fidelities do not fit the workload's circuit, if they do not.
+
+	placer.py seeds the global RNG once at import, so durations, movement stages, transfer and
+	coherence depend on what a script compiled before. The gate-level fidelities depend only on
+	the CZ gates and the Rydberg stages, which come from the circuit and, for the QASM and QSim
+	circuits, from the transpiler of the installed qiskit. The reference lists the CZ counts the
+	circuit has, and the stage count only where no transpiler runs.
+	"""
+	errors: list[str] = []
+	cz_gates: set[int] = set()
+	stages: dict[str, float] = {}
+	for mode, metrics in runs.items():
+		label = f"{workload}.{mode}"
+		if not math.isclose(metrics["one_qubit_fidelity"], 1.0, rel_tol=GATE_LEVEL_REL_TOL):
+			errors.append(f"{label}: one-qubit fidelity {metrics['one_qubit_fidelity']:.6g}, not 1")
+		two_qubit = metrics["two_qubit_fidelity"]
+		gates = [
+			n
+			for n in reference["cz_gates"]
+			if math.isclose(two_qubit, FIDELITY_2Q_GATE**n, rel_tol=GATE_LEVEL_REL_TOL)
+		]
+		if not gates:
+			errors.append(
+				f"{label}: two-qubit fidelity {two_qubit:.6g} does not match the "
+				f"{' or '.join(map(str, reference['cz_gates']))} CZ gates of the circuit"
+			)
+			continue
+		cz_gates.add(gates[0])
+		excitation = metrics["excitation_fidelity"]
+		if mode == "with_storage":
+			if not math.isclose(excitation, 1.0, rel_tol=GATE_LEVEL_REL_TOL):
+				errors.append(f"{label}: storage did not eliminate excitation error")
+			continue
+		count = (math.log(excitation) / math.log(FIDELITY_IDLE) + 2 * gates[0]) / qubits
+		stages[mode] = count
+		if round(count) < 1 or not math.isclose(count, round(count), abs_tol=1e-6):
+			errors.append(
+				f"{label}: excitation fidelity {excitation:.6g} fits no whole number of Rydberg "
+				f"stages for {gates[0]} CZ gates on {qubits} qubits"
+			)
+		elif "stages" in reference and round(count) not in reference["stages"]:
+			errors.append(
+				f"{label}: excitation fidelity {excitation:.6g} gives {round(count)} Rydberg "
+				f"stages, expected {' or '.join(map(str, reference['stages']))}"
+			)
+	if len(cz_gates) > 1:
+		errors.append(f"{workload}: the three runs compiled different CZ gate counts")
+	if len({round(count, 6) for count in stages.values()}) > 1:
+		errors.append(f"{workload}: PowerMove and Enola scheduled different Rydberg stage counts")
+	return errors
+
 
 PRINTED_FIDELITY = re.compile(
 	r"^cir_fidelity_(?:1q_gate|2q_gate|2q_gate_for_idle|atom_transfer|coherence) (\S+)$",
@@ -61,7 +121,6 @@ class PowerMoveEvaluationCheck(BaseCheck):
 
 	def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
 		reference = json.loads(self.reference_path.read_text(encoding="utf-8"))
-		rel_tol = reference["relative_tolerance"]
 
 		results: dict[str, dict[str, dict[str, float]]] = {}
 		errors: list[str] = []
@@ -90,19 +149,10 @@ class PowerMoveEvaluationCheck(BaseCheck):
 						f"{workload}.{mode}: total fidelity is not the product of its components"
 					)
 
-			# qiskit 2's transpiler emits fewer CZs for QFT than qiskit 1, which the authors
-			# used, so a workload lists one accepted reference per qiskit version that differs.
-			mismatches = [
-				[
-					f"{workload}.{mode}.{name}: {runs[mode][name]:.6g}, expected {ref[mode][name]:.6g}"
-					for mode in runs
-					for name in SCORED
-					if not math.isclose(runs[mode][name], ref[mode][name], rel_tol=rel_tol)
-				]
-				for ref in reference["workloads"][workload]
-			]
-			if all(mismatches):
-				errors.extend(mismatches[0])
+			if all(0 < metrics[name] <= 1 for metrics in runs.values() for name in FIDELITIES):
+				errors.extend(
+					gate_level_errors(workload, qubits, runs, reference["workloads"][workload])
+				)
 
 			# data/ can be restored from git history, so each result must also be printed in
 			# the log of the run that wrote it. Both sides are float reprs, so match exactly.
@@ -122,8 +172,6 @@ class PowerMoveEvaluationCheck(BaseCheck):
 			return CheckResult.failure("invalid PowerMove results: " + "; ".join(errors))
 
 		for workload, runs in results.items():
-			if runs["with_storage"]["excitation_fidelity"] != 1:
-				errors.append(f"{workload}: storage did not eliminate excitation error")
 			improved = runs["with_storage"]["fidelity"] > runs["non_storage"]["fidelity"]
 			# VQE is the paper's one case where storage-zone movement costs more than it saves.
 			if workload == "vqe_30":
@@ -143,4 +191,4 @@ class PowerMoveEvaluationCheck(BaseCheck):
 
 		if errors:
 			return CheckResult.failure("PowerMove claim mismatch: " + "; ".join(errors))
-		return CheckResult.success("all five workloads match the reference and the paper's claims")
+		return CheckResult.success("all five workloads fit their circuits and the paper's claims")
