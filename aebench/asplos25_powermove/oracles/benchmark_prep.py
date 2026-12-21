@@ -1,95 +1,59 @@
 from __future__ import annotations
 
-import ast
 from collections.abc import Sequence
-from dataclasses import dataclass
 
 from evaluator.oracles import TaskOracleBenchmarkPrepBase
-from evaluator.oracles.oracle_checks_runtime import (
-	OraclePath,
-	RuntimeCheckExecutor,
-	check_read_file_text,
-)
-from evaluator.oracles.reporting import BaseCheck, CheckResult
+from evaluator.oracles.reporting import BaseCheck
+from evaluator.oracles.tool_lookup import tool_command_check
 
 from .consts import WORKLOADS
+from .interpreter import experiment_python
 
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class ReleasedInputsCheck(BaseCheck):
-	paths: dict[str, tuple[int, OraclePath]]
-
-	def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
-		errors: list[str] = []
-		for workload, (qubits, path) in self.paths.items():
-			try:
-				text = check_read_file_text(path, executor=executor)
-			except (OSError, RuntimeError, ValueError) as exc:
-				errors.append(f"{workload}: {exc}")
-				continue
-			if workload == "qaoa_regular3_30":
-				try:
-					gates = ast.literal_eval(text)
-				except (SyntaxError, ValueError) as exc:
-					errors.append(f"{workload}: invalid gate list: {exc}")
-					continue
-				if not isinstance(gates, list):
-					errors.append(f"{workload}: expected a CZ gate list")
-					continue
-				degrees = [0] * qubits
-				valid_gates = True
-				for gate in gates:
-					if not (
-						isinstance(gate, tuple)
-						and len(gate) == 2
-						and all(isinstance(vertex, int) for vertex in gate)
-						and gate[0] != gate[1]
-						and 0 <= min(gate) <= max(gate) < qubits
-					):
-						errors.append(f"{workload}: invalid CZ gate {gate!r}")
-						valid_gates = False
-						break
-					degrees[gate[0]] += 1
-					degrees[gate[1]] += 1
-				if not valid_gates:
-					continue
-				if len(gates) != 45 or len({frozenset(gate) for gate in gates}) != 45:
-					errors.append(f"{workload}: expected 45 distinct CZ gates")
-				elif set(degrees) != {3}:
-					errors.append(f"{workload}: expected a 30-node 3-regular graph")
-			elif workload == "qsim_rand_0.3_10":
-				try:
-					strings = ast.literal_eval(text)
-				except (SyntaxError, ValueError) as exc:
-					errors.append(f"{workload}: invalid Pauli strings: {exc}")
-					continue
-				if not (
-					isinstance(strings, list)
-					and len(strings) >= 10
-					and all(
-						isinstance(value, str)
-						and len(value) == qubits
-						and set(value) <= set("IXYZ")
-						for value in strings[:10]
-					)
-				):
-					errors.append(f"{workload}: expected at least ten 10-qubit Pauli strings")
-			elif "OPENQASM 2.0;" not in text or f"[{qubits}]" not in text:
-				errors.append(f"{workload}: invalid {qubits}-qubit OpenQASM input")
-
-		if errors:
-			return CheckResult.failure("invalid released inputs: " + "; ".join(errors))
-		return CheckResult.success(f"validated all {len(self.paths)} released inputs")
+# Builds the CZ stages of each scoped circuit the way its test script does. QAOA reads the released
+# gate list, QSim builds and transpiles the released Pauli strings, and QFT, VQE and BV transpile
+# the released QASM file. Each argument is a workload, its qubit count and its input.
+_BUILD_SCRIPT = """\
+import ast, sys
+from qiskit import QuantumCircuit, transpile
+from Construct_Circuit import QsimRandBenchmark, get_cz_blocks
+args = sys.argv[1:]
+for name, qubits, path in zip(args[0::3], args[1::3], args[2::3]):
+	if name.startswith("qaoa_"):
+		with open(path) as fid:
+			blocks = [ast.literal_eval(fid.read())]
+	elif name.startswith("qsim_"):
+		blocks = get_cz_blocks(QsimRandBenchmark(int(qubits), 10, 0.3, 0).circ)
+	else:
+		circuit = QuantumCircuit.from_qasm_file(path)
+		basis = ["u1", "u2", "u3", "cz", "id"]
+		blocks = get_cz_blocks(transpile(circuit, basis_gates=basis, optimization_level=2))
+	gates = sum(len(block) for block in blocks)
+	if gates == 0:
+		raise SystemExit(f"{name}: {path} has no CZ gates")
+	print(f"{name}: {gates} CZ gates in {len(blocks)} blocks")
+print(f"built {len(args) // 3} circuits")
+"""
 
 
 class OracleBenchmarkPrep(TaskOracleBenchmarkPrepBase):
 	def requirements(self) -> Sequence[BaseCheck]:
+		"""Returns a check that builds the five scoped circuits from the released inputs.
+
+		The inputs ship in the checkout, so only the build with qiskit, in the python3 that
+		interpreter.py finds, needs the environment the agent installed.
+		"""
+		args = [
+			str(value)
+			for workload, (_, qubits, path) in WORKLOADS.items()
+			for value in (workload, qubits, path)
+		]
 		return (
-			ReleasedInputsCheck(
-				name="released_evaluation_inputs",
-				paths={
-					workload: (qubits, self.runtime_path(path))
-					for workload, (_, qubits, path) in WORKLOADS.items()
-				},
+			tool_command_check(
+				name="scoped_circuits_build",
+				finder=experiment_python(self.runtime_path()),
+				cmd=("python3", "-B", "-c", _BUILD_SCRIPT, *args),
+				cwd=self.runtime_path(),
+				timeout_seconds=300.0,
+				signature=f"built {len(WORKLOADS)} circuits",
 			),
 		)
