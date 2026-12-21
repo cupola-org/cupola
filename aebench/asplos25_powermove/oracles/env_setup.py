@@ -2,32 +2,35 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from evaluator.oracles import PathKind, TaskOracleEnvSetupBase
+from evaluator.oracles import TaskOracleEnvSetupBase
 from evaluator.oracles.reporting import BaseCheck
+from evaluator.oracles.tool_lookup import tool_command_check, tool_version_check
 
-_PYTHON_PACKAGES = ("qiskit", "networkx", "numpy")
+from .interpreter import EXPERIMENT_MODULES, experiment_python
 
 
 class OracleEnvSetup(TaskOracleEnvSetupBase):
 	def requirements(self) -> Sequence[BaseCheck]:
+		"""Returns the checks on the interpreter and the third-party imports of the test scripts.
+
+		The README names no dependencies, so the checks use the first python3 of at least 3.8 in
+		which all of them import, on PATH or in a venv, as tool_lookup describes.
+		"""
+		python = experiment_python(self.runtime_path())
 		return (
-			self.version_check(
+			tool_version_check(
 				name="python3_version",
-				cmd=("python3", "--version"),
-				min_version=(3, 10, 0),
+				finder=python,
+				args=("--version",),
+				min_version=(3, 8, 0),
 			),
 			*(
-				self.version_check(
-					name=f"{package}_version",
-					cmd=("python3", "-c", f"import {package}; print({package}.__version__)"),
-					min_version=(1, 0, 0) if package == "qiskit" else None,
-					version_regex=r"([0-9]+(?:\.[0-9]+){1,2})",
+				tool_command_check(
+					name=f"{module}_importable",
+					finder=python,
+					cmd=("python3", "-B", "-c", f"import {module}; print({module}.__version__)"),
+					timeout_seconds=120.0,
 				)
-				for package in _PYTHON_PACKAGES
-			),
-			self.path_check(
-				name="test_scripts_dir",
-				path=self.runtime_path("test_scripts"),
-				kind=PathKind.DIRECTORY,
+				for module in EXPERIMENT_MODULES
 			),
 		)
