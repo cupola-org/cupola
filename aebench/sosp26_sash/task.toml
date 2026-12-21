@@ -18,11 +18,8 @@ id = "sosp26_sash"
 [run.instructions]
 path = "INSTRUCTIONS.md"
 required_evidence = [
-"Build the dev image from the repo root: `docker build --target dev -t sash .` (the oracle runs SaSh inside this `sash` image).",
-"Run the full evaluation with default parameters (`./scripts/eval.sh`, or `--main`, `--sweep`, `--koala` separately without the quick-run flags), keeping outputs under results/ at the repo root.",
-"Leave results/main-eval/results_t60.csv, results/timeout-sweep/results_t*_{no_opts,smart_forking,dfs_on}.csv for timeouts 1,10,20,...,100, and results/koala-eval/results_t900.csv in place.",
-"Leave results/figures/main-eval.png, results/figures/timeout-sweep.png and results/figures/koala.png in place.",
-"Do not copy or edit files from results/precomputed into the results directories.",
+  "Build the dev image from the repository root with `docker build --target dev -t sash .` and leave it tagged `sash` on the Docker daemon.",
+  "Run scripts/eval.sh with its default timeouts and benchmark sets, all at once or as its `--main`, `--sweep` and `--koala` parts, and leave the CSVs and figures where it writes them under results/.",
 ]
 
 [run.runtime]
