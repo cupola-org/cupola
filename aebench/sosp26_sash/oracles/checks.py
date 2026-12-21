@@ -8,6 +8,7 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 
 from evaluator.oracles.freshness import read_sha256
 from evaluator.oracles.oracle_checks_runtime import OraclePath, RuntimeCheckExecutor
@@ -260,4 +261,47 @@ class BenchmarkSetCheck(BaseCheck):
 			)
 		return CheckResult.success(
 			f"{self.label}: {len(self.paths)} CSV(s) list all {count} expected rows"
+		)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ShippedTimesCheck(BaseCheck):
+	"""Fails when result CSVs carry the analysis times of the CSVs in results/precomputed.
+
+	Each row's time is a float with about 16 significant digits, which a new analysis does not
+	repeat, so rows with the shipped times come from results/precomputed even when the file is
+	not a byte for byte copy, for example after its benchmark paths were rewritten. Up to
+	max_shared rows per CSV may match by chance. A missing CSV passes, since other checks require
+	it.
+
+	Attributes:
+		root: The results directory on the host.
+		shipped: The time values of each shipped CSV, keyed by its path under root.
+		max_shared: The most rows of one CSV that may carry a shipped time.
+	"""
+
+	root: Path
+	shipped: Mapping[str, frozenset[str]]
+	max_shared: int = 2
+
+	def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
+		"""Counts the rows of each CSV whose time is one of the shipped CSV's times."""
+		reused: list[str] = []
+		read = 0
+		for rel, times in sorted(self.shipped.items()):
+			try:
+				rows = parse_rows(executor.read_file_text(self.root / rel))
+			except (OSError, ValueError, csv.Error):
+				continue
+			read += 1
+			shared = sum(1 for row in rows.values() if (row.get("time") or "").strip() in times)
+			if shared > self.max_shared:
+				reused.append(f"{rel} ({shared} of {len(rows)} rows)")
+		if reused:
+			return CheckResult.failure(
+				f"{len(reused)} result CSV(s) carry the analysis times of results/precomputed, "
+				f"{_listed(reused)}"
+			)
+		return CheckResult.success(
+			f"none of the {read} result CSVs found carries the times of results/precomputed"
 		)

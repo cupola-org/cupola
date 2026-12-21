@@ -69,6 +69,7 @@ SWEEP_TIMEOUTS = (1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100)
 SWEEP_MODES = ("no_opts", "smart_forking", "dfs_on")
 FIGURES = ("main-eval.png", "timeout-sweep.png", "koala.png")
 SHIPPED_OUTPUTS_REF = "shipped_outputs.ref.json"
+SHIPPED_TIMES_REF = "shipped_times.ref.json"
 BENCHMARK_INPUTS_REF = "benchmark_inputs.ref.json"
 
 

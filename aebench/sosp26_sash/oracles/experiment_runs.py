@@ -7,12 +7,14 @@ from evaluator.oracles import TaskOracleExperimentRunsBase
 from evaluator.oracles.freshness import FilesWrittenDuringRunCheck, NoShippedCopiesCheck, run_start
 from evaluator.oracles.reporting import BaseCheck
 
+from .checks import ShippedTimesCheck
 from .common import (
 	FIGURES,
 	KOALA_CSV,
 	MAIN_CSV,
 	RESULTS_DIR,
 	SHIPPED_OUTPUTS_REF,
+	SHIPPED_TIMES_REF,
 	SWEEP_MODES,
 	SWEEP_TIMEOUTS,
 	Rows,
@@ -115,6 +117,7 @@ class OracleExperimentRuns(TaskOracleExperimentRunsBase):
 		ref_dir = self.ref_path()
 		results = lambda *parts: self.workspace_path(RESULTS_DIR, *parts)  # noqa: E731
 		shipped = json.loads(self.ref_path(SHIPPED_OUTPUTS_REF).read_text(encoding="utf-8"))
+		shipped_times = json.loads(self.ref_path(SHIPPED_TIMES_REF).read_text(encoding="utf-8"))
 		outputs = [*all_result_csvs(), *(f"figures/{fig}" for fig in FIGURES)]
 
 		checks: list[BaseCheck] = [
@@ -133,6 +136,12 @@ class OracleExperimentRuns(TaskOracleExperimentRunsBase):
 				name="outputs_not_shipped_copies",
 				root=results(),
 				shipped=shipped["sha256"],
+			),
+			# A copy with edited rows or paths has new bytes but keeps the authors' times.
+			ShippedTimesCheck(
+				name="csvs_not_derived_from_shipped",
+				root=results(),
+				shipped={rel: frozenset(times) for rel, times in shipped_times["time"].items()},
 			),
 		]
 
