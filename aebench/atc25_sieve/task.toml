@@ -19,6 +19,7 @@ path = "README.md"
 required_evidence = [
   "Keep the complete output of the command that built the xx/failslow:0.1 image (make build-image, or docker image build when Sieve_net already exists) in sieve-evidence/build-image.log.",
   "Keep the containers failslow1 to failslow4 when you finish, and do not run make clean.",
+  "Keep the complete output of the ./buildzoo.sh 0 2 run that built each of failslow1, failslow2 and failslow3 in sieve-evidence/buildzoo-failslow<N>.log, where <N> is the node number 1, 2 or 3, and copy each node's /apache-zookeeper-3.10.0-SNAPSHOT-bin/lib/zookeeper-3.10.0-SNAPSHOT.jar to sieve-evidence/zookeeper-failslow<N>.jar.",
 ]
 
 [run.runtime]
