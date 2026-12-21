@@ -41,7 +41,8 @@ class OracleExperimentRuns(TaskOracleExperimentRunsBase):
 		calls the artifact's Pareto helper, which starts the Chassis server. It also requires each
 		results.json to equal the target reports that merge.py builds it from. The reports and the
 		figures must be written during the run, and the figures must not be copies of the plots that
-		the artifact ships under infra/figures.
+		the artifact ships under infra/figures. The scoring imports infra/platforms and runs the
+		server in src, so this phase also requires them unchanged, whatever artifact_build finds.
 		"""
 		repo = self.runtime_path()
 		output = self.runtime_path("reports", "platforms", "output")
@@ -56,6 +57,12 @@ class OracleExperimentRuns(TaskOracleExperimentRunsBase):
 		shipped = json.loads(self.ref_path("shipped_figures.ref.json").read_text(encoding="utf-8"))
 		script = self.task_path("oracles", "score.py").read_text(encoding="utf-8")
 		return (
+			self.command_check(
+				name="scoring_code_unmodified",
+				cmd=("git", "diff", "--exit-code", "HEAD", "--", "infra/platforms", "src"),
+				cwd=repo,
+				timeout_seconds=30.0,
+			),
 			ToolsCommandCheck(
 				name="chassis_aggregate_comparisons",
 				finders=(python_finder(repo), racket_finder(repo)),
