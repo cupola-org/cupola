@@ -4,14 +4,21 @@ from collections.abc import Sequence
 
 from evaluator.oracles import TaskOracleEnvSetupBase, PathKind
 from evaluator.oracles.reporting import BaseCheck
+from evaluator.oracles.tool_lookup import ToolFinder, python_probe, tool_version_check
 
 
 class OracleEnvSetup(TaskOracleEnvSetupBase):
 	def requirements(self) -> Sequence[BaseCheck]:
 		return (
-			self.version_check(
+			# The first python3 of at least 3.8, on PATH or in a venv, as tool_lookup describes.
+			tool_version_check(
 				name="python3_version",
-				cmd=("python3", "--version"),
+				finder=ToolFinder(
+					"python3",
+					workspace=self.runtime_path(),
+					probe=python_probe((), min_version=(3, 8)),
+				),
+				args=("--version",),
 				min_version=(3, 8, 0),
 			),
 			self.version_check(
