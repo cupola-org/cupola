@@ -26,6 +26,15 @@ CLANG_FLAGS = {
 # targets, which those plots show above 1.5x on every machine, and gaps of a few percent on the
 # hardware targets and on Julia and Python, whose best points reach about 1.03x on three machines.
 CLANG_MIN_SPEEDUP = 2.0
+# A run may leave out a few benchmarks that Herbie or Chassis timed out or failed on, which the
+# summary lists, but no more than this share of each side's benchmarks.
+MAX_FAILED_SHARE = 0.1
+# The fewest benchmarks that each target's comparison with Herbie has to aggregate. The hardware
+# targets cannot run Herbie's programs that call library functions, so the plots in ASPLOS25.md
+# show about 20 of the 81 benchmarks for them and 60 to 70 for the other targets.
+MIN_COMPARABLE = 15
+# Herbie reports these statuses for a benchmark it produced no program for.
+FAILED_STATUSES = ("timeout", "error", "crash")
 HERBIE_MIN_SPEEDUP = {
 	"arith": 1.01,
 	"arith-fma": 1.01,
@@ -132,7 +141,8 @@ def evaluate(reference: dict, output: Path, targets: set[str], revision: str) ->
 	clang_count = 0
 	clang_baselines = {flags: [0.0, 0.0] for flags in CLANG_FLAGS}
 	coverage = {target: 0 for target in targets}
-	timeouts = {target: [] for target in targets}
+	measured_counts = {target: 0 for target in targets}
+	chassis_failures = {target: [] for target in targets}
 	avx_crashes = []
 	baseline_failures = {}
 	for suite, names in reference.items():
@@ -153,7 +163,7 @@ def evaluate(reference: dict, output: Path, targets: set[str], revision: str) ->
 		baseline_failures[suite] = {
 			test["name"]: test["status"]
 			for test in baseline_tests
-			if test["status"] in {"timeout", "error", "crash"}
+			if test["status"] in FAILED_STATUSES
 		}
 		report = json.loads((output / f"{suite}-1" / "results.json").read_text())
 		if set(report) != targets:
@@ -170,6 +180,8 @@ def evaluate(reference: dict, output: Path, targets: set[str], revision: str) ->
 			improve = report[target]["improve"]
 			improved = rows(improve, names, target, improve=True)
 			compared = rows(report[target]["compare"]["baseline"], names, target, improve=False)
+			measured_rows = [row for row in improved if row["input_core"]["time"] is not None]
+			measured_counts[target] += len(measured_rows)
 			raw_path = output / f"{suite}-1" / target / "herbie.json"
 			if not raw_path.exists():
 				# improve.py ends the AVX search without a report when Herbie crashes on it with seed
@@ -189,21 +201,18 @@ def evaluate(reference: dict, output: Path, targets: set[str], revision: str) ->
 			):
 				raise ValueError(f"{suite}/{target}: stale or unoptimized Chassis report")
 			raw_names = [test["name"] for test in raw["tests"]]
-			measured_names = {
-				row["input_core"]["name"]
-				for row in improved
-				if row["input_core"]["time"] is not None
-			}
+			measured_names = {row["input_core"]["name"] for row in measured_rows}
 			if len(raw_names) != len(set(raw_names)) or set(raw_names) != measured_names:
 				raise ValueError(f"{suite}/{target}: raw and measured benchmark coverage differ")
-			raw_by_name = {test["name"]: test for test in raw["tests"]}
-			for row in improved:
-				name = row["input_core"]["name"]
-				if name in raw_by_name and raw_by_name[name].get("status") == "timeout":
-					timeouts[target].append(f"{suite}: {name}")
-				if row["input_core"]["time"] is not None and not row["platform_cores"]:
-					if raw_by_name[name].get("status") != "timeout":
-						raise ValueError(f"{suite}/{target}: unexplained missing output candidates")
+			raw_status = {test["name"]: test.get("status") for test in raw["tests"]}
+			for row in measured_rows:
+				if not row["platform_cores"]:
+					# A timeout or an error leaves no program, and so does a program whose driver
+					# failed to run, which improve.py drops.
+					name = row["input_core"]["name"]
+					status = raw_status[name]
+					reason = status if status in FAILED_STATUSES else "no timed program"
+					chassis_failures[target].append(f"{suite}: {name} ({reason})")
 			for row in compared:
 				platform_cores = row["platform_cores"]
 				supported = [
@@ -244,22 +253,53 @@ def evaluate(reference: dict, output: Path, targets: set[str], revision: str) ->
 	excluded = {}
 	if avx_crashes:
 		excluded["avx"] = f"the AVX search crashed with seed 1 on {', '.join(avx_crashes)}"
+	benchmarks = sum(map(len, reference.values()))
+	problems = []
+	failed_baseline = sum(map(len, baseline_failures.values()))
+	if failed_baseline > MAX_FAILED_SHARE * benchmarks:
+		problems.append(
+			f"Herbie 2.0.2 timed out or failed on {failed_baseline} of {benchmarks} benchmarks"
+		)
+	for target in sorted(set(targets) - set(excluded)):
+		failed = len(chassis_failures[target])
+		if failed > MAX_FAILED_SHARE * measured_counts[target]:
+			problems.append(
+				f"{target}: Chassis left {failed} of {measured_counts[target]} measured "
+				"benchmarks without a program"
+			)
+		if coverage[target] < MIN_COMPARABLE:
+			problems.append(
+				f"{target}: only {coverage[target]} benchmarks have Chassis and Herbie programs, "
+				f"fewer than {MIN_COMPARABLE}"
+			)
+	if problems:
+		raise ValueError(
+			"too few benchmarks to compare, "
+			+ "; ".join(problems)
+			+ ", "
+			+ json.dumps(
+				{
+					"comparable_benchmarks": coverage,
+					"chassis_failures": chassis_failures,
+					"baseline_failures": baseline_failures,
+					"excluded_targets": excluded,
+				}
+			)
+		)
 	results = {}
 	for target, groups in sorted(comparisons.items()):
 		if target in excluded:
 			continue
-		if not coverage[target]:
-			raise ValueError(f"{target}: no comparable measured benchmarks")
 		chassis, supported, desugared = frontiers(groups)
 		results[target] = best_speedup(chassis, supported + desugared)
 	(clang_frontier,) = frontiers([clang_cores])
 	clang_speedup = best_speedup(clang_frontier, [tuple(p) for p in clang_baselines.values()])
 	summary = {
-		"benchmarks": sum(map(len, reference.values())),
+		"benchmarks": benchmarks,
 		"targets": sorted(targets),
 		"comparable_benchmarks": coverage,
 		"excluded_targets": excluded,
-		"chassis_timeouts": timeouts,
+		"chassis_failures": chassis_failures,
 		"baseline_failures": baseline_failures,
 		"herbie_aggregate_speedup": results,
 		"clang_aggregate_speedup": clang_speedup,
