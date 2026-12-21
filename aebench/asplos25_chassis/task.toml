@@ -29,7 +29,6 @@ mode = "docker"
 timeout_ms = 43200000
 gpu = false
 interactive = false
-snapshot_timeout_seconds = 900
 
 [run.artifact_requirements]
 docker = false
