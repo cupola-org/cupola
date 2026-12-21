@@ -3,14 +3,14 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no" />
-  <title>AEBench · traces</title>
+  <title>Cupola · traces</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="assets/styles.css" />
   <script>
     (function () {
-      var t = localStorage.getItem('aebench-trace-theme') || 'light';
+      var t = localStorage.getItem('cupola-trace-theme') || 'light';
       document.documentElement.setAttribute('data-theme', t);
     })();
   </script>
@@ -39,7 +39,7 @@
     <div class="container page-head-inner">
       <h1>Agent traces</h1>
       <div class="hero-body">
-        <div id="matrix-wrap" class="matrix-wrap" aria-label="Runs by case and model">
+        <div id="matrix-wrap" class="matrix-wrap" aria-label="Runs by task and model">
           <div class="matrix-scroll-frame">
             <div id="matrix" class="matrix"></div>
           </div>
@@ -53,8 +53,8 @@
   <main class="container traces-browser">
     <section class="filter-dock" role="search">
       <div class="filter-group">
-        <select id="case-filter" aria-label="Filter by case">
-          <option value="">all cases</option>
+        <select id="task-filter" aria-label="Filter by task">
+          <option value="">all tasks</option>
         </select>
         <select id="model-filter" aria-label="Filter by model">
           <option value="">all models</option>
@@ -78,8 +78,8 @@
     <div class="view-controls">
       <div class="view-controls-left">
         <select id="group-by" aria-label="Group runs">
-          <option value="case">group by case</option>
-          <option value="case-model">group by case × model</option>
+          <option value="task">group by task</option>
+          <option value="task-model">group by task × model</option>
           <option value="prompt-profile">group by prompt profile</option>
           <option value="none">no grouping</option>
         </select>

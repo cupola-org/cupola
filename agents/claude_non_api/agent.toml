@@ -1,0 +1,15 @@
+description = "Claude Code with a Claude subscription OAuth token"
+# Installed by agents/claude/install.sh.
+requires = ["claude"]
+reasoning_effort = "high"
+trace_format = "claude_code"
+# agent.sh passes $AGENT_TOOL_HOOK_SETTINGS to --settings (workdir snapshots).
+tool_hooks = "claude_code"
+prompt_append = """
+You cannot receive interactive input. Wait for every process that you start to \
+finish before you write your final response."""
+
+[[secrets]]
+name = "CLAUDE_CODE_OAUTH_TOKEN"
+from_file_env = "CUPOLA_CLAUDE_OAUTH_TOKEN_FILE"
+hint = "set CLAUDE_CODE_OAUTH_TOKEN or CUPOLA_CLAUDE_OAUTH_TOKEN_FILE"

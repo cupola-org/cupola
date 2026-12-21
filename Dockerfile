@@ -1,10 +1,21 @@
-################# shim build stage #################
+################# cush build stage #################
 ARG RUST_VERSION=1.83
-FROM rust:${RUST_VERSION}-slim-bookworm AS shim-builder
+FROM rust:${RUST_VERSION}-slim-bookworm AS cush-builder
 
-WORKDIR /build/shim
-COPY src/runtime/shim ./
+WORKDIR /build/cush
+COPY src/runtime/monitors/cush/bin ./
 RUN cargo build --release --locked
+
+
+################# agent installers #################
+# Keeps only each agent's install.sh, so editing an agent.sh or agent.toml does
+# not invalidate the install layer in the final image (those files are copied
+# into every run, not baked into the image).
+FROM ghcr.io/astral-sh/uv:python3.12-bookworm-slim AS agent-installers
+
+COPY agents /agents
+RUN find /agents -type f ! -name install.sh -delete \
+ && find /agents -mindepth 1 -type d -empty -delete
 
 
 ################# everything else! #################
@@ -13,7 +24,6 @@ FROM ghcr.io/astral-sh/uv:python3.12-bookworm-slim
 ARG DEBIAN_FRONTEND=noninteractive
 
 USER root
-WORKDIR /opt/artevalbench
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
@@ -23,6 +33,7 @@ RUN apt-get update \
     git \
     jq \
     pipx \
+    procps \
     sudo \
     wget \
  && rm -rf /var/lib/apt/lists/*
@@ -45,28 +56,35 @@ RUN arch="$(dpkg --print-architecture)" \
     -o /usr/local/lib/docker/cli-plugins/docker-compose \
  && chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
 
-# Install pinned CLI harness versions.
-ARG CLAUDE_CODE_VERSION=2.1.157
-ARG CODEX_VERSION=0.146.0
-
+# Node.js 22 is part of the base environment that agents and artifacts see.
 RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
  && apt-get install -y --no-install-recommends nodejs \
- && npm install -g \
-    "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
-    "@openai/codex@${CODEX_VERSION}" \
  && rm -rf /var/lib/apt/lists/*
 
-COPY pyproject.toml uv.lock README.md ./
+# Agent harnesses: runs agents/<name>/install.sh for every agent that has one.
+# Each pins its own version; see docs/howtos/add_agent.md.
+# The install scripts are removed once they have run.
+COPY --from=agent-installers /agents /tmp/agent-installers
+RUN set -e; \
+    for script in /tmp/agent-installers/*/install.sh; do \
+      [ -e "$script" ] || continue; \
+      name="$(basename "$(dirname "$script")")"; \
+      echo "Installing agent harness: $name"; \
+      mkdir -p "/opt/agents/$name"; \
+      AGENT_NAME="$name" AGENT_PREFIX="/opt/agents/$name" \
+        bash -euo pipefail "$script"; \
+    done; \
+    rm -rf /tmp/agent-installers /var/lib/apt/lists/*
 
-RUN uv sync --frozen --no-dev --no-install-project
-
+# Agents can read everything in this stage, so it copies nothing from the
+# checkout and no path names the benchmark.
 RUN groupadd --gid 1000 agent \
  && useradd --uid 1000 --gid 1000 --create-home --shell /bin/bash agent \
- && printf 'agent ALL=(ALL) NOPASSWD:ALL\n' > /etc/sudoers.d/aebench-agent \
- && chmod 0440 /etc/sudoers.d/aebench-agent
+ && printf 'agent ALL=(ALL) NOPASSWD:ALL\n' > /etc/sudoers.d/agent \
+ && chmod 0440 /etc/sudoers.d/agent
 
-################# shim copy #################
-COPY --from=shim-builder /build/shim/target/release/aeshell /usr/lib/aebench/aeshell
-RUN chmod 0755 /usr/lib/aebench/aeshell
+################# cush copy #################
+COPY --from=cush-builder /build/cush/target/release/cush /usr/lib/shell-wrapper/shell
+RUN chmod 0755 /usr/lib/shell-wrapper/shell
 
 CMD ["bash"]

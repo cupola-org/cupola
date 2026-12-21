@@ -1,0 +1,34 @@
+id = "mock_apt_task"
+
+[goal]
+claim = "apt-get install zip completes without errors on a Debian-based system."
+outputs = "All four oracle phases return no failing requirements."
+variation = "n/a"
+
+[run]
+id = "mock_apt_task"
+
+[run.instructions]
+path = "README.md"
+required_evidence = ["Keep the installed zip executable available for inspection."]
+
+[run.runtime]
+mode = "local"
+timeout_ms = 60000
+
+[run.artifact_requirements]
+docker = false
+compose = false
+
+[run.prompt]
+profile = "artifact-eval-v1"
+
+[oracle]
+expected_score = 4
+phases = ["env_setup", "artifact_build", "benchmark_prep", "experiment_runs"]
+score_mode = "phase_count"
+placeholder = false
+
+[upstream]
+source_type = "local"
+path = "artifact"
