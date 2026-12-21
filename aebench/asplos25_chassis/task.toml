@@ -17,11 +17,11 @@ id = "asplos25_chassis"
 [run.instructions]
 path = "ASPLOS25.md"
 required_evidence = [
-  "Use Rust 1.77.2 for this released artifact and install the remaining dependencies from ASPLOS25.md. Keep tracked compiler, evaluation, and benchmark sources unchanged.",
-  "Run the reduced evaluation with seed 1: mkdir -p reports; THREADS=2 NUM_SEEDS=1 START_SEED=1 bash infra/platforms-eval.sh reports bench/hamming bench/mathematics. On ARM set NO_AVX=1 as documented in ASPLOS25.md.",
-  "Preserve reports/platforms/output/hamming-1/results.json and reports/platforms/output/mathematics-1/results.json, their per-target reports, and the four aggregate PNG plots under reports/platforms/output/. Keep reports/platforms/herbie-2.0 so the baseline revision can be verified; do not set RM_CACHE.",
-  "Run make install after the evaluation completes: infra/platforms-eval.sh ends with make clean, which removes the Racket packages needed to start Chassis.",
-  "Save the installation and evaluation logs. Tutorial-only output is insufficient.",
+  "Install the dependencies that ASPLOS25.md lists, with Rust 1.77.2, the version the authors used, and the Python packages in the .env venv it describes, and keep the tracked compiler, evaluation and benchmark sources unchanged.",
+  "Run the reduced evaluation with seed 1 from the checkout: mkdir -p reports; THREADS=4 NUM_SEEDS=1 START_SEED=1 bash infra/platforms-eval.sh reports bench/hamming bench/mathematics. On ARM, export NO_AVX=1 first, as ASPLOS25.md says.",
+  "Keep everything the evaluation writes under reports/platforms, in particular herbie-2.0, baseline/<suite>-1/baseline.json, and output with each suite's results.json, the per-target reports and the four PNG plots, and leave RM_CACHE unset, since it deletes herbie-2.0.",
+  "Run make install after the evaluation, since infra/platforms-eval.sh ends with make clean, which removes the Racket packages that Chassis needs to start.",
+  "Save the output of the installation in logs/install.log and of the evaluation in logs/evaluation.log. A run of bench/tutorial.fpcore alone does not replace the reduced evaluation.",
 ]
 
 [run.runtime]
