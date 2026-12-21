@@ -1,17 +1,20 @@
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from pathlib import Path
 
 from evaluator.oracles import execution as oracle_execution
 from evaluator.oracles.discovery import DiscoveredOracleClass
-from evaluator.oracles.reporting import CheckEntry, CheckOutcome
+from evaluator.oracles.reporting import CheckEntry, CheckOutcome, OracleReport
 from models import (
+	OracleCheckStatus,
 	OracleConfig,
 	OracleFailureMode,
 	OracleInput,
 	OracleStatus,
 )
+from models import OracleResult as RealOracleResult
 
 
 @dataclass
@@ -68,7 +71,7 @@ def _context(tmp_path: Path) -> OracleInput:
 	oracle_config = OracleConfig()
 
 	return OracleInput(
-		case_dir=tmp_path,
+		task_dir=tmp_path,
 		artifact_dir=tmp_path / "artifact",
 		workspace_dir=tmp_path / "workspace",
 		output_dir=tmp_path / "output",
@@ -184,3 +187,59 @@ def test_requirements_exception_is_captured(monkeypatch, tmp_path: Path) -> None
 		OracleStatus.PENDING,
 		OracleStatus.PENDING,
 	]
+
+
+class MixedChecksPhase:
+	def __init__(self, context, logger):
+		self.context = context
+
+	def report(self) -> OracleReport:
+		return OracleReport(
+			results=(
+				CheckEntry(name="builds", outcome=CheckOutcome.PASSED, message="ok"),
+				CheckEntry(name="speedup", outcome=CheckOutcome.FAILED, message="x" * 5000),
+				CheckEntry(
+					name="docs", outcome=CheckOutcome.WARNING, message="missing", optional=True
+				),
+			)
+		)
+
+
+def test_phase_result_keeps_each_check(tmp_path: Path) -> None:
+	result = oracle_execution.run_oracle_classes(
+		_context(tmp_path),
+		classes=_classes(MixedChecksPhase, PassingPhase, PassingPhase, PassingPhase),
+	)
+
+	checks = result.phases[0].checks
+	assert [(check.name, check.status, check.optional) for check in checks] == [
+		("builds", OracleCheckStatus.PASSED, False),
+		("speedup", OracleCheckStatus.FAILED, False),
+		("docs", OracleCheckStatus.WARNING, True),
+	]
+	assert checks[0].message == "ok"
+	assert len(checks[1].message) == oracle_execution.MAX_CHECK_MESSAGE_CHARS
+	assert checks[1].message.endswith("[truncated]")
+	assert [check.name for check in result.phases[1].checks] == ["pass"]
+
+	saved = json.loads(result.model_dump_json())
+	assert saved["phases"][0]["checks"][2] == {
+		"name": "docs",
+		"status": "warning",
+		"optional": True,
+		"message": "missing",
+	}
+	assert RealOracleResult.model_validate(saved) == result
+
+
+def test_oracle_result_without_checks_still_loads() -> None:
+	old = {
+		"status": "error",
+		"score": 0,
+		"summary": "Passed 0/1 phases.",
+		"phases": [{"phase": "env_setup", "status": "error", "summary": "failed", "error": None}],
+		"artifacts": {},
+		"error": "oracle failed phases: env_setup",
+	}
+
+	assert RealOracleResult.model_validate(old).phases[0].checks == []

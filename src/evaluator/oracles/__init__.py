@@ -1,8 +1,8 @@
 from .bases import (
-	CaseOracleArtifactBuildBase,
-	CaseOracleBenchmarkPrepBase,
-	CaseOracleEnvSetupBase,
-	CaseOracleExperimentRunsBase,
+	TaskOracleArtifactBuildBase,
+	TaskOracleBenchmarkPrepBase,
+	TaskOracleEnvSetupBase,
+	TaskOracleExperimentRunsBase,
 )
 from .checks import (
 	CommandCheck,
@@ -26,10 +26,10 @@ from .discovery import OracleLoadError, discover_oracle_classes
 from .execution import run_oracle
 
 __all__ = [
-	"CaseOracleArtifactBuildBase",
-	"CaseOracleBenchmarkPrepBase",
-	"CaseOracleEnvSetupBase",
-	"CaseOracleExperimentRunsBase",
+	"TaskOracleArtifactBuildBase",
+	"TaskOracleBenchmarkPrepBase",
+	"TaskOracleEnvSetupBase",
+	"TaskOracleExperimentRunsBase",
 	"CommandCheck",
 	"Comparison",
 	"ElementwiseEqualityCheck",
