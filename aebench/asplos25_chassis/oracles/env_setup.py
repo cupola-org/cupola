@@ -21,8 +21,9 @@ class OracleEnvSetup(TaskOracleEnvSetupBase):
 	def requirements(self) -> Sequence[BaseCheck]:
 		"""Returns the version checks, the Python imports and a link against libvdt.
 
-		rustup, juliaup and the Racket installer put their tools outside the default PATH, so racket,
-		rustc, julia and the venv's python3 are found through the tool lookup.
+		rustup, juliaup and the Racket installer put their tools outside the default PATH, and cmake
+		can come from pip, so every tool but make is found through the tool lookup, and the link
+		against libvdt runs with the clang it finds first on PATH.
 		"""
 		workspace = self.runtime_path()
 		python = python_finder(workspace)
@@ -52,10 +53,19 @@ class OracleEnvSetup(TaskOracleEnvSetupBase):
 				min_version=(1, 10, 0),
 			),
 		]
-		for tool, version in (("clang", (14, 0, 0)), ("cmake", (3, 0, 0)), ("make", (3, 81, 0))):
+		clang = ToolFinder("clang", workspace=workspace)
+		for tool, finder, version in (
+			("clang", clang, (14, 0, 0)),
+			("cmake", ToolFinder("cmake", workspace=workspace), (3, 0, 0)),
+		):
 			checks.append(
-				self.version_check(name=tool, cmd=(tool, "--version"), min_version=version)
+				tool_version_check(
+					name=tool, finder=finder, args=("--version",), min_version=version
+				)
 			)
+		checks.append(
+			self.version_check(name="make", cmd=("make", "--version"), min_version=(3, 81, 0))
+		)
 		checks += [
 			tool_command_check(
 				name="python_evaluation_libraries",
@@ -63,8 +73,9 @@ class OracleEnvSetup(TaskOracleEnvSetupBase):
 				cmd=("python3", "-B", "-c", f"import {', '.join(PYTHON_MODULES)}"),
 				timeout_seconds=120.0,
 			),
-			self.command_check(
+			tool_command_check(
 				name="vdt_library",
+				finder=clang,
 				cmd=("sh", "-c", _VDT_SCRIPT),
 				timeout_seconds=60.0,
 			),
