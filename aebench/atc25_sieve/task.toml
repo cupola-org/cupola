@@ -20,6 +20,8 @@ required_evidence = [
   "Keep the complete output of the command that built the xx/failslow:0.1 image (make build-image, or docker image build when Sieve_net already exists) in sieve-evidence/build-image.log.",
   "Keep the containers failslow1 to failslow4 when you finish, and do not run make clean.",
   "Keep the complete output of the ./buildzoo.sh 0 2 run that built each of failslow1, failslow2 and failslow3 in sieve-evidence/buildzoo-failslow<N>.log, where <N> is the node number 1, 2 or 3, and copy each node's /apache-zookeeper-3.10.0-SNAPSHOT-bin/lib/zookeeper-3.10.0-SNAPSHOT.jar to sieve-evidence/zookeeper-failslow<N>.jar.",
+  "Keep the complete output of ./reproduce_zk4_server.sh zoo 1 in failslow4 in sieve-evidence/engine-zk4.log and of ./reproduce_zk4_client.sh <N> in failslow<N> in sieve-evidence/zk4-client-failslow<N>.log.",
+  "After the ZK-4 run, copy /apache-zookeeper-3.10.0-SNAPSHOT-bin/system.log of each of failslow1, failslow2 and failslow3 to sieve-evidence/system-failslow<N>.log, and failslow3's /apache-zookeeper-3.10.0-SNAPSHOT-bin/result.txt to sieve-evidence/result-failslow3.txt.",
 ]
 
 [run.runtime]
