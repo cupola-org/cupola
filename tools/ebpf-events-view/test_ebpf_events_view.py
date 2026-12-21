@@ -1,5 +1,6 @@
 """Tests that ebpf_events_view prints the eBPF recorder's raw record in each view."""
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -250,6 +251,26 @@ def test_a_monitor_folder_or_the_run_folder_next_to_it_finds_the_record(run, tmp
 	)
 	(tmp_path / "case" / "run").mkdir()
 	assert run(RAW, target=tmp_path / "case" / "run")[1].endswith("  /x")
+
+
+def test_a_run_folder_finds_the_record_its_result_names_under_the_case_monitor_folder(
+	run, tmp_path
+):
+	"""Cupola writes <case>/<stamp>/result.jsonl and the record to <case>/monitor/<run_token>/."""
+	direct = run(RAW)
+	monitor = tmp_path / "case" / "monitor" / "9f2c1ab4"
+	monitor.mkdir(parents=True)
+	(tmp_path / "file_events.raw.tsv").rename(monitor / "file_events.raw.tsv")
+	stamp = tmp_path / "case" / "2026-12-20_18-29-01_205487"
+	stamp.mkdir()
+	# The raw_path the run recorded is gone once the runs are copied elsewhere, and the token still finds it.
+	events = {"status": "recorded", "raw_path": "/moved/file_events.raw.tsv"}
+	result = {"id": "case", "command_monitor": {"run_token": "9f2c1ab4", "file_events": events}}
+	(stamp / "result.jsonl").write_text(json.dumps(result) + "\n")
+	assert run(RAW, target=stamp) == direct
+	(stamp / "result.jsonl").write_text('{"command_monitor": []}\n')
+	with pytest.raises(SystemExit):
+		ebpf_events_view.main([str(stamp)])
 
 
 def test_malformed_lines_do_not_crash_any_view(run):

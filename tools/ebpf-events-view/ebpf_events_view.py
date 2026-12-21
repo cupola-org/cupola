@@ -2,6 +2,7 @@
 """Prints the eBPF recorder's raw record of a run (monitor file_events.raw.tsv) as a compact table, an expanded view per process or a verbose view."""
 
 import argparse
+import json
 import os
 import shutil
 import sys
@@ -269,11 +270,33 @@ def verbose(meta, events, other, width):
 VIEWS = {"compact": compact, "expanded": expanded, "verbose": verbose}
 
 
+def recorded_logs(run_dir):
+	"""The records a run's result.jsonl names, its raw_path, then <case>/monitor/<run_token>/file_events.raw.tsv."""
+	try:
+		rows = (run_dir / "result.jsonl").read_text(encoding="utf-8").splitlines()
+		monitor = json.loads(rows[-1]).get("command_monitor") if rows else None
+	except (OSError, ValueError, AttributeError, RecursionError):
+		return []
+	monitor = monitor if isinstance(monitor, dict) else {}
+	events = monitor.get("file_events")
+	raw = events.get("raw_path") if isinstance(events, dict) else None
+	token = monitor.get("run_token")
+	logs = [Path(raw)] if isinstance(raw, str) and raw else []
+	if isinstance(token, str) and token and Path(token).name == token:
+		logs.append(run_dir.parent / "monitor" / token / LOG)
+	return logs
+
+
 def find_log(path):
-	"""file_events.raw.tsv itself, or the one in a monitor folder or next to a run folder."""
+	"""file_events.raw.tsv itself, the one in a monitor folder or next to a run folder, or the one a run's result names."""
 	if path.is_file():
 		return path
-	for candidate in (path / LOG, path / "monitor" / LOG, path.parent / "monitor" / LOG):
+	for candidate in (
+		path / LOG,
+		path / "monitor" / LOG,
+		path.parent / "monitor" / LOG,
+		*recorded_logs(path),
+	):
 		if candidate.is_file():
 			return candidate
 	return None
@@ -299,9 +322,7 @@ def emit(rows):
 
 def main(argv=None):
 	parser = argparse.ArgumentParser(description=__doc__)
-	parser.add_argument(
-		"path", help=f"a monitor {LOG} file, its monitor folder, or the run folder next to it"
-	)
+	parser.add_argument("path", help=f"a monitor {LOG} file, its monitor folder, or a run folder")
 	group = parser.add_mutually_exclusive_group()
 	for mode in VIEWS:
 		group.add_argument(f"--{mode}", action="store_const", dest="mode", const=mode)
