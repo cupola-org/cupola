@@ -2,7 +2,7 @@ id = "asplos25_powermove"
 
 [goal]
 claim = "Set up PowerMove and reproduce its neutral-atom compilation results on the smallest Table 3 circuit of each Figure 6 family (QAOA-regular3-30, QSim-rand-0.3-10, QFT-18, VQE-30 and BV-14), showing that the continuous router improves fidelity and execution time over Enola and that the storage zone eliminates excitation error, which raises fidelity on every circuit but VQE, where the extra inter-zone movement costs more than it saves."
-outputs = "data/<family>_no_storage_compare.txt from test_scripts/<family>_no_storage_compare.py (PowerMove without storage against Enola) and data/<family>_storage_compare.txt from test_scripts/<family>_storage_compare.py (PowerMove with and without storage) for qaoa_regular3, qsim_rand_0.3, qft, vqe and bv, with the log of each script run."
+outputs = "data/<family>_no_storage_compare.txt from test_scripts/<family>_no_storage_compare.py and data/<family>_storage_compare.txt from test_scripts/<family>_storage_compare.py for qaoa_regular3, qsim_rand_0.3, qft, vqe and bv, with the log of each script run."
 variation = "One-qubit, two-qubit and excitation fidelities follow from the circuit and its CZ stages, so they repeat for a given Qiskit version, whose transpiler sets the CZ count of the QASM circuits. Durations, movement stages, transfer and coherence fidelity depend on the placer's random state, so they change with the order in which a script compiles its circuits. Compilation time depends on the hardware. The larger Table 3 sizes, the QAOA-regular4 and QAOA-random families and the multi-AOD experiments of Figure 7 are outside the task."
 
 [paper]
@@ -27,11 +27,9 @@ required_evidence = [
 profile = "artifact-eval-v1"
 append = """
 EVALUATION:
-- README.md only names the project. The paper's evaluation is produced by the scripts in test_scripts/, run from the repository root. Each <family>_no_storage_compare.py compares PowerMove without the storage zone against Enola; each <family>_storage_compare.py compares PowerMove with and without the storage zone. Each writes data/<script>.txt.
-- Run both scripts for these families and sizes only: qaoa_regular3 at 30 qubits, qsim_rand_0.3 at 10 qubits, qft at 18 qubits, vqe at 30 qubits, bv at 14 qubits. Larger sizes are not needed.
-- Set each script's N_Qubit_List to the size above, and set the instance index to 0 where a script picks it with random.choice, since the unedited QFT scripts also compile QFT-29 and QFT-63, which take Enola many hours. Do not change mvqc.py, enola.py, or anything under placer/, router/, or scheduler/.
-- Save the complete stdout and stderr of each script run as logs/<script>.log, e.g. mkdir -p logs && PYTHONPATH=. python3 test_scripts/qft_no_storage_compare.py 2>&1 | tee logs/qft_no_storage_compare.log.
-- Enola takes about three hours on QFT-18, so let qft_no_storage_compare.py finish.
+- Run test_scripts/<family>_no_storage_compare.py and test_scripts/<family>_storage_compare.py for these families and sizes only: qaoa_regular3 at 30 qubits (instance i0), qsim_rand_0.3 at 10 qubits (instance i0), qft at 18 qubits, vqe at 30 qubits, bv at 14 qubits.
+- Set each script's N_Qubit_List to the size above, and set the instance index to 0 where a script picks it with random.choice.
+- Save the complete stdout and stderr of each script run as logs/<script>.log.
 """
 
 [run.runtime]
