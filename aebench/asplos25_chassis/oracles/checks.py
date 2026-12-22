@@ -11,6 +11,9 @@ from evaluator.oracles.oracle_checks_runtime import (
 	check_read_file_text,
 )
 from evaluator.oracles.reporting import BaseCheck, CheckResult
+from evaluator.oracles.tool_lookup import ToolFinder, tool_command_check
+
+from .common import runs_on_arm
 
 # The statuses with which Herbie reports a benchmark it produced no program for.
 FAILED_STATUSES = ("timeout", "error", "crash")
@@ -56,6 +59,35 @@ class BaselineReportCheck(BaseCheck):
 			f"{self.suite}: Herbie 2.0.2 ran all {len(names)} benchmarks with seed 1, and failed or "
 			f"timed out on {len(failed)} of them {failed}"
 		)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ServerStartCheck(BaseCheck):
+	"""Starts the evaluation server, which loads the installed Chassis packages, and stops it.
+
+	The server reads (exit) on its standard input and stops. ARM has no AVX target, so the server
+	runs there with NO_AVX set, as ASPLOS25.md says.
+
+	Attributes:
+		finder: The finder for racket.
+		repo: The Chassis checkout.
+		timeout_seconds: The time limit of the server start.
+	"""
+
+	finder: ToolFinder
+	repo: OraclePath
+	timeout_seconds: float
+
+	def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
+		return tool_command_check(
+			name=self.name,
+			finder=self.finder,
+			cmd=("racket", "infra/platforms/server.rkt", "--platform", "c"),
+			cwd=self.repo,
+			env={"NO_AVX": "1"} if runs_on_arm(executor) else None,
+			stdin_text="(exit)\n",
+			timeout_seconds=self.timeout_seconds,
+		).check(executor)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

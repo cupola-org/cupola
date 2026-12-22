@@ -4,7 +4,11 @@ import dataclasses
 from collections.abc import Sequence
 
 from evaluator.oracles.checks import CommandCheck
-from evaluator.oracles.oracle_checks_runtime import OraclePath, RuntimeCheckExecutor
+from evaluator.oracles.oracle_checks_runtime import (
+	OraclePath,
+	RuntimeCheckExecutor,
+	run_check_process_capture,
+)
 from evaluator.oracles.reporting import BaseCheck, CheckResult
 from evaluator.oracles.tool_lookup import DEFAULT_PATH, ToolFinder, python_probe
 
@@ -27,6 +31,21 @@ TARGETS = {
 
 PYTHON_MODULES = ("numpy", "matplotlib", "scipy")
 PYTHON_MIN_VERSION = (3, 10, 0)
+
+# The machine names that uname -m prints on ARM, which has no AVX target.
+_ARM_MACHINES = ("aarch64", "arm64")
+
+
+def runs_on_arm(executor: RuntimeCheckExecutor) -> bool:
+	"""Returns whether the checks run on an ARM machine.
+
+	uname runs through the executor, so in a Docker run it asks the task's container and not the
+	host that runs the oracle, which would differ only under emulation.
+	"""
+	proc = run_check_process_capture(
+		cmd=("uname", "-m"), cwd=None, env=None, timeout_seconds=30.0, executor=executor
+	)
+	return proc.returncode == 0 and proc.stdout.strip() in _ARM_MACHINES
 
 
 def python_finder(workspace: OraclePath) -> ToolFinder:
