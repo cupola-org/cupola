@@ -61,6 +61,9 @@
     "eurosys25_wali": {
       "path": "aebench/eurosys25_wali"
     },
+    "eurosys25_visualinux": {
+      "path": "aebench/eurosys25_visualinux"
+    },
     "osdi24_eet": {
       "path": "aebench/osdi24_eet"
     },
@@ -72,6 +75,9 @@
     },
     "osdi25_basilisk": {
       "path": "aebench/osdi25_basilisk"
+    },
+    "osdi25_verified_storage": {
+      "path": "aebench/osdi25_verified_storage"
     },
     "sosp24_wasabi": {
       "path": "aebench/sosp24_wasabi"
