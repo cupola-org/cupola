@@ -18,13 +18,21 @@ id = "eurosys25_visualinux"
 path = "README.md"
 
 [run.runtime]
-mode = "local"
+mode = "docker"
 timeout_ms = 172800000      
 gpu = false
 interactive = false
 
+[run.artifact_requirements]
+docker = false
+compose = false
+
 [run.prompt]
 profile = "artifact-eval-v1"
+append = """
+NO DOCKER DAEMON:
+- The container has no Docker daemon, so the Docker build in README.md cannot run.
+"""
 
 [oracle]
 expected_score = 4
