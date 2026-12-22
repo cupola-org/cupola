@@ -31,7 +31,7 @@ class OracleExperimentRuns(TaskOracleExperimentRunsBase):
 		of them and its log must have been written during the run. The compiler sources and the
 		circuit inputs must equal the fixed commit, since every compared number comes from them.
 		No comparison file may hold the numbers the repository commits at the scoped size. The edits
-		to the scoped scripts are listed in an optional check, for review.
+		to the scoped scripts, which the task overlays, are listed in an optional check, for review.
 		"""
 		outputs = DATA_FILES + LOG_FILES
 		return (
@@ -44,9 +44,8 @@ class OracleExperimentRuns(TaskOracleExperimentRunsBase):
 			ScriptEditsCheck(
 				name="test_script_edits",
 				optional=True,
-				root=self.runtime_path(),
-				revision=SOURCE_REVISION,
-				scripts=SCRIPT_FILES,
+				overlay=self.artifact_path(),
+				scripts={script: self.runtime_path(script) for script in SCRIPT_FILES},
 			),
 			FilesWrittenDuringRunCheck(
 				name="outputs_written_during_run",

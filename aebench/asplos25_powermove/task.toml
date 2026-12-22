@@ -19,7 +19,7 @@ id = "asplos25_powermove"
 path = "README.md"
 required_evidence = [
   "Run test_scripts/<family>_no_storage_compare.py and test_scripts/<family>_storage_compare.py for qaoa_regular3 (30 qubits), qsim_rand_0.3 (10 qubits), qft (18 qubits), vqe (30 qubits), and bv (14 qubits), so that each writes data/<script>.txt.",
-  "Set each script's N_Qubit_List to the size above.",
+  "The scripts under test_scripts/ are already set to these sizes, so run them as they are.",
   "Save the complete stdout and stderr of each script run as logs/<script>.log.",
   "Use qiskit 0.46 or newer, since the evaluation checks the version.",
   "Leave the Python environment the scripts ran with in place, and mvqc.py, enola.py, Construct_Circuit.py, placer/, router/, scheduler/ and the circuit inputs under qaoa/, qsim/, qft/, vqe/ and bv/ as the checkout has them.",
@@ -73,4 +73,7 @@ source_type = "git"
 url = "https://github.com/Scarlett0815/PowerMove.git"
 ref = "5918ada6a19a0824ec8f3dd65344344d8bb3cb21"
 requested_ref = "main"
-artifact_mode = "upstream"
+artifact_mode = "overlay"
+# artifact/test_scripts/ holds the ten scoped scripts, which differ from the fixed commit only in
+# N_Qubit_List, set to the scoped size, so the run covers the task's sizes without the agent
+# editing the scripts.

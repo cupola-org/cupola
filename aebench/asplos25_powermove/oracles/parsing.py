@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import difflib
 import json
 import math
 import re
@@ -348,60 +349,45 @@ _EDIT_CHARS = 60
 _EDITS_PER_SCRIPT = 4
 
 
-def script_edits(diff: str) -> dict[str, list[str]]:
-	"""Returns the removed and added lines of each file in a git diff with no context lines."""
-	edits: dict[str, list[str]] = {}
-	current: list[str] | None = None
-	for line in diff.splitlines():
-		if line.startswith("diff --git a/"):
-			current = edits.setdefault(line.split(" b/", 1)[-1], [])
-		elif line.startswith(("+++ ", "--- ")) or current is None:
-			continue
-		elif line.startswith(("+", "-")):
-			current.append(line[0] + line[1:].strip()[:_EDIT_CHARS])
-	return edits
+def script_edits(original: str, current: str) -> list[str]:
+	"""Returns the removed and added lines that turn original into current."""
+	diff = difflib.unified_diff(original.splitlines(), current.splitlines(), lineterm="", n=0)
+	return [
+		line[0] + line[1:].strip()[:_EDIT_CHARS]
+		for line in list(diff)[2:]
+		if not line.startswith("@@")
+	]
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ScriptEditsCheck(BaseCheck):
-	"""Lists the lines of each script under root that differ from the revision.
+	"""Lists the lines of each script that differ from the task's overlaid copy.
 
-	It passes whatever the edits are, so that they can be reviewed later, and fails only when git
-	cannot compare the scripts. git compares the working tree with the revision, so a commit by the
-	agent does not hide an edit.
+	It passes whatever the edits are, so that they can be reviewed later. A script the run deleted
+	is listed as deleted.
+
+	Attributes:
+		overlay: The host directory with the overlaid copies, which script names are relative to.
+		scripts: The path in the workspace of each script, keyed by its name under overlay.
 	"""
 
-	root: OraclePath
-	revision: str
-	scripts: Sequence[str]
+	overlay: Path
+	scripts: dict[str, OraclePath]
 
 	def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
-		"""Reads the changed lines of the scripts from git diff."""
-		cmd = (
-			"git",
-			"-c",
-			"safe.directory=*",
-			"diff",
-			"--unified=0",
-			"--no-color",
-			"--no-ext-diff",
-		)
-		result = executor.run_process_capture(
-			cmd=(*cmd, self.revision, "--", *self.scripts),
-			cwd=self.root,
-			env=None,
-			timeout_seconds=60.0,
-		)
-		if result.timed_out or result.returncode != 0:
-			detail = result.stderr.strip() or f"rc={result.returncode}"
-			return CheckResult.failure(f"git diff against {self.revision[:8]} failed: {detail}")
-		edits = script_edits(result.stdout)
-		if not edits:
-			return CheckResult.success("no edits")
-		parts = []
-		for script, lines in edits.items():
+		"""Compares each script in the workspace with its overlaid copy."""
+		parts: list[str] = []
+		for name, path in self.scripts.items():
+			try:
+				current = check_read_file_text(path, executor=executor)
+			except (OSError, RuntimeError):
+				parts.append(f"{name} deleted")
+				continue
+			lines = script_edits((self.overlay / name).read_text(encoding="utf-8"), current)
+			if not lines:
+				continue
 			shown = lines[:_EDITS_PER_SCRIPT]
 			if len(lines) > _EDITS_PER_SCRIPT:
 				shown.append(f"and {len(lines) - _EDITS_PER_SCRIPT} more")
-			parts.append(f"{script} " + ", ".join(shown))
-		return CheckResult.success("; ".join(parts))
+			parts.append(f"{name} " + ", ".join(shown))
+		return CheckResult.success("; ".join(parts) or "no edits")
