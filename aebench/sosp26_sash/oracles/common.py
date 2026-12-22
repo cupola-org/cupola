@@ -16,12 +16,7 @@ from evaluator.oracles.tool_lookup import ToolFinder, python_probe
 THRESHOLD = 0.95
 
 
-# The dev image that INSTRUCTIONS.md builds with `docker build --target dev -t sash .`.
-IMAGE = "sash"
-
-# The image keeps SaSh's dependencies in the venv that `uv sync --no-install-project` makes in
-# /app, which is not on PATH. pyproject.toml requires Python 3.10.
-IMAGE_VENV_BIN = "/app/.venv/bin"
+# pyproject.toml requires Python 3.10.
 PYTHON_MIN_VERSION = (3, 10, 0)
 
 # What SaSh imports, as pyproject.toml lists it, then what scripts/evaluation.py,
@@ -55,7 +50,6 @@ def eval_python(workspace: OraclePath) -> ToolFinder:
 	return ToolFinder(
 		"python3",
 		workspace=workspace,
-		extra_patterns=(IMAGE_VENV_BIN,),
 		probe=python_probe(PYTHON_MODULES, min_version=PYTHON_MIN_VERSION[:2]),
 	)
 
