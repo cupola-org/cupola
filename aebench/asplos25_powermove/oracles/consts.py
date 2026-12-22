@@ -17,6 +17,7 @@ SCRIPT_STEMS = tuple(
 )
 DATA_FILES = tuple(f"data/{stem}.txt" for stem in SCRIPT_STEMS)
 LOG_FILES = tuple(f"logs/{stem}.log" for stem in SCRIPT_STEMS)
+SCRIPT_FILES = tuple(f"test_scripts/{stem}.py" for stem in SCRIPT_STEMS)
 
 # The fixed upstream commit, and the compiler sources and circuit inputs that the prompt tells the
 # agent to leave as they are, since every compared number comes from them. Construct_Circuit.py

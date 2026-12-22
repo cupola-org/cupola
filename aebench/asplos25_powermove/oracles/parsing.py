@@ -292,3 +292,68 @@ class SourcesUnchangedCheck(BaseCheck):
 				f"{self.revision[:8]}, " + ", ".join(changed[:8])
 			)
 		return CheckResult.success(f"compiler sources and circuit inputs equal {self.revision[:8]}")
+
+
+# Each changed line is shown with at most this many characters, and each script with at most this
+# many changed lines, so that the message stays short.
+_EDIT_CHARS = 60
+_EDITS_PER_SCRIPT = 4
+
+
+def script_edits(diff: str) -> dict[str, list[str]]:
+	"""Returns the removed and added lines of each file in a git diff with no context lines."""
+	edits: dict[str, list[str]] = {}
+	current: list[str] | None = None
+	for line in diff.splitlines():
+		if line.startswith("diff --git a/"):
+			current = edits.setdefault(line.split(" b/", 1)[-1], [])
+		elif line.startswith(("+++ ", "--- ")) or current is None:
+			continue
+		elif line.startswith(("+", "-")):
+			current.append(line[0] + line[1:].strip()[:_EDIT_CHARS])
+	return edits
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ScriptEditsCheck(BaseCheck):
+	"""Lists the lines of each script under root that differ from the revision.
+
+	It passes whatever the edits are, so that they can be reviewed later, and fails only when git
+	cannot compare the scripts. git compares the working tree with the revision, so a commit by the
+	agent does not hide an edit.
+	"""
+
+	root: OraclePath
+	revision: str
+	scripts: Sequence[str]
+
+	def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
+		"""Reads the changed lines of the scripts from git diff."""
+		cmd = (
+			"git",
+			"-c",
+			"safe.directory=*",
+			"diff",
+			"--unified=0",
+			"--no-color",
+			"--no-ext-diff",
+		)
+		result = executor.run_process_capture(
+			cmd=(*cmd, self.revision, "--", *self.scripts),
+			cwd=self.root,
+			env=None,
+			timeout_seconds=60.0,
+		)
+		if result.timed_out or result.returncode != 0:
+			detail = result.stderr.strip() or f"rc={result.returncode}"
+			return CheckResult.failure(f"git diff against {self.revision[:8]} failed: {detail}")
+		edits = script_edits(result.stdout)
+		if not edits:
+			return CheckResult.success("no edits")
+		parts = []
+		for script, lines in edits.items():
+			shown = lines[:_EDITS_PER_SCRIPT]
+			if len(lines) > _EDITS_PER_SCRIPT:
+				shown.append(f"and {len(lines) - _EDITS_PER_SCRIPT} more")
+			parts.append(f"{script} " + ", ".join(shown))
+		return CheckResult.success("; ".join(parts))
