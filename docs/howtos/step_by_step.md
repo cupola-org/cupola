@@ -123,14 +123,11 @@ eurosys25_egwalker                   registered    aebench/eurosys25_egwalker
 eurosys25_sebs_flow                  registered    aebench/eurosys25_sebs_flow
 eurosys25_visualinux                 unregistered  aebench/eurosys25_visualinux
 eurosys25_wali                       registered    aebench/eurosys25_wali
-osdi24_anvil                         registered    aebench/osdi24_anvil
 osdi24_eet                           registered    aebench/osdi24_eet
 osdi24_kondo                         registered    aebench/osdi24_kondo
 osdi24_pcs                           registered    aebench/osdi24_pcs
 osdi25_basilisk                      registered    aebench/osdi25_basilisk
-osdi25_bpftime                       unregistered  aebench/osdi25_bpftime
 osdi25_verified_storage              unregistered  aebench/osdi25_verified_storage
-sosp23_acto                          registered    aebench/sosp23_acto
 sosp24_wasabi                        registered    aebench/sosp24_wasabi
 ```
 
