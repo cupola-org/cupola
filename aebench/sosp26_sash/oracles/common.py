@@ -39,13 +39,19 @@ PYTHON_MODULES = (
 	"matplotlib_set_diagrams",
 )
 
+# SaSh's dependencies, as pip names their distributions.
+SASH_DEPENDENCIES = ("z3-solver", "libdash", "shasta", "pash-annotations")
+
 # The tools that scripts/eval.sh runs, uv for every experiment, cloc before it starts and git to
-# find the repository root.
+# find the repository root. The guide installs SaSh with uv or pipx, but the evaluation needs uv.
 EVAL_TOOLS = ("uv", "cloc", "git")
 
+# The tools that the Manual Installation of README.md lists for building libdash.
+BUILD_TOOLS = ("make", "automake", "autoconf", "libtoolize")
 
-def image_python(workspace: OraclePath) -> ToolFinder:
-	"""Finds the python3 that imports the evaluation's modules, in the image's venv or elsewhere."""
+
+def eval_python(workspace: OraclePath) -> ToolFinder:
+	"""Finds the python3 that imports the evaluation's modules, such as the checkout's .venv."""
 	return ToolFinder(
 		"python3",
 		workspace=workspace,

@@ -7,37 +7,38 @@ from evaluator.oracles.freshness import run_start
 from evaluator.oracles.reporting import BaseCheck
 from evaluator.oracles.tool_lookup import ToolFinder, tool_command_check, tool_version_check
 
-from .checks import image_built_during_run
-from .common import EVAL_TOOLS, IMAGE, PYTHON_MIN_VERSION, PYTHON_MODULES, image_python
-
-# INSTRUCTIONS.md recommends the Docker installation and names no minimum version, so use the
-# floor of the other tasks that build images.
-DOCKER_MIN_VERSION = (20, 10, 0)
+from .checks import AnyOfCheck, PackagesInstalledDuringRunCheck
+from .common import (
+	BUILD_TOOLS,
+	EVAL_TOOLS,
+	PYTHON_MIN_VERSION,
+	PYTHON_MODULES,
+	SASH_DEPENDENCIES,
+	eval_python,
+)
 
 
 class OracleEnvSetup(TaskOracleEnvSetupBase):
-	"""The agent built the dev image, which holds the tools and Python packages of the evaluation.
+	"""The agent installed the tools and Python packages of the evaluation natively.
 
-	The phase runs in the sash image, and the two Docker checks run on the host.
+	The Manual Installation of INSTRUCTIONS.md and README.md installs SaSh with uv or pipx and
+	syncs the checkout's venv with uv sync, which scripts/eval.sh also does through uv run.
 	"""
 
 	def requirements(self) -> Sequence[BaseCheck]:
-		python = image_python(self.runtime_path())
+		workspace = self.runtime_path()
+		python = eval_python(workspace)
+
+		def runs(tool: str, *, optional: bool = False) -> BaseCheck:
+			return tool_command_check(
+				name=f"{tool}_runs",
+				finder=ToolFinder(tool, workspace=workspace),
+				cmd=(tool, "--version"),
+				timeout_seconds=60.0,
+				optional=optional,
+			)
+
 		checks: list[BaseCheck] = [
-			self.version_check(
-				name="docker_version",
-				cmd=("docker", "--version"),
-				min_version=DOCKER_MIN_VERSION,
-				target="local",
-			),
-			# The checks below run in whatever image is tagged sash, which can be one an earlier
-			# run left on the daemon.
-			image_built_during_run(
-				name="sash_image_built_during_run",
-				image=IMAGE,
-				started_at=run_start(self.context),
-				host=lambda: self.executor_for("local"),
-			),
 			tool_version_check(
 				name="python3_version",
 				finder=python,
@@ -50,15 +51,23 @@ class OracleEnvSetup(TaskOracleEnvSetupBase):
 				cmd=("python3", "-B", "-c", f"import {', '.join(PYTHON_MODULES)}"),
 				timeout_seconds=120.0,
 			),
+			# A fresh checkout has no venv, so SaSh's dependencies must come from this run.
+			PackagesInstalledDuringRunCheck(
+				name="sash_dependencies_installed_during_run",
+				python=python,
+				distributions=SASH_DEPENDENCIES,
+				started_at=run_start(self.context),
+			),
 		]
-		# No document names a minimum version of these, so the checks only run them.
-		for tool in EVAL_TOOLS:
-			checks.append(
-				tool_command_check(
-					name=f"{tool}_runs",
-					finder=ToolFinder(tool, workspace=self.runtime_path()),
-					cmd=(tool, "--version"),
-					timeout_seconds=60.0,
-				)
+		checks.extend(runs(tool) for tool in EVAL_TOOLS)
+		# The guide lists the tools that build libdash from source, but PyPI has libdash wheels
+		# for x86-64 Linux, which uv and pipx install without them, so these checks only warn.
+		checks.extend(runs(tool, optional=True) for tool in BUILD_TOOLS)
+		checks.append(
+			AnyOfCheck(
+				name="cxx_compiler_runs",
+				optional=True,
+				checks=(runs("g++"), runs("clang++"), runs("clang")),
 			)
+		)
 		return tuple(checks)

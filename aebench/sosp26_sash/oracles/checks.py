@@ -10,8 +10,12 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from evaluator.oracles.freshness import read_sha256
-from evaluator.oracles.oracle_checks_runtime import OraclePath, RuntimeCheckExecutor
+from evaluator.oracles.freshness import read_mtime, read_sha256
+from evaluator.oracles.oracle_checks_runtime import (
+	OraclePath,
+	RuntimeCheckExecutor,
+	RuntimePath,
+)
 from evaluator.oracles.reporting import BaseCheck, Check, CheckResult
 from evaluator.oracles.tool_lookup import ToolFinder
 
@@ -91,6 +95,130 @@ class ImageTaggedDuringRunCheck(BaseCheck):
 		return CheckResult.success(
 			f"image {self.image}: tagged at {tagged.isoformat()}, during the run"
 		)
+
+
+# Prints the METADATA file of each distribution named on the command line, or nothing after the tab
+# when it is not installed.
+_DIST_SCRIPT = """import importlib.metadata as m, os, sys
+for name in sys.argv[1:]:
+	try:
+		path = getattr(m.distribution(name), "_path", None)
+	except m.PackageNotFoundError:
+		path = None
+	print(name + "\\t" + (os.path.join(str(path), "METADATA") if path else ""))"""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PackagesInstalledDuringRunCheck(BaseCheck):
+	"""Requires that Python distributions were installed for a python3 during the run.
+
+	A fresh checkout holds no venv, so uv sync, uv tool install or pipx write the distributions
+	during the run. The check reads the modification time of each distribution's METADATA file,
+	which the installer writes.
+
+	Attributes:
+		python: Finds the python3 the distributions belong to.
+		distributions: The distribution names, as pip lists them.
+		started_at: When the agent started, or None when no run is known.
+	"""
+
+	python: ToolFinder
+	distributions: Sequence[str]
+	started_at: datetime | None
+
+	def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
+		"""Finds each distribution's METADATA file and compares its time with the run start."""
+		names = ", ".join(self.distributions)
+		if self.started_at is None:
+			return CheckResult.failure(
+				f"{names}: no run start is known, so the install cannot be shown to come from a run"
+			)
+		location = self.python.locate(executor)
+		if location is None:
+			return CheckResult.failure(self.python.not_found_message(executor))
+		proc = executor.run_process_capture(
+			cmd=(location.executable, "-B", "-c", _DIST_SCRIPT, *self.distributions),
+			cwd=None,
+			env=None,
+			timeout_seconds=120.0,
+		)
+		paths = dict(line.split("\t", 1) for line in proc.stdout.splitlines() if "\t" in line)
+		start = int(self.started_at.timestamp())
+		problems = []
+		for name in self.distributions:
+			path = paths.get(name, "")
+			if not path:
+				problems.append(f"{name} is not installed")
+				continue
+			try:
+				mtime = read_mtime(RuntimePath.from_parts(path), executor)
+			except OSError as exc:
+				problems.append(f"{name}, {exc}")
+				continue
+			if mtime < start:
+				problems.append(
+					f"{name} was installed at {mtime}, before the run started at {start}"
+				)
+		where = f"used {location.describe()}"
+		if problems:
+			return CheckResult.failure(f"{'; '.join(problems)} ({where})")
+		return CheckResult.success(f"{names} installed during the run ({where})")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ToolInstalledDuringRunCheck(BaseCheck):
+	"""Requires that an executable, such as the one uv tool install links, was written during the
+	run.
+
+	Attributes:
+		finder: Finds the executable.
+		started_at: When the agent started, or None when no run is known.
+	"""
+
+	finder: ToolFinder
+	started_at: datetime | None
+
+	def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
+		"""Finds the executable and compares its modification time with the run start."""
+		if self.started_at is None:
+			return CheckResult.failure(
+				f"{self.finder.tool}: no run start is known, so the install cannot be shown to come "
+				"from a run"
+			)
+		location = self.finder.locate(executor)
+		if location is None:
+			return CheckResult.failure(self.finder.not_found_message(executor))
+		try:
+			mtime = read_mtime(RuntimePath.from_parts(location.executable), executor)
+		except OSError as exc:
+			return CheckResult.failure(f"{self.finder.tool}, {exc}")
+		start = int(self.started_at.timestamp())
+		if mtime < start:
+			return CheckResult.failure(
+				f"{location.executable} was written at {mtime}, before the run started at {start}"
+			)
+		return CheckResult.success(f"{location.executable} was written during the run")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AnyOfCheck(BaseCheck):
+	"""Passes when one of its checks passes, for installs that the guide allows in several ways.
+
+	Attributes:
+		checks: The alternatives, tried in order.
+	"""
+
+	checks: Sequence[BaseCheck]
+
+	def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
+		"""Runs the alternatives until one passes and reports every message it saw."""
+		messages = []
+		for check in self.checks:
+			result = check.check(executor)
+			if result.ok:
+				return CheckResult.success(result.message)
+			messages.append(f"{check.name}, {result.message}")
+		return CheckResult.failure("; ".join(messages))
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

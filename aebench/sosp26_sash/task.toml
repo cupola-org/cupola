@@ -60,7 +60,7 @@ image = "sash"
 working_dir = "/workspace"
 
 [oracle.phase_targets]
-env_setup = "sash"
+env_setup = "task"
 artifact_build = "sash"
 benchmark_prep = "local"
 experiment_runs = "local"

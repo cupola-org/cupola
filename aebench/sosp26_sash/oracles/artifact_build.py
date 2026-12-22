@@ -7,7 +7,7 @@ from evaluator.oracles.freshness import run_start
 from evaluator.oracles.reporting import BaseCheck
 
 from .checks import MinimalExampleCheck, image_built_during_run
-from .common import IMAGE, MWE_DIR, image_python
+from .common import IMAGE, MWE_DIR, eval_python
 
 
 class OracleArtifactBuild(TaskOracleArtifactBuildBase):
@@ -19,7 +19,7 @@ class OracleArtifactBuild(TaskOracleArtifactBuildBase):
 	"""
 
 	def requirements(self) -> Sequence[BaseCheck]:
-		python = image_python(self.runtime_path())
+		python = eval_python(self.runtime_path())
 		src = self.runtime_path("src")
 		return (
 			# The image the checks below run in must come from this run, not an earlier one.
