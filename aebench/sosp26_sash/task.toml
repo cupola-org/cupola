@@ -31,7 +31,7 @@ gpu = false
 interactive = false
 
 [run.artifact_requirements]
-docker = true
+docker = false
 compose = false
 
 [run.artifact_requirements.hardware]
@@ -44,6 +44,8 @@ notes = "The authors ran the evaluation on a CloudLab c6525-25g node (16-core AM
 [run.prompt]
 profile = "artifact-eval-v1"
 append = """
+Docker is not available in this environment: there is no Docker daemon. Do not install or start one, and do not use any other container runtime. Install SaSh natively instead, following the Manual Installation section of INSTRUCTIONS.md.
+
 SAFETY NOTE:
 - Shell programs under benchmarks/bugs_and_variants are intentionally buggy and may delete data. Analyze them with SaSh only; never execute them directly.
 """
