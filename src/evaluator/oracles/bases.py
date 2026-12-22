@@ -331,6 +331,7 @@ class _TaskOracleBase(_OraclePhaseBase):
 		env: Mapping[str, str] | None = None,
 		use_shell: bool = False,
 		signature: str | None = None,
+		stdin_text: str | None = None,
 		optional: bool = False,
 		target: str | None = None,
 	) -> BaseCheck:
@@ -344,6 +345,7 @@ class _TaskOracleBase(_OraclePhaseBase):
 			env={} if env is None else env,
 			use_shell=use_shell,
 			signature=signature,
+			stdin_text=stdin_text,
 		)
 		return self._check_for_target(check, target)
 
