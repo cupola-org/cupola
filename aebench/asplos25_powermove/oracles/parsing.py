@@ -294,6 +294,54 @@ class SourcesUnchangedCheck(BaseCheck):
 		return CheckResult.success(f"compiler sources and circuit inputs equal {self.revision[:8]}")
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CommittedCopiesCheck(BaseCheck):
+	"""Fails when a comparison file holds the numbers of its copy at the revision.
+
+	The repository commits the comparison files with results for every size, and Cupola removes the
+	scoped ones before the run. A copy of the committed numbers at the scoped size, whole or cut down
+	to that size, fits some instance, and a log written to fit it passes the other checks. A file
+	whose committed size list starts with the scoped size is not compared, since a scoped run of
+	that script starts from the random state the authors' run started from, and under Python 3.10
+	the BV scripts reproduce the committed numbers exactly. A missing or malformed file passes,
+	since PowerMoveEvaluationCheck reports it.
+	"""
+
+	root: OraclePath
+	revision: str
+	# The qubit count and path of each file, keyed by its path under root.
+	files: dict[str, tuple[int, OraclePath]]
+
+	def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
+		"""Compares the numbers at the scoped size with those of git show at the revision."""
+		copies: list[str] = []
+		for rel, (qubits, path) in self.files.items():
+			try:
+				written = read_compare_file(check_read_file_text(path, executor=executor), qubits)
+			except (OSError, RuntimeError, SyntaxError, ValueError):
+				continue
+			result = executor.run_process_capture(
+				cmd=("git", "-c", "safe.directory=*", "show", f"{self.revision}:{rel}"),
+				cwd=self.root,
+				env=None,
+				timeout_seconds=60.0,
+			)
+			if result.timed_out or result.returncode != 0:
+				detail = result.stderr.strip() or f"rc={result.returncode}"
+				return CheckResult.failure(f"git show {self.revision[:8]}:{rel} failed: {detail}")
+			first_size = ast.literal_eval(result.stdout.splitlines()[0])[0]
+			if first_size != qubits and written == read_compare_file(result.stdout, qubits):
+				copies.append(rel)
+		if copies:
+			return CheckResult.failure(
+				f"{len(copies)} comparison file(s) hold the numbers committed at "
+				f"{self.revision[:8]}, " + ", ".join(copies)
+			)
+		return CheckResult.success(
+			f"no comparison file holds the numbers committed at {self.revision[:8]}"
+		)
+
+
 # Each changed line is shown with at most this many characters, and each script with at most this
 # many changed lines, so that the message stays short.
 _EDIT_CHARS = 60

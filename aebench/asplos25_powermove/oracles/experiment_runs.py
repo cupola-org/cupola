@@ -15,7 +15,12 @@ from .consts import (
 	SOURCE_REVISION,
 	WORKLOADS,
 )
-from .parsing import PowerMoveEvaluationCheck, ScriptEditsCheck, SourcesUnchangedCheck
+from .parsing import (
+	CommittedCopiesCheck,
+	PowerMoveEvaluationCheck,
+	ScriptEditsCheck,
+	SourcesUnchangedCheck,
+)
 
 
 class OracleExperimentRuns(TaskOracleExperimentRunsBase):
@@ -25,7 +30,8 @@ class OracleExperimentRuns(TaskOracleExperimentRunsBase):
 		The repository commits data/, and Cupola removes the scoped files before the run, so each
 		of them and its log must have been written during the run. The compiler sources and the
 		circuit inputs must equal the fixed commit, since every compared number comes from them.
-		The edits to the scoped scripts are listed in an optional check, for review.
+		No comparison file may hold the numbers the repository commits at the scoped size. The edits
+		to the scoped scripts are listed in an optional check, for review.
 		"""
 		outputs = DATA_FILES + LOG_FILES
 		return (
@@ -49,6 +55,19 @@ class OracleExperimentRuns(TaskOracleExperimentRunsBase):
 				patterns=outputs,
 				started_at=run_start(self.context),
 				min_count=len(outputs),
+			),
+			CommittedCopiesCheck(
+				name="no_committed_copies",
+				root=self.runtime_path(),
+				revision=SOURCE_REVISION,
+				files={
+					f"data/{family}_{kind}_compare.txt": (
+						qubits,
+						self.runtime_path("data", f"{family}_{kind}_compare.txt"),
+					)
+					for family, qubits, _ in WORKLOADS.values()
+					for kind in ("no_storage", "storage")
+				},
 			),
 			PowerMoveEvaluationCheck(
 				name="powermove_evaluation",
