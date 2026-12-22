@@ -22,11 +22,11 @@
     "asplos25_einsum_ir": {
       "path": "aebench/asplos25_einsum_ir"
     },
+    "asplos25_chassis": {
+      "path": "aebench/asplos25_chassis"
+    },
     "asplos24_gaia": {
       "path": "aebench/asplos24_gaia"
-    },
-    "asplos25_herbie": {
-      "path": "aebench/asplos25_herbie"
     },
     "asplos25_icemu": {
       "path": "aebench/asplos25_icemu"

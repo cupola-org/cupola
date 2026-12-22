@@ -43,6 +43,7 @@ class _BadStatExecutor(LocalRuntimeCheckExecutor):
 		drain_after_kill: bool = False,
 		encoding: str | None = None,
 		on_chunk: Callable[[str, str], None] | None = None,
+		stdin_text: str | None = None,
 	) -> ProcResult:
 		return ProcResult(returncode=0, stdout="not a time\n", stderr="", timed_out=False)
 

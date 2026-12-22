@@ -103,7 +103,7 @@ The built-in checks are in `oracles/checks.py`, and any phase can use any of the
 | `VersionCheck` | runs a command (e.g., `rustc --version`), picks the version out of its output, fails if it is below `min_version` or above `max_version` and names the program and the version it found in its message (e.g., `rustc version 1.75.0 satisfies >= 1.70.0`) |
 | `EnvVarCheck` | checks that an environment variable matches `expected` (`EnvMatchMode` exact, contains or regex) |
 | `PathCheck` | checks that a path exists and, with `kind` (`PathKind`), that it is a file or a directory |
-| `CommandCheck` | runs a command with a timeout and fails on a nonzero exit, or if `signature` is set and the output does not contain it, which it finds even when the saved output is truncated |
+| `CommandCheck` | runs a command with a timeout and fails on a nonzero exit, or if `signature` is set and the output does not contain it, which it finds even when the saved output is truncated, and gives the command `stdin_text` as its input if you set it (e.g., `(exit)\n` for a server that reads commands), so you need no shell to pipe it |
 | `TextFileEqualityCheck` | checks that two text files are equal |
 | `MinMatchingEntryCountCheck` | fails if fewer than `min_count` entries of a directory match a glob pattern |
 | `ListSimilarityCheck` | compares observed and reference number sequences with Pearson correlation (the default) or another `SimilarityMetric` (cosine, Jaccard, min-max) and fails below `min_similarity` |
@@ -131,7 +131,7 @@ When none of these locations holds the tool, or with a probe none passes it, the
 
 If you pass a `probe`, the location must also run the probe command successfully, which skips a system `python3` that lacks the packages. With `probe_min_version` or `probe_max_version` the version that the probe command prints must also be in range, as in a version check, e.g., `probe=("--version",)` and `probe_min_version=(6, 0, 0)` for .NET 6 or newer. `python_probe(modules, min_version=..., max_version=...)` builds a probe that imports the modules and also checks the Python version, if you give one, so that a venv with the right packages on the wrong Python (e.g., one the agent made for a side check) is not chosen. When no location passes the probe, including the matches of the search, the checks use the first location in the list above so that they report its real error, and with a probe from `python_probe` their message also names the location that came closest and what it lacks, e.g., `no python3 imports all of numpy, pandas, sklearn, matplotlib; closest was /tmp/x/.venv/bin/python3, which lacks matplotlib`.
 
-You build a `ToolFinder` in `requirements()` and pass it to `tool_version_check` or `tool_command_check`, which find the tool once per runtime when the checks run. They replace a first argument equal to the tool's name with the executable they found, put its directory first on `PATH` for a command check (so a script that runs the tool by name finds it too) and name the location they used in the check's message.
+You build a `ToolFinder` in `requirements()` and pass it to `tool_version_check` or `tool_command_check`, which find the tool once per runtime when the checks run. They replace a first argument equal to the tool's name with the executable they found, put its directory first on `PATH` for a command check (so a script that runs the tool by name finds it too) and name the location they used in the check's message. `tool_command_check` also takes the `env` and `stdin_text` of a `CommandCheck`.
 
 ## 7. Scoring
 
