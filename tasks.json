@@ -73,9 +73,6 @@
     "osdi24_pcs": {
       "path": "aebench/osdi24_pcs"
     },
-    "osdi25_bpftime": {
-      "path": "aebench/osdi25_bpftime"
-    },
     "osdi25_basilisk": {
       "path": "aebench/osdi25_basilisk"
     },
