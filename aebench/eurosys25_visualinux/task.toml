@@ -8,8 +8,8 @@ variation = "Performance overhead varies with hardware."
 [paper]
 title = "Understanding the Linux Kernel, Visually"
 venue = "EuroSys 2025"
-url = "https://www.usenix.org/system/files/osdi25-leblanc.pdf"
-sha256 = "0a06c653f7c62860fd64848e598e63942d49be951acd2aa945eceb667a298ab6"
+url = "https://jm233333.github.io/pdfs/visualinux-eurosys25.pdf"
+sha256 = "55441d2340f83ed0447b7054e8d60c6e9c47803b6378cb3a2a68327459374b0f"
 
 [run]
 id = "eurosys25_visualinux"
@@ -31,7 +31,7 @@ compose = false
 profile = "artifact-eval-v1"
 append = """
 NO DOCKER DAEMON:
-- The container has no Docker daemon, so the Docker build in README.md cannot run.
+- The container has no Docker daemon, so the Docker build in README.md cannot run. Follow the Native section of README.md instead.
 """
 
 [oracle]
