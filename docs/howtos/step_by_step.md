@@ -115,22 +115,19 @@ asplos25_unizk                       registered    aebench/asplos25_unizk
 atc24_calchas                        registered    aebench/atc24_calchas
 atc25_koala                          registered    aebench/atc25_koala
 atc25_ppipe                          registered    aebench/atc25_ppipe
-atc25_sieve                          unregistered  aebench/atc25_sieve
+atc25_sieve                          registered    aebench/atc25_sieve
 eurosys24_decarbonization_potential  registered    aebench/eurosys24_decarbonization_potential
 eurosys24_unison                     registered    aebench/eurosys24_unison
 eurosys25_depsurf                    registered    aebench/eurosys25_depsurf
 eurosys25_egwalker                   registered    aebench/eurosys25_egwalker
 eurosys25_sebs_flow                  registered    aebench/eurosys25_sebs_flow
-eurosys25_visualinux                 unregistered  aebench/eurosys25_visualinux
+eurosys25_visualinux                 registered    aebench/eurosys25_visualinux
 eurosys25_wali                       registered    aebench/eurosys25_wali
-osdi24_anvil                         registered    aebench/osdi24_anvil
 osdi24_eet                           registered    aebench/osdi24_eet
 osdi24_kondo                         registered    aebench/osdi24_kondo
 osdi24_pcs                           registered    aebench/osdi24_pcs
 osdi25_basilisk                      registered    aebench/osdi25_basilisk
-osdi25_bpftime                       registered    aebench/osdi25_bpftime
-osdi25_verified_storage              unregistered  aebench/osdi25_verified_storage
-sosp23_acto                          registered    aebench/sosp23_acto
+osdi25_verified_storage              registered    aebench/osdi25_verified_storage
 sosp24_wasabi                        registered    aebench/sosp24_wasabi
 ```
 

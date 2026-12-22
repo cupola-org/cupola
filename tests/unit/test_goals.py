@@ -42,11 +42,6 @@ FORBIDDEN = {
 ALLOWED_PHRASES = {
 	# The paper's own claim.
 	("eurosys24_decarbonization_potential", "claim"): ("at least as much carbon",),
-	# Goals the 2026-11-30 rewrite left unchanged. Revisit them when they are rewritten.
-	("sosp23_acto", "claim"): (
-		"reproduce the reference output tables",
-		"test-oracle behavior",
-	),
 }
 
 

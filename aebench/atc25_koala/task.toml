@@ -31,10 +31,6 @@ compose = false
 
 [run.prompt]
 profile = "artifact-eval-v1"
-append = """
-WEATHER:
-- Do not edit weather/scripts/generate_input.py. At this commit, weather's tuft-weather validation reports missing plots on an unmodified checkout, so report weather's result as it comes out.
-"""
 
 [oracle]
 expected_score = 4

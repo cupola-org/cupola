@@ -281,8 +281,8 @@ By default, every run leaves behind its output directory (under `$CUPOLA_TASK_RU
 
 ### 8.2 Unregistered tasks
 
-A few directories under `aebench/` (`atc25_sieve`, `eurosys25_visualinux`, and `osdi25_verified_storage`) are not listed in `tasks.json` yet, so `uv run cupola task list` marks them `unregistered`. Users can still validate or run them by path, for example with `uv run cupola task validate aebench/eurosys25_visualinux`.
+Every directory under `aebench/` is listed in `tasks.json`. A directory that is not, for example a task you are still writing, shows as `unregistered` in `uv run cupola task list`, and you can still validate or run it by path, for example with `uv run cupola task validate aebench/<task>`.
 
 ### 8.3 Tasks that do not validate
 
-A few tasks do not load yet, and `uv run cupola task validate` reports them as invalid. The oracles of `osdi24_anvil` and `sosp23_acto` import modules that no longer exist, `osdi25_bpftime` has no oracles yet, and `atc25_sieve` has no reference data yet. `uv run cupola task list --validate` checks every task at once.
+Every task on main validates. `uv run cupola task list --validate` checks every task at once.
