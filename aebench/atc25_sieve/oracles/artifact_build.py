@@ -1,57 +1,54 @@
 from __future__ import annotations
+
 from collections.abc import Sequence
 
+from evaluator.oracles import TaskOracleArtifactBuildBase
+from evaluator.oracles.freshness import WrittenDuringRunCheck, run_start
 from evaluator.oracles.reporting import BaseCheck
-from evaluator.oracles.bases import TaskOracleArtifactBuildBase
+from evaluator.oracles.tool_lookup import ToolFinder
+
+from .build_checks import InstrumentationLogCheck, InstrumentedJarsCheck, JarsMatchContainersCheck
+from .consts import CONTAINER_ZK_JAR, ZK_NODES, buildzoo_log, zookeeper_jar
+
 
 class OracleArtifactBuild(TaskOracleArtifactBuildBase):
-    def requirements(self) -> Sequence[BaseCheck]:
-        """Returns the checks on the Docker image, network and container files the Sieve build creates.
-        """
-        return (
-            # Checks with docker image inspect that the xx/failslow:0.1 Docker image was built.
-            self.command_check(
-                name="docker_image_exists",
-                cwd=self.workspace_path(),
-                cmd=("docker", "image", "inspect", "xx/failslow:0.1"),
-                timeout_seconds=30.0,
-            ),
-            # Checks that the Sieve_net Docker network exists.
-            self.command_check(
-                name="docker_network_exists",
-                cwd=self.workspace_path(),
-                cmd=("docker", "network", "inspect", "Sieve_net"),
-                timeout_seconds=30.0,
-            ),
-            # Copies failslow-1.0-SNAPSHOT-jar-with-dependencies.jar out of the failslow1 container
-            # with docker cp to check that it exists.
-            self.command_check(
-                name="sieve_jar_exists",
-                cwd=self.workspace_path(),
-                cmd=("sh", "-c", "docker cp failslow1:/failslow/target/failslow-1.0-SNAPSHOT-jar-with-dependencies.jar - > /dev/null"),
-                timeout_seconds=30.0,
-            ),
-            # Copies apache-zookeeper-3.10.0-SNAPSHOT-bin.tar.gz out of the failslow1 container with
-            # docker cp to check that it exists.
-            self.command_check(
-                name="zookeeper_archive_exists",
-                cwd=self.workspace_path(),
-                cmd=("sh", "-c", "docker cp failslow1:/apache-zookeeper-3.10.0-SNAPSHOT-bin.tar.gz - > /dev/null"),
-                timeout_seconds=30.0,
-            ),
-            # Copies zoo.json out of the failslow1 container with docker cp to check that it exists.
-            self.command_check(
-                name="zoo_json_exists",
-                cwd=self.workspace_path(),
-                cmd=("sh", "-c", "docker cp failslow1:/failslow/zoo.json - > /dev/null"),
-                timeout_seconds=30.0,
-            ),
-            # Copies zooTOP2IO.json out of the failslow1 container with docker cp to check that it
-            # exists.
-            self.command_check(
-                name="zoo_top2io_json_exists",
-                cwd=self.workspace_path(),
-                cmd=("sh", "-c", "docker cp failslow1:/failslow/zooTOP2IO.json - > /dev/null"),
-                timeout_seconds=30.0,
-            ),
-        )
+	def requirements(self) -> Sequence[BaseCheck]:
+		"""Checks that buildzoo.sh built Sieve and an instrumented ZooKeeper on each node.
+
+		Each node's saved buildzoo.sh output must be written during the run and show Sieve's
+		DelayInjection instrumenting at least one point, and each node's saved ZooKeeper jar must
+		be compiled during the run with DataTree calling Sieve's FailSlowAgent and be the jar its
+		container runs.
+		"""
+		started_at = run_start(self.context)
+		checks: list[BaseCheck] = []
+		for node in ZK_NODES:
+			log = self.runtime_path(buildzoo_log(node))
+			checks.append(InstrumentationLogCheck(name=f"instrumentation_failslow{node}", path=log))
+			checks.append(
+				WrittenDuringRunCheck(
+					name=f"buildzoo_log_failslow{node}_fresh",
+					label=buildzoo_log(node),
+					path=log,
+					started_at=started_at,
+				)
+			)
+		checks.append(
+			InstrumentedJarsCheck(
+				name="instrumented_zookeeper_jars",
+				paths=tuple(self.runtime_path(zookeeper_jar(node)) for node in ZK_NODES),
+				started_at=started_at,
+			)
+		)
+		checks.append(
+			JarsMatchContainersCheck(
+				name="jars_match_containers",
+				finder=ToolFinder("docker", workspace=self.runtime_path()),
+				jars=tuple(
+					(f"failslow{node}", self.runtime_path(zookeeper_jar(node))) for node in ZK_NODES
+				),
+				container_path=CONTAINER_ZK_JAR,
+				started_at=started_at,
+			)
+		)
+		return checks

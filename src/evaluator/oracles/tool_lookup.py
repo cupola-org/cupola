@@ -751,7 +751,9 @@ def tool_command_check(
 	cmd: Sequence[str],
 	cwd: OraclePath | None = None,
 	timeout_seconds: float,
+	env: Mapping[str, str] | None = None,
 	signature: str | None = None,
+	stdin_text: str | None = None,
 	optional: bool = False,
 ) -> ToolCheck:
 	"""Runs cmd with the found tool, as cmd[0] or on PATH, as described in ToolCheck."""
@@ -761,6 +763,8 @@ def tool_command_check(
 		cmd=tuple(cmd),
 		cwd=cwd,
 		timeout_seconds=timeout_seconds,
+		env={} if env is None else env,
 		signature=signature,
+		stdin_text=stdin_text,
 	)
 	return ToolCheck(name=name, optional=optional, finder=finder, inner=inner)

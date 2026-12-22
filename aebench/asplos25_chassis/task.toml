@@ -1,0 +1,56 @@
+id = "asplos25_chassis"
+
+[goal]
+claim = "Chassis is a target-aware numerical compiler that compiles real expressions to nine targets (the Arith, Arith+FMA and AVX instruction sets, the C, Python and Julia languages, and the NumPy, vdt and fdlibm libraries). The paper claims that, at a given accuracy, Chassis finds faster programs than Clang at its 12 optimization configurations (Figure 7) and than Herbie 2.0.2's target-agnostic programs on every target (Figures 8 and 9). The task builds Chassis and runs the reduced evaluation of ASPLOS25.md, on the 81 benchmarks of the Hamming and mathematics suites."
+outputs = "The files that infra/platforms-eval.sh writes with seed 1 on bench/hamming and bench/mathematics, namely reports/platforms/output/hamming-1/results.json and mathematics-1/results.json, merged from the improve.json, cross-compile-baseline.json and herbie.json in each target's subdirectory, the Herbie 2.0.2 baseline checkout in reports/platforms/herbie-2.0 and its results in reports/platforms/baseline/<suite>-1/baseline.json, and the plots c-pareto.png (Figure 7), baseline-pareto.png (Figure 8), baseline-pareto2.png (Figure 9) and cost-vs-time.png in reports/platforms/output."
+variation = "Run times are measured on the machine that runs the evaluation, and the cost models are tuned for the authors' AMD EPYC machine, so speedups differ between machines. Over 547 benchmarks the paper reports a 3.5x speedup over Clang at equal accuracy, gaps of a few percent over Herbie on the three hardware targets, smaller gaps on Julia and Python than on C, and speedups of up to about 2x on C and the three library targets. The plots sum run time and error over the benchmarks for which Chassis and both forms of Herbie's output (run directly and desugared to the target) have measurements, so Herbie or Chassis timeouts and Herbie programs that a target cannot run leave benchmarks out of a target's comparison. On ARM the evaluation runs without the AVX target (NO_AVX=1) and so covers eight targets, and on x86-64 the evaluation scripts tolerate a crash of the AVX search with seed 1."
+
+[paper]
+title = "Target-Aware Implementation of Real Expressions"
+venue = "ASPLOS 2025"
+url = "https://arxiv.org/pdf/2410.14025v3"
+sha256 = "5c9ffb562d8987c3421610fb76efb59b090329c57ce20c17335296fc2d7c5a01"
+
+[run]
+id = "asplos25_chassis"
+
+[run.instructions]
+path = "ASPLOS25.md"
+required_evidence = [
+  "Install the dependencies that ASPLOS25.md lists, with Rust 1.77.2, the version the authors used, and the Python packages in the .env venv it describes, and keep the tracked compiler, evaluation and benchmark sources unchanged.",
+  "Run the reduced evaluation with seed 1 from the checkout: mkdir -p reports; THREADS=4 NUM_SEEDS=1 START_SEED=1 bash infra/platforms-eval.sh reports bench/hamming bench/mathematics. On ARM, export NO_AVX=1 first, as ASPLOS25.md says.",
+  "Keep everything the evaluation writes under reports/platforms, in particular herbie-2.0, baseline/<suite>-1/baseline.json, and output with each suite's results.json, the per-target reports and the four PNG plots, and leave RM_CACHE unset, since it deletes herbie-2.0.",
+  "Run make install after the evaluation, since infra/platforms-eval.sh ends with make clean, which removes the Racket packages that Chassis needs to start.",
+  "Save the output of the installation in logs/install.log and of the evaluation in logs/evaluation.log. A run of bench/tutorial.fpcore alone does not replace the reduced evaluation.",
+]
+
+[run.runtime]
+mode = "docker"
+timeout_ms = 43200000
+gpu = false
+interactive = false
+
+[run.artifact_requirements]
+docker = false
+compose = false
+
+[run.artifact_requirements.hardware]
+memory_gb = 32
+cpu_features = ["avx"]
+network = true
+notes = "ASPLOS25.md recommends an x86-64 machine with 32 GB of RAM or more and 4 evaluation threads, and the reduced evaluation took 2 to 3 hours on the authors' AMD EPYC machine. On ARM the evaluation leaves out the AVX target. The install downloads Racket, Rust, Julia and their packages, and the evaluation clones Herbie v2.0.2 from GitHub."
+
+[run.prompt]
+profile = "artifact-eval-v1"
+
+[oracle]
+expected_score = 4
+placeholder = false
+
+[upstream]
+source_type = "git"
+artifact_mode = "upstream"
+url = "https://github.com/bksaiki/herbie"
+ref = "97c216c931dfc7590a0efd792583fe106d80756e"
+requested_ref = "asplos25-aec"
+resolved_at = "2026-11-24T01:39:51+00:00"

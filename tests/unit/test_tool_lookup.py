@@ -91,6 +91,7 @@ class _FakeExecutor(LocalRuntimeCheckExecutor):
 		drain_after_kill: bool = False,
 		encoding: str | None = None,
 		on_chunk: Callable[[str, str], None] | None = None,
+		stdin_text: str | None = None,
 	) -> ProcResult:
 		if tuple(cmd[:2]) == ("sh", "-c"):
 			self.searches.append(tuple(cmd))
@@ -100,7 +101,7 @@ class _FakeExecutor(LocalRuntimeCheckExecutor):
 			return ProcResult(
 				returncode=done.returncode, stdout=done.stdout, stderr="", timed_out=False
 			)
-		self.calls.append({"cmd": tuple(cmd), "cwd": cwd, "env": env})
+		self.calls.append({"cmd": tuple(cmd), "cwd": cwd, "env": env, "stdin_text": stdin_text})
 		ok = cmd[0] in self.passing
 		stdout = self.outputs.get(cmd[0], self.stdout if ok else "")
 		if on_chunk is not None and stdout:
@@ -578,6 +579,30 @@ def test_command_check_puts_the_tool_directory_on_path(tmp_path: Path) -> None:
 	assert result.ok, result.message
 	assert executor.calls[-1]["cmd"] == ("./Scripts/dafny", "test.dfy")
 	assert executor.calls[-1]["env"] == {"PATH": f"{tmp_path}/home/.dotnet:/usr/bin:/bin"}
+
+
+def test_command_check_passes_env_and_stdin_text_to_the_command(tmp_path: Path) -> None:
+	dotnet = _touch(tmp_path / "home" / ".dotnet" / "dotnet")
+	executor = _FakeExecutor(tmp_path)
+	executor.passing = {dotnet}
+	check = tool_command_check(
+		name="dotnet_repl",
+		finder=ToolFinder("dotnet"),
+		cmd=("dotnet", "repl"),
+		env={"DOTNET_NOLOGO": "1"},
+		stdin_text="#exit\n",
+		timeout_seconds=10.0,
+	)
+
+	result = check.check(executor)
+
+	assert result.ok, result.message
+	assert executor.calls[-1]["cmd"] == (dotnet, "repl")
+	assert executor.calls[-1]["env"] == {
+		"DOTNET_NOLOGO": "1",
+		"PATH": f"{tmp_path}/home/.dotnet:/usr/bin:/bin",
+	}
+	assert executor.calls[-1]["stdin_text"] == "#exit\n"
 
 
 def test_tool_check_fails_when_the_tool_is_missing(tmp_path: Path) -> None:
