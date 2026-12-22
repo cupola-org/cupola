@@ -1,16 +1,11 @@
 from __future__ import annotations
 
-import dataclasses
-from collections.abc import Sequence
-
-from evaluator.oracles.checks import CommandCheck
 from evaluator.oracles.oracle_checks_runtime import (
 	OraclePath,
 	RuntimeCheckExecutor,
 	run_check_process_capture,
 )
-from evaluator.oracles.reporting import BaseCheck, CheckResult
-from evaluator.oracles.tool_lookup import DEFAULT_PATH, ToolFinder, python_probe
+from evaluator.oracles.tool_lookup import ToolFinder, python_probe
 
 SOURCE_REVISION = "97c216c931dfc7590a0efd792583fe106d80756e"
 # The v2.0.2 tag of herbie-fp/herbie, which infra/platforms/baseline.py clones.
@@ -66,49 +61,3 @@ def racket_finder(workspace: OraclePath) -> ToolFinder:
 	return ToolFinder(
 		"racket", workspace=workspace, extra_patterns=("/usr/racket/bin", "/opt/racket/bin")
 	)
-
-
-@dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
-class ToolsCommandCheck(BaseCheck):
-	"""Runs a command with the directories of several found tools first on PATH.
-
-	The evaluation scripts run python3 and start racket by name, so both must be on PATH. A first
-	argument equal to a tool's name becomes the executable that its finder found.
-	"""
-
-	finders: Sequence[ToolFinder]
-	inner: CommandCheck
-
-	def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
-		dirs: list[str] = []
-		notes: list[str] = []
-		cmd = tuple(self.inner.cmd)
-		for finder in self.finders:
-			location = finder.locate(executor)
-			if location is None:
-				return CheckResult.failure(finder.not_found_message(executor))
-			notes.append(location.describe())
-			if cmd[0] == finder.tool:
-				cmd = (location.executable, *cmd[1:])
-			if location.directory is not None and location.directory not in dirs:
-				dirs.append(location.directory)
-		env = dict(self.inner.env)
-		if dirs:
-			current = executor.read_env_var("PATH") or DEFAULT_PATH
-			env["PATH"] = executor.path_separator.join((*dirs, current))
-		result = dataclasses.replace(self.inner, cmd=cmd, env=env).check(executor)
-		# The command carries a whole script, so the message reports its last line of output and
-		# not the command line.
-		stdout = (result.stdout or "").strip().splitlines()
-		stderr = (result.stderr or "").strip().splitlines()
-		if result.timed_out:
-			detail = f"timed out after {self.inner.timeout_seconds} seconds"
-		elif result.returncode not in (None, 0):
-			last = (stderr or stdout or ["no output"])[-1]
-			detail = f"exited with {result.returncode}, {last}"
-		elif result.ok:
-			detail = stdout[-1] if stdout else "no output"
-		else:
-			detail = result.message
-		message = f"{detail} (used {', '.join(notes)})"
-		return dataclasses.replace(result, message=message)
