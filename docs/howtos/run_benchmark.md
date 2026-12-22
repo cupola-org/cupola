@@ -294,6 +294,24 @@ directory, and the run prints how many were recorded and lost.
 - [records.md](../architecture/records.md#file_eventsrawtsv) describes the
   record's format and what each mode drops.
 
+### Verify a saved MorphQPV Figure 12 execution
+
+The execution check connects a completed script command to saved stdout and compares it with the
+128 summary rows and 25,600 detail observations. Use the trace and files from the same run.
+
+```bash
+uv run cupola task verify-execution asplos24_morphqpv \
+  --workspace-dir /path/to/artifact-workspace \
+  --trace /path/to/agent-events.jsonl \
+  --stdout /path/to/artifact-workspace/figure12.log
+```
+
+The trace can be saved Codex JSONL or the Cupola command monitor's `commands.jsonl`. The check recognizes
+direct Python invocations of `examples/fig12-confidence.py`, with broker-captured stdout or a
+shell wrapper that redirects the command's stdout to the supplied log. The JSON verdict is
+separate from the numeric oracle score. Exit status 0 means the evidence agrees, 1 means the
+check could not establish execution, and 2 means the inputs could not be read.
+
 ## 7. Unavailable runner commands
 
 These commands do not appear in `--help`, but the CLI still accepts them, with any arguments, and reports that they are unavailable:

@@ -207,6 +207,35 @@ def _build_parser() -> argparse.ArgumentParser:
 	)
 	_add_oracle_options(task_oracle)
 
+	verify_execution = _add_command(
+		task_sub,
+		"verify-execution",
+		"Check saved evidence of a benchmark execution.",
+		"Check a MorphQPV Figure 12 run using its saved command trace, benchmark stdout, "
+		"and result CSVs. The command prints a separate JSON execution verdict.",
+	)
+	verify_execution.add_argument(
+		"task_ref",
+		metavar="task",
+		choices=["asplos24_morphqpv"],
+		help="The task whose saved execution to check. Supported: asplos24_morphqpv.",
+	)
+	verify_execution.add_argument(
+		"--workspace-dir",
+		type=Path,
+		required=True,
+		help="Artifact workspace containing the results.",
+	)
+	verify_execution.add_argument(
+		"--trace",
+		type=Path,
+		required=True,
+		help="Saved Codex JSONL or Cupola command-monitor trace.",
+	)
+	verify_execution.add_argument(
+		"--stdout", type=Path, required=True, help="Saved stdout from the Figure 12 script."
+	)
+
 	agent_p = _add_command(sub, "agent", "Agent harness workflows.")
 	agent_sub = agent_p.add_subparsers(dest="agent_command")
 	_add_command(
@@ -492,10 +521,11 @@ def _handle_task(args: argparse.Namespace) -> int:
 			"template": _task_template,
 			"validate": _task_validate,
 			"oracle": _task_oracle,
+			"verify-execution": _task_verify_execution,
 		}.get(task_command)
 	if handler is None:
 		print(
-			"usage: cupola task {run,monitor,noop,init,list,template,validate,oracle}",
+			"usage: cupola task {run,monitor,noop,init,list,template,validate,oracle,verify-execution}",
 			file=sys.stderr,
 		)
 		return 1
@@ -846,6 +876,23 @@ def _task_oracle(args: argparse.Namespace) -> int:
 	if result.error:
 		print(f"Error: {result.error}", file=sys.stderr)
 	return 0 if result.status.value != "error" else 1
+
+
+def _task_verify_execution(args: argparse.Namespace) -> int:
+	"""Check saved execution evidence without running the benchmark or its oracle."""
+	from dataclasses import asdict
+
+	from trajectory_audit.morphqpv import check_figure12_execution
+
+	try:
+		report = check_figure12_execution(
+			args.workspace_dir.expanduser(), args.trace.expanduser(), args.stdout.expanduser()
+		)
+	except (OSError, ValueError) as exc:
+		print(f"Execution check could not read the evidence: {exc}", file=sys.stderr)
+		return 2
+	print(json.dumps(asdict(report), indent=2))
+	return 0 if report.passed else 1
 
 
 def _task_oracle_rescore(args: argparse.Namespace) -> int:
