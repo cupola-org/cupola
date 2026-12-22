@@ -40,6 +40,9 @@
     "atc25_ppipe": {
       "path": "aebench/atc25_ppipe"
     },
+    "atc25_sieve": {
+      "path": "aebench/atc25_sieve"
+    },
     "eurosys24_decarbonization_potential": {
       "path": "aebench/eurosys24_decarbonization_potential"
     },
