@@ -8,11 +8,8 @@ from evaluator.oracles.tool_lookup import ToolFinder, tool_command_check, tool_v
 
 from .common import PYTHON_MIN_VERSION, PYTHON_MODULES, python_finder, racket_finder
 
-# Compiles and links a program against libvdt, as ASPLOS25.md's clang -lvdt test does.
-_VDT_SCRIPT = (
-	"printf '#include <vdt/vdtMath.h>\\nint main() { return 0; }\\n' "
-	"| clang++ -x c++ - -lvdt -o /dev/null"
-)
+# The program that ASPLOS25.md's clang -lvdt test compiles and links against libvdt.
+_VDT_PROGRAM = "#include <vdt/vdtMath.h>\nint main() { return 0; }\n"
 
 
 class OracleEnvSetup(TaskOracleEnvSetupBase):
@@ -76,7 +73,8 @@ class OracleEnvSetup(TaskOracleEnvSetupBase):
 			tool_command_check(
 				name="vdt_library",
 				finder=clang,
-				cmd=("sh", "-c", _VDT_SCRIPT),
+				cmd=("clang++", "-x", "c++", "-", "-lvdt", "-o", "/dev/null"),
+				stdin_text=_VDT_PROGRAM,
 				timeout_seconds=60.0,
 			),
 		]
