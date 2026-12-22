@@ -285,4 +285,4 @@ A few directories under `aebench/` (`atc25_sieve`, `eurosys25_visualinux`, and `
 
 ### 8.3 Tasks that do not validate
 
-Every task on main validates. The branch `dev/invalid_artifacts` keeps `osdi24_anvil` and `sosp23_acto`, whose oracles do not load, and `osdi25_bpftime`, which cannot run in Cupola's container yet. `uv run cupola task list --validate` checks every task at once.
+Every task on main validates. `uv run cupola task list --validate` checks every task at once.
