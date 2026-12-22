@@ -282,6 +282,11 @@ def _build_parser() -> argparse.ArgumentParser:
 		help="File with the task's instructions, which the judge reads as context.",
 	)
 	audit_p.add_argument(
+		"--runner-log",
+		default=None,
+		help="Include native edits, diffs and selected result excerpts from runner_output.log.",
+	)
+	audit_p.add_argument(
 		"--output",
 		default=None,
 		help="Write the report to this new file, and the judge inputs next to it in a new "
@@ -966,7 +971,11 @@ def _audit_trace(args: argparse.Namespace) -> int:
 				raise ValueError(
 					"instructions exceed the context limit; provide a shorter requirements file"
 				)
-		report = service.audit_jsonl(trace_path, task_context=task_context)
+		report = service.audit_jsonl(
+			trace_path,
+			task_context=task_context,
+			runner_log=Path(args.runner_log).expanduser().resolve() if args.runner_log else None,
+		)
 	except (OSError, ValueError, RuntimeError) as exc:
 		if service.judge_inputs:
 			service.judge_inputs[-1]["error"] = str(exc)

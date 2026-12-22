@@ -494,6 +494,7 @@ class _TaskRunner:
 			report = AuditService(OpenAIResponsesJudge()).audit_jsonl(
 				Path(self.monitor_info.trace_path),
 				task_context=self.task_context,
+				runner_log=self.paths.runner_log_path,
 			)
 			(self.output_dir / "audit_report.json").write_text(
 				report.model_dump_json(indent=2) + "\n",
