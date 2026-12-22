@@ -7,6 +7,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from evaluator.oracles.oracle_checks_runtime import (
 	OraclePath,
@@ -49,7 +50,9 @@ def gate_level_errors(
 	coherence depend on what a script compiled before. The gate-level fidelities depend only on
 	the CZ gates and the Rydberg stages, which come from the circuit and, for the QASM and QSim
 	circuits, from the transpiler of the installed qiskit. The reference lists the CZ counts the
-	circuit has, and the stage count only where no transpiler runs.
+	circuit has, and the stage counts only where no transpiler runs. The runs are those that
+	compiled the same circuit, which is every run of a workload with one released input, or the
+	two runs of one script.
 	"""
 	errors: list[str] = []
 	cz_gates: set[int] = set()
@@ -89,10 +92,33 @@ def gate_level_errors(
 				f"stages, expected {' or '.join(map(str, reference['stages']))}"
 			)
 	if len(cz_gates) > 1:
-		errors.append(f"{workload}: the three runs compiled different CZ gate counts")
+		errors.append(f"{workload}: {', '.join(runs)} compiled different CZ gate counts")
 	if len({round(count, 6) for count in stages.values()}) > 1:
-		errors.append(f"{workload}: PowerMove and Enola scheduled different Rydberg stage counts")
+		errors.append(f"{workload}: {', '.join(stages)} scheduled different Rydberg stage counts")
 	return errors
+
+
+def input_reference(log: str, workload: dict[str, Any]) -> dict[str, list[int]] | None:
+	"""Returns the counts of the released inputs that a script's log names.
+
+	The QAOA and QSim scripts pick one of the released inputs with random.choice unless they are
+	edited, and the no_storage and storage scripts pick theirs independently. QsimRandBenchmark in
+	Construct_Circuit.py prints the path of the input it reads, so a QSim log names its input, and
+	the result is None when it names none. The QAOA scripts print no path, so a QAOA log gets the
+	counts of every input, which all have 45 CZ gates and differ only in the stage count.
+	"""
+	inputs: dict[str, dict[str, list[int]]] = workload["inputs"]
+	named = list(inputs)
+	if workload["inputs_in_log"]:
+		named = [path for path in inputs if re.search(f"^{re.escape(path)}$", log, re.MULTILINE)]
+		if not named:
+			return None
+	counts: dict[str, list[int]] = {}
+	for path in named:
+		for key, values in inputs[path].items():
+			merged = counts.setdefault(key, [])
+			merged.extend(value for value in values if value not in merged)
+	return counts
 
 
 PRINTED_FIDELITY = re.compile(
@@ -192,17 +218,30 @@ class PowerMoveEvaluationCheck(BaseCheck):
 						f"{workload}.{mode}: total fidelity is not the product of its components"
 					)
 
-			if all(0 < metrics[name] <= 1 for metrics in runs.values() for name in FIDELITIES):
-				errors.extend(
-					gate_level_errors(workload, qubits, runs, reference["workloads"][workload])
-				)
+			# A workload with several released inputs may have its two scripts compile different
+			# ones, so the runs of each script are checked against the input its log names.
+			scripts = (
+				("no_storage", no_storage_log, ("non_storage", "enola")),
+				("storage", storage_log, ("with_storage", "storage_pair")),
+			)
+			workload_reference = reference["workloads"][workload]
+			in_range = all(
+				0 < metrics[name] <= 1 for metrics in runs.values() for name in FIDELITIES
+			)
+			if in_range and "inputs" not in workload_reference:
+				errors.extend(gate_level_errors(workload, qubits, runs, workload_reference))
+			elif in_range:
+				for kind, log, modes in scripts:
+					counts = input_reference(log, workload_reference)
+					if counts is None:
+						errors.append(f"{workload}: the {kind} log names no released input")
+						continue
+					script_runs = {mode: runs[mode] for mode in modes}
+					errors.extend(gate_level_errors(workload, qubits, script_runs, counts))
 
 			# data/ can be restored from git history, so each result must also be printed in
 			# the log of the run that wrote it. Both sides are float reprs, so match exactly.
-			for log, modes in (
-				(no_storage_log, ("non_storage", "enola")),
-				(storage_log, ("with_storage", "storage_pair")),
-			):
+			for _, log, modes in scripts:
 				if "Traceback (most recent call last):" in log:
 					errors.append(f"{workload}: log has a Python traceback")
 				printed = [float(value) for value in PRINTED_FIDELITY.findall(log)]
@@ -249,7 +288,7 @@ class SourcesUnchangedCheck(BaseCheck):
 		changed = result.stdout.splitlines()
 		if changed:
 			return CheckResult.failure(
-				f"{len(changed)} compiler source file(s) differ from {self.revision[:8]}, "
-				+ ", ".join(changed[:8])
+				f"{len(changed)} compiler source or circuit input file(s) differ from "
+				f"{self.revision[:8]}, " + ", ".join(changed[:8])
 			)
-		return CheckResult.success(f"compiler sources equal {self.revision[:8]}")
+		return CheckResult.success(f"compiler sources and circuit inputs equal {self.revision[:8]}")

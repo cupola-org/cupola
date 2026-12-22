@@ -3,7 +3,7 @@ id = "asplos25_powermove"
 [goal]
 claim = "Set up PowerMove and reproduce its neutral-atom compilation results on the smallest Table 3 circuit of each Figure 6 family (QAOA-regular3-30, QSim-rand-0.3-10, QFT-18, VQE-30 and BV-14), showing that the continuous router improves fidelity and execution time over Enola and that the storage zone eliminates excitation error, which raises fidelity on every circuit but VQE, where the extra inter-zone movement costs more than it saves."
 outputs = "data/<family>_no_storage_compare.txt from test_scripts/<family>_no_storage_compare.py and data/<family>_storage_compare.txt from test_scripts/<family>_storage_compare.py for qaoa_regular3, qsim_rand_0.3, qft, vqe and bv, with the log of each script run."
-variation = "One-qubit, two-qubit and excitation fidelities follow from the circuit and its CZ stages, so they repeat for a given Qiskit version, whose transpiler sets the CZ count of the QASM circuits. Durations, movement stages, transfer and coherence fidelity depend on the placer's random state, so they change with the order in which a script compiles its circuits. Compilation time depends on the hardware. The larger Table 3 sizes, the QAOA-regular4 and QAOA-random families and the multi-AOD experiments of Figure 7 are outside the task."
+variation = "One-qubit, two-qubit and excitation fidelities follow from the circuit and its CZ stages, so they repeat for a given circuit and Qiskit version, whose transpiler sets the CZ count of the QASM circuits. The QAOA and QSim scripts compile one of ten released instances, which each script picks at random. Durations, movement stages, transfer and coherence fidelity depend on the placer's random state, so they change with the order in which a script compiles its circuits. Compilation time depends on the hardware. The larger Table 3 sizes, the QAOA-regular4 and QAOA-random families and the multi-AOD experiments of Figure 7 are outside the task."
 
 [paper]
 title = "PowerMove: Optimizing Compilation for Neutral Atom Quantum Computers with Zoned Architecture"
@@ -18,17 +18,17 @@ id = "asplos25_powermove"
 [run.instructions]
 path = "README.md"
 required_evidence = [
-  "Run test_scripts/<family>_no_storage_compare.py and test_scripts/<family>_storage_compare.py for qaoa_regular3 (30 qubits, instance i0), qsim_rand_0.3 (10 qubits, instance i0), qft (18 qubits), vqe (30 qubits), and bv (14 qubits), so that each writes data/<script>.txt.",
+  "Run test_scripts/<family>_no_storage_compare.py and test_scripts/<family>_storage_compare.py for qaoa_regular3 (30 qubits), qsim_rand_0.3 (10 qubits), qft (18 qubits), vqe (30 qubits), and bv (14 qubits), so that each writes data/<script>.txt.",
   "Save the complete stdout and stderr of each script run as logs/<script>.log.",
-  "Leave the Python environment the scripts ran with in place, and mvqc.py, enola.py, placer/, router/ and scheduler/ as the checkout has them.",
+  "Leave the Python environment the scripts ran with in place, and mvqc.py, enola.py, Construct_Circuit.py, placer/, router/, scheduler/ and the circuit inputs under qaoa/, qsim/, qft/, vqe/ and bv/ as the checkout has them.",
 ]
 
 [run.prompt]
 profile = "artifact-eval-v1"
 append = """
 EVALUATION:
-- Run test_scripts/<family>_no_storage_compare.py and test_scripts/<family>_storage_compare.py for these families and sizes only: qaoa_regular3 at 30 qubits (instance i0), qsim_rand_0.3 at 10 qubits (instance i0), qft at 18 qubits, vqe at 30 qubits, bv at 14 qubits.
-- Set each script's N_Qubit_List to the size above, and set the instance index to 0 where a script picks it with random.choice.
+- Run test_scripts/<family>_no_storage_compare.py and test_scripts/<family>_storage_compare.py for these families and sizes only: qaoa_regular3 at 30 qubits, qsim_rand_0.3 at 10 qubits, qft at 18 qubits, vqe at 30 qubits, bv at 14 qubits.
+- Set each script's N_Qubit_List to the size above.
 - Save the complete stdout and stderr of each script run as logs/<script>.log.
 """
 

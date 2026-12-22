@@ -18,8 +18,18 @@ SCRIPT_STEMS = tuple(
 DATA_FILES = tuple(f"data/{stem}.txt" for stem in SCRIPT_STEMS)
 LOG_FILES = tuple(f"logs/{stem}.log" for stem in SCRIPT_STEMS)
 
-# The pinned upstream commit, and the compiler sources that the prompt tells the agent to leave as
-# they are, since every compared number comes from them. The repository also commits __pycache__
-# under these directories, which Python 3.10 rewrites, so the git pathspecs match .py files only.
+# The fixed upstream commit, and the compiler sources and circuit inputs that the prompt tells the
+# agent to leave as they are, since every compared number comes from them. Construct_Circuit.py
+# builds the QSim circuits and prints the path of the input it reads, which the oracle reads from
+# the QSim logs. The repository also commits __pycache__ under the compiler directories, which
+# Python 3.10 rewrites, so their git pathspecs match .py files only.
 SOURCE_REVISION = "5918ada6a19a0824ec8f3dd65344344d8bb3cb21"
-COMPILER_SOURCES = ("mvqc.py", "enola.py", "placer/*.py", "router/*.py", "scheduler/*.py")
+COMPILER_SOURCES = (
+	"mvqc.py",
+	"enola.py",
+	"Construct_Circuit.py",
+	"placer/*.py",
+	"router/*.py",
+	"scheduler/*.py",
+)
+CIRCUIT_INPUTS = ("qaoa", "qsim", "qft", "vqe", "bv")

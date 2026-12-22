@@ -6,7 +6,14 @@ from evaluator.oracles import TaskOracleExperimentRunsBase
 from evaluator.oracles.freshness import FilesWrittenDuringRunCheck, run_start
 from evaluator.oracles.reporting import BaseCheck
 
-from .consts import COMPILER_SOURCES, DATA_FILES, LOG_FILES, SOURCE_REVISION, WORKLOADS
+from .consts import (
+	CIRCUIT_INPUTS,
+	COMPILER_SOURCES,
+	DATA_FILES,
+	LOG_FILES,
+	SOURCE_REVISION,
+	WORKLOADS,
+)
 from .parsing import PowerMoveEvaluationCheck, SourcesUnchangedCheck
 
 
@@ -15,8 +22,8 @@ class OracleExperimentRuns(TaskOracleExperimentRunsBase):
 		"""Returns the checks on the comparison files and logs of the ten scoped scripts.
 
 		The repository commits data/, and Cupola removes the scoped files before the run, so each
-		of them and its log must have been written during the run. The compiler sources must equal
-		the pinned commit, since every compared number comes from them.
+		of them and its log must have been written during the run. The compiler sources and the
+		circuit inputs must equal the fixed commit, since every compared number comes from them.
 		"""
 		outputs = DATA_FILES + LOG_FILES
 		return (
@@ -24,7 +31,7 @@ class OracleExperimentRuns(TaskOracleExperimentRunsBase):
 				name="compiler_sources_unchanged",
 				root=self.runtime_path(),
 				revision=SOURCE_REVISION,
-				pathspecs=COMPILER_SOURCES,
+				pathspecs=COMPILER_SOURCES + CIRCUIT_INPUTS,
 			),
 			FilesWrittenDuringRunCheck(
 				name="outputs_written_during_run",
