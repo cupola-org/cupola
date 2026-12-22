@@ -38,7 +38,7 @@ memory_gb = 8
 cpu_count = 4
 disk_gb = 10
 network = true
-notes = "The authors ran the evaluation on a CloudLab c6525-25g node (16-core AMD EPYC 7302P, 128 GB RAM) with Ubuntu 22.04. INSTRUCTIONS.md estimates 40 minutes for the main evaluation, 2 hours for the timeout sweep and 3 hours for Koala. The analyses run one at a time, except the sweep's 4 jobs. The image build pulls the Python and uv images, Debian packages, PyPI packages and the shasta repository from GitHub."
+notes = "The authors ran the evaluation on a CloudLab c6525-25g node (16-core AMD EPYC 7302P, 128 GB RAM) with Ubuntu 22.04. INSTRUCTIONS.md estimates 40 minutes for the main evaluation, 2 hours for the timeout sweep and 3 hours for Koala. The analyses run one at a time, except the sweep's 4 jobs. The native install downloads Debian packages such as cloc and the autotools, the Python 3.10 that .python-version names, which uv installs, the PyPI wheels of z3-solver, libdash and the evaluation's plotting packages, and the shasta repository from GitHub, and also SaSh itself when uv tool install or pipx installs it from git."
 
 [run.prompt]
 profile = "artifact-eval-v1"
