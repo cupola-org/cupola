@@ -1,7 +1,7 @@
 id = "sosp26_sash"
 
 [goal]
-claim = "Build SaSh, the symbolic-execution analyzer for shell programs, in its Docker dev image and rerun the paper's evaluation. SaSh detects the documented bugs of 61 real buggy programs and of their syntactic variants, and stops warning about each bug once it is fixed (Fig. 10, §7.1 and §7.2). Optimistic forking and then risk-directed exploration each add detections under time budgets from 1 to 100 seconds (Fig. 11, §7.3), and SaSh fully analyzes most of the Koala programs within a second and all but a few within 15 minutes (§7.3)."
+claim = "Build SaSh, the symbolic-execution analyzer for shell programs, and rerun the paper's evaluation. SaSh detects the documented bugs of 61 real buggy programs and of their syntactic variants, and stops warning about each bug once it is fixed (Fig. 10, §7.1 and §7.2). Optimistic forking and then risk-directed exploration each add detections under time budgets from 1 to 100 seconds (Fig. 11, §7.3), and SaSh fully analyzes most of the Koala programs within a second and all but a few within 15 minutes (§7.3)."
 outputs = "scripts/eval.sh with its default parameters writes results/main-eval/results_t60.csv for the buggy programs, their fixed versions and the variants, the 33 CSVs results/timeout-sweep/results_t<timeout>_<config>.csv for the timeouts 1, 10, 20, ..., 100 seconds and the configurations no_opts, smart_forking and dfs_on, results/koala-eval/results_t900.csv for the Koala scripts, and the figures main-eval.png, timeout-sweep.png and koala.png in results/figures."
 variation = "Analysis times depend on the hardware, and an analysis that reaches its time budget reports what it found in time, so the detections of those programs vary between machines. The fixed commit holds 112 documented bugs in the 61 programs and 40 bugs in 20 variants, where the paper counts 116 and 42 in 19, and the Koala run analyzes 270 scripts, its 119 programs and their harness scripts."
 
@@ -19,7 +19,6 @@ id = "sosp26_sash"
 [run.instructions]
 path = "INSTRUCTIONS.md"
 required_evidence = [
-  "The dev target of the Dockerfile, built as an image tagged `sash` on the Docker daemon.",
   "The full evaluation of scripts/eval.sh with its default timeouts and benchmark sets, with its CSVs and figures where it writes them under results/.",
 ]
 
