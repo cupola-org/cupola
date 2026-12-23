@@ -53,6 +53,7 @@ table describe the files in the same order.
 | 24 | `oracle_rescore_<time>.json` | run | when you run `cupola task oracle --run` | the oracle's verdict on the run again, in the run's saved image |
 | 25 | `noop_summary.csv` | noop | after the last run of `cupola task noop --all` | the oracle phases that passed in each task when the agent did nothing |
 | 26 | `host_docker_leftovers.json` | run | after the oracle, when the task sets `docker = true` | the containers and images that appeared on the host Docker daemon during the run, and whether Cupola removed them |
+| 27 | `host_docker_before.json` | run | before the agent starts, when the task sets `docker = true` | the IDs of the images on the host Docker daemon then, which the oracle reads |
 
 Files 21 to 23 exist only if the workspace is a git repository with at least
 one commit, file 24 exists once for each rescore, and file 25 once for each
@@ -722,6 +723,22 @@ time, the file can list theirs too, which is why Cupola removes them only with
 | `images[].tags` | its `repository:tag` names; empty for an untagged image |
 | `images[].removed` | whether `docker rmi` removed it, by its ID or, when it has several tags, by those |
 | `images[].remove_error` | why removing it failed; null when it worked or was not tried |
+
+### 27. `host_docker_before.json`
+
+Cupola writes this file when it lists the host daemon before the agent starts,
+for a task that sets `docker = true`. Before the first check of a
+`docker_image` target, the oracle inspects the target's image, and every check
+of that target fails when the image's ID is in `image_ids` and it was last
+tagged before the run started, since an earlier run left it on the daemon (see
+[runtime.md](runtime.md#oracle-scoring)). A rescore reads the file from the
+run directory.
+
+| Field | What it means |
+| --- | --- |
+| `listed_at` | when Cupola listed the daemon, right before the agent started (UTC), the same time as `listed_before_at` in `host_docker_leftovers.json` |
+| `error` | why `docker ps` or `docker images` failed, in which case `image_ids` is empty and the oracle judges the image by its tag time alone; null when they worked |
+| `image_ids` | the full ID of each image on the daemon |
 
 ## commands.jsonl
 

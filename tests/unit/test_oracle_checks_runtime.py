@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import dataclasses
+import logging
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
+from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from constants import HOST_DOCKER_BEFORE_BASENAME
 from evaluator.oracles.checks import CommandCheck, MinMatchingEntryCountCheck
 from evaluator.oracles.oracle_checks_runtime import (
 	DockerRuntimeCheckExecutor,
@@ -20,9 +23,13 @@ from evaluator.oracles.oracle_checks_runtime import (
 	SessionRuntimeCheckExecutor,
 	build_oracle_runtime_registry,
 	build_path_mounts,
+	image_not_from_run,
+	parse_docker_time,
 )
+from evaluator.oracles.reporting import Check, CheckOutcome, CheckResult, run_checks
 from models import (
 	DockerImageOracleTargetConfig,
+	HostDockerBefore,
 	OracleConfig,
 	OracleTargetConfig,
 	RuntimeMode,
@@ -833,3 +840,131 @@ def test_min_matching_entry_count_accepts_relative_runtime_path(
 	result = check.check(executor)
 
 	assert result.ok is True
+
+
+_RUN_START = datetime(2026, 12, 23, 10, 0, tzinfo=timezone.utc)
+_LEFTOVER_ID = "sha256:" + "1" * 64
+_NEW_ID = "sha256:" + "2" * 64
+_OLD_TIME = "2026-12-20T08:00:00.123456789Z"
+_RUN_TIME = "2026-12-23T10:05:00.5Z"
+_ZERO_TIME = "0001-01-01T00:00:00Z"
+_STALE = (
+	"image koala was built at 2026-12-20T07:00:00+00:00 and last tagged at "
+	"2026-12-20T08:00:00+00:00, before this run started at 2026-12-23T10:00:00+00:00, so it is "
+	"not this run's"
+)
+
+
+def _fake_inspect(
+	monkeypatch: pytest.MonkeyPatch, *, stdout: str = "", stderr: str = "", returncode: int = 0
+) -> list[list[str]]:
+	"""Fakes docker so image inspect prints stdout, and returns every command run."""
+	calls: list[list[str]] = []
+
+	def fake_run(cmd: Sequence[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+		command = list(cmd)
+		calls.append(command)
+		if command[:3] == ["docker", "image", "inspect"]:
+			return subprocess.CompletedProcess(command, returncode, stdout, stderr)
+		return subprocess.CompletedProcess(command, 0, "container-id\n", "")
+
+	monkeypatch.setattr(subprocess, "run", fake_run)
+	return calls
+
+
+def _run_context(tmp_path: Path, image_ids: list[str] | None) -> Any:
+	"""Builds the context of a run that started at _RUN_START and has a koala target.
+
+	The run directory holds host_docker_before.json with image_ids, or no such file for None.
+	"""
+	run_dir = tmp_path / "run"
+	run_dir.mkdir()
+	if image_ids is not None:
+		before = HostDockerBefore(listed_at=_RUN_START, image_ids=image_ids)
+		(run_dir / HOST_DOCKER_BEFORE_BASENAME).write_text(before.model_dump_json())
+	return _oracle_context(
+		tmp_path,
+		extra_targets={"koala": DockerImageOracleTargetConfig(image="koala", working_dir="/koala")},
+		runtime_result=SimpleNamespace(started_at=_RUN_START, output_dir=str(run_dir)),
+	)
+
+
+def test_parse_docker_time_reads_nanoseconds_and_offsets() -> None:
+	expected = datetime(2026, 12, 20, 8, 0, 0, 123456, tzinfo=timezone.utc)
+	assert parse_docker_time(_OLD_TIME) == expected
+	assert parse_docker_time("2026-12-23T12:00:00+02:00") == _RUN_START
+	assert parse_docker_time(_ZERO_TIME) is None
+	assert parse_docker_time("yesterday") is None
+
+
+@pytest.mark.parametrize(
+	("image_ids", "image_id", "tagged", "expected"),
+	[
+		pytest.param([_LEFTOVER_ID], _LEFTOVER_ID, _OLD_TIME, _STALE, id="leftover-old-tag"),
+		pytest.param(
+			[_LEFTOVER_ID],
+			_LEFTOVER_ID,
+			_ZERO_TIME,
+			"image koala was built at 2026-12-20T07:00:00+00:00 and never tagged, before this "
+			"run started at 2026-12-23T10:00:00+00:00, so it is not this run's",
+			id="leftover-never-tagged",
+		),
+		pytest.param([_LEFTOVER_ID], _LEFTOVER_ID, _RUN_TIME, None, id="leftover-retagged"),
+		pytest.param([_LEFTOVER_ID], _NEW_ID, _RUN_TIME, None, id="new-image"),
+		pytest.param([_LEFTOVER_ID], _NEW_ID, _ZERO_TIME, None, id="new-image-pulled"),
+		pytest.param(
+			None,
+			_LEFTOVER_ID,
+			_OLD_TIME,
+			_STALE + ", judged by its tag time alone since the run has no host_docker_before.json",
+			id="old-run-old-tag",
+		),
+		pytest.param(None, _LEFTOVER_ID, _RUN_TIME, None, id="old-run-retagged"),
+	],
+)
+def test_image_not_from_run_refuses_an_image_left_by_an_earlier_run(
+	tmp_path: Path,
+	monkeypatch: pytest.MonkeyPatch,
+	image_ids: list[str] | None,
+	image_id: str,
+	tagged: str,
+	expected: str | None,
+) -> None:
+	_fake_inspect(monkeypatch, stdout=f"{image_id} 2026-12-20T07:00:00.5Z {tagged}\n")
+
+	assert image_not_from_run("koala", _run_context(tmp_path, image_ids)) == expected
+
+
+@pytest.mark.parametrize(
+	("inspected", "expected"),
+	[
+		pytest.param(
+			{"returncode": 1, "stderr": "Error response from daemon: No such image: koala\n"},
+			"image koala does not exist on the Docker daemon",
+			id="missing",
+		),
+		pytest.param(
+			{"stdout": f"{_LEFTOVER_ID} 2026-12-20T07:00:00Z {_OLD_TIME}\n"}, _STALE, id="leftover"
+		),
+	],
+)
+def test_every_check_of_the_target_fails_without_starting_a_container(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, inspected: dict[str, Any], expected: str
+) -> None:
+	calls = _fake_inspect(monkeypatch, **inspected)
+	context = _run_context(tmp_path, [_LEFTOVER_ID])
+	executor = build_oracle_runtime_registry(context).executor_for("koala")
+	checks = [
+		CommandCheck(name="make_present", cmd=("make", "--version")),
+		Check(
+			name="koala_dir",
+			fn=lambda ex: CheckResult(ex.path_is_dir(RuntimePath.from_parts("x")), ""),
+		),
+	]
+
+	report = run_checks(checks, logger=logging.getLogger("test"), executor=executor)
+
+	assert [(entry.outcome, entry.message) for entry in report.results] == [
+		(CheckOutcome.FAILED, expected)
+	] * 2
+	assert [command[:3] for command in calls] == [["docker", "image", "inspect"]]

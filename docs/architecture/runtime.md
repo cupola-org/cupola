@@ -267,7 +267,13 @@ changes to an image. The oracle's `task` target then starts its checks in a new
 container from that image, with the host workspace mounted, so they do not share
 the agent's process tree. Meanwhile, a `local` target runs its checks on the
 host and a `docker_image` target defined in `task.toml` starts from the image it
-names.
+names. Before its first check, Cupola inspects that image on the host daemon,
+and every check of the target fails when the image does not exist, or when it
+was on the daemon before the agent started (by `host_docker_before.json`) and
+was last tagged before the run started, since an earlier run left it. A
+`docker build -t` during the run tags the image even when every layer comes from
+the cache, so it passes. A run recorded without `host_docker_before.json` is
+judged by the tag time alone.
 
 The workspace is a bind mount, so `docker commit` leaves it out of the image. By default (`include_workspace_in_snapshot = true` under `[run.runtime]`), Cupola also copies the host workspace into the committed image at the workspace mount path, before the oracle runs, so the image can be reopened later without the host directory: `docker run --rm -it --entrypoint bash <saved image>`. The oracle still mounts the host workspace over that copy, so what it sees is unchanged. The copy costs one full write of the workspace into Docker's storage. If it fails, or if the image declares a volume at, above or inside the workspace path (Docker would leave those files out), the run keeps the snapshot without the workspace and logs a warning.
 
