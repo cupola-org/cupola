@@ -455,7 +455,7 @@ One event per line, with tab-separated columns and the line's kind first.
 | `fork` | a process started a new process |
 | `repeat` | `filtered` only, at the end: how often a process opened the same file again |
 | `capped` | `filtered` only, at the end: the count of repeated opens ran out of room |
-| `lost` | last line: the number of events the kernel dropped |
+| `lost` | last line, written only after a clean shutdown: the number of events the kernel dropped; if it's missing, the recording was cut short |
 
 An `open_` line has six columns.
 
@@ -828,7 +828,7 @@ to know which command opened a file joins the two records itself, as
 | `fork` | ns, parent host pid, parent container pid, parent start ns, child host pid, child container pid, child start ns | a new process (not a thread) started |
 | `repeat` | first ns, container pid, process start ns, repeats, last ns | `filtered` only, at the end: a process opened the same file for reading again. First ns, pid and start identify the printed open |
 | `capped` | map cap | `filtered` only, at the end: the map of seen opens filled, so later repeats were printed again instead of counted |
-| `lost` | count | last line: events the kernel buffer dropped before bpftrace read them |
+| `lost` | count | last line, written only after a clean shutdown: events the kernel buffer dropped before bpftrace read them. If absent, the recording was cut short |
 
 Times are monotonic nanoseconds (`ns`), and a path comes last and is kept whole
 even if it holds a tab. The recorder records opens but neither closes nor
