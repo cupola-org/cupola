@@ -230,6 +230,7 @@ Every field is optional, and an agent without `agent.toml` gets no credentials.
 ```toml
 description = "My CLI with an API key"   # shown by `cupola agent list`
 requires = ["mycli"]                     # checked before the agent starts
+version_command = "mycli --version"      # its first line goes into run_metadata.json
 reasoning_effort = "high"                # $AGENT_REASONING_EFFORT, recorded with the result
 prompt_append = "Extra instructions for this agent only."
 trace_format = "claude_code"             # claude_code, codex, ..., raw (default)

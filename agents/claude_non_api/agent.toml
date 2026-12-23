@@ -1,6 +1,7 @@
 description = "Claude Code with a Claude subscription OAuth token"
 # Installed by agents/claude/install.sh.
 requires = ["claude"]
+version_command = "claude --version"
 reasoning_effort = "high"
 trace_format = "claude_code"
 # agent.sh passes $AGENT_TOOL_HOOK_SETTINGS to --settings (workdir snapshots).
