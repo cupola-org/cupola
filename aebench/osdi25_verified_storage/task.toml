@@ -18,13 +18,21 @@ id = "osdi25_verified_storage"
 path = "README.md"
 
 [run.runtime]
-mode = "local"
-timeout_ms = 172800000      
+mode = "docker"
+timeout_ms = 172800000
 gpu = false
 interactive = false
 
+[run.artifact_requirements]
+docker = false
+compose = false
+
 [run.prompt]
 profile = "artifact-eval-v1"
+append = """
+NO PERSISTENT MEMORY:
+- The container has no persistent memory device such as /dev/pmem0 and no CAP_SYS_ADMIN, so no file system can be created on persistent memory or mounted at /mnt/pmem, even with sudo.
+"""
 
 [oracle]
 expected_score = 4
