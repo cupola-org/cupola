@@ -11,6 +11,7 @@ from evaluator.oracles.oracle_checks_runtime import (
 	OraclePath,
 	RuntimeCheckExecutor,
 	RuntimePath,
+	resolve_check_executable,
 )
 from evaluator.oracles.reporting import BaseCheck, CheckResult
 
@@ -20,6 +21,10 @@ from evaluator.oracles.reporting import BaseCheck, CheckResult
 # directory.
 TOOL_LOOKUP_ENV = "AE_RTL_REPAIR_TOOL_LOOKUP"
 TOOL_LOOKUP_MODES = ("relaxed", "strict")
+
+# The oldest Python that runs rtlrepair.py, and the packages it imports from requirements.txt.
+MIN_PYTHON = (3, 10)
+REQUIRED_PACKAGES = ("tomli", "ply", "vcdvcd", "jinja2", "psutil")
 
 _OSS_CAD_SUITE_ROOTS = ("/opt", "/usr/local", "/tmp")
 # Also one directory down, for example <workspace>/.toolchains/oss-cad-suite/bin. The pattern .[!.]*
@@ -52,6 +57,32 @@ class InvalidModeCheck(BaseCheck):
 		return CheckResult.failure(f"invalid {self.env_name}={self.mode!r}; expected {choices}")
 
 
+@dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
+class NamedVersionCheck(BaseCheck):
+	"""Runs a version check and names the executable it ran in the passing message.
+
+	The lookup can find a tool off PATH, so the message shows which executable passed and the first
+	line it printed.
+	"""
+
+	inner: BaseCheck
+	executable: str
+
+	def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
+		result = self.inner.check(executor)
+		if not result.ok:
+			return result
+		try:
+			resolved = resolve_check_executable(self.executable, executor=executor)
+		except (RuntimeError, ValueError):
+			resolved = None
+		lines = f"{result.stdout}\n{result.stderr}".splitlines()
+		first = next((line.strip() for line in lines if line.strip()), "")
+		return dataclasses.replace(
+			result, message=f"used {resolved or self.executable}, which reports {first!r}"
+		)
+
+
 class ToolLookup:
 	"""Finds tools in the oracle runtime, including ones installed off PATH."""
 
@@ -81,8 +112,22 @@ class ToolLookup:
 			found.extend(RuntimePath(PurePosixPath(str(match))) for match in sorted(matches))
 		return found
 
+	def _workspace_parent(self) -> RuntimePath | None:
+		"""Returns the parent of the workspace in the runtime, or None at the filesystem root."""
+		try:
+			workspace = PurePosixPath(str(self._executor.resolve_path(self._workspace_dir)))
+		except ValueError:
+			return None
+		if workspace.parent == workspace:
+			return None
+		return RuntimePath(workspace.parent)
+
 	def oss_cad_suite_dirs(self) -> list[RuntimePath]:
-		"""Returns OSS CAD Suite bin directories at common install locations."""
+		"""Returns OSS CAD Suite bin directories at common install locations.
+
+		Besides the fixed roots and HOME, it searches the workspace and its parent, the run's
+		temporary directory, where an agent may unpack the suite next to the repo.
+		"""
 		roots: list[OraclePath] = [
 			RuntimePath(PurePosixPath(root)) for root in _OSS_CAD_SUITE_ROOTS
 		]
@@ -91,6 +136,9 @@ class ToolLookup:
 			roots.append(home)
 			roots.append(RuntimePath(home.value / ".local"))
 		roots.append(self._workspace_dir)
+		parent = self._workspace_parent()
+		if parent is not None:
+			roots.append(parent)
 
 		dirs: list[RuntimePath] = []
 		for root in roots:

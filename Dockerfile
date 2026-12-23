@@ -33,6 +33,7 @@ RUN apt-get update \
     git \
     jq \
     pipx \
+    procps \
     sudo \
     wget \
  && rm -rf /var/lib/apt/lists/*
@@ -55,9 +56,9 @@ RUN arch="$(dpkg --print-architecture)" \
     -o /usr/local/lib/docker/cli-plugins/docker-compose \
  && chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
 
-# Node.js 22 is part of the base environment that agents and artifacts see.
-RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
- && apt-get install -y --no-install-recommends nodejs \
+# Shared by the agent harnesses and artifacts.
+RUN curl -fsSL https://deb.nodesource.com/setup_24.x | bash - \
+ && apt-get install -y --no-install-recommends nodejs=24.22.3-1nodesource1 \
  && rm -rf /var/lib/apt/lists/*
 
 # Agent harnesses: runs agents/<name>/install.sh for every agent that has one.

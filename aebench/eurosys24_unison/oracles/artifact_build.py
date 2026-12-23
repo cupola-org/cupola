@@ -3,10 +3,10 @@ from __future__ import annotations
 import os
 from collections.abc import Sequence
 from dataclasses import dataclass
-from pathlib import Path
 
 from evaluator.oracles.bases import TaskOracleArtifactBuildBase
 from evaluator.oracles.checks import PathKind
+from evaluator.oracles.oracle_checks_runtime import RuntimeCheckExecutor, RuntimePath
 from evaluator.oracles.reporting import BaseCheck, CheckResult
 
 from .consts import (
@@ -19,6 +19,7 @@ from .consts import (
     MTP_LIBRARY_DIR,
     MTP_LIBRARY_GLOB,
     find_repo_root,
+    repo_path,
 )
 
 
@@ -26,7 +27,7 @@ from .consts import (
 class InvalidBuildModeCheck(BaseCheck):
     mode: str
 
-    def check(self) -> CheckResult:
+    def check(self, _executor: RuntimeCheckExecutor) -> CheckResult:
         return CheckResult.failure(
             f"invalid {BUILD_MODE_ENV}={self.mode!r}; expected 'verify' or 'command'"
         )
@@ -36,14 +37,18 @@ class InvalidBuildModeCheck(BaseCheck):
 class GlobPresentCheck(BaseCheck):
     """Fail unless at least one path matching pattern exists under directory."""
 
-    directory: Path
+    directory: RuntimePath
     pattern: str
     missing_message: str
 
-    def check(self) -> CheckResult:
-        if not self.directory.is_dir():
+    def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
+        if not executor.path_is_dir(self.directory):
             return CheckResult.failure(f"missing directory: {self.directory}")
-        matches = sorted(path for path in self.directory.glob(self.pattern) if path.is_file())
+        matches = sorted(
+            path
+            for path in executor.glob(self.directory, self.pattern)
+            if executor.path_is_file(RuntimePath.from_parts(path.as_posix()))
+        )
         if not matches:
             return CheckResult.failure(
                 f"{self.missing_message} (no {self.pattern!r} under {self.directory})"
@@ -71,9 +76,9 @@ class OracleArtifactBuild(TaskOracleArtifactBuildBase):
         ./ns3 configure with --enable-mtp and ./ns3 build fat-tree, then look for the binary and the
         library. Any other mode gives one check that fails.
         """
-        repo_root = find_repo_root(self.workspace_path())
+        repo_root = find_repo_root(self.executor)
         mode = self._build_mode()
-        binary_dir = repo_root / FAT_TREE_BINARY_DIR
+        binary_dir = repo_path(repo_root, FAT_TREE_BINARY_DIR)
 
         if mode == "command":
             # The upstream README and exp.py run ./ns3 configure -d optimized --enable-modules=...
@@ -107,7 +112,7 @@ class OracleArtifactBuild(TaskOracleArtifactBuildBase):
                 ),
                 GlobPresentCheck(
                     name="mtp_library_built",
-                    directory=repo_root / MTP_LIBRARY_DIR,
+                    directory=repo_path(repo_root, MTP_LIBRARY_DIR),
                     pattern=MTP_LIBRARY_GLOB,
                     missing_message="Unison MTP library not built (--enable-mtp)",
                 ),
@@ -117,17 +122,17 @@ class OracleArtifactBuild(TaskOracleArtifactBuildBase):
             return (
                 self.path_check(
                     name="ns3_driver_exists",
-                    path=repo_root / "ns3",
+                    path=repo_path(repo_root, "ns3"),
                     kind=PathKind.FILE,
                 ),
                 self.path_check(
                     name="mtp_module_exists",
-                    path=repo_root / "src" / "mtp" / "CMakeLists.txt",
+                    path=repo_path(repo_root, "src", "mtp", "CMakeLists.txt"),
                     kind=PathKind.FILE,
                 ),
                 self.path_check(
                     name="build_dir_exists",
-                    path=repo_root / "build",
+                    path=repo_path(repo_root, "build"),
                     kind=PathKind.DIRECTORY,
                 ),
                 GlobPresentCheck(
@@ -138,7 +143,7 @@ class OracleArtifactBuild(TaskOracleArtifactBuildBase):
                 ),
                 GlobPresentCheck(
                     name="mtp_library_built",
-                    directory=repo_root / MTP_LIBRARY_DIR,
+                    directory=repo_path(repo_root, MTP_LIBRARY_DIR),
                     pattern=MTP_LIBRARY_GLOB,
                     missing_message="Unison MTP library not built (--enable-mtp)",
                 ),

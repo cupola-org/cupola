@@ -3,6 +3,11 @@ from collections.abc import Sequence
 
 from evaluator.oracles.reporting import BaseCheck
 from evaluator.oracles.bases import TaskOracleEnvSetupBase
+from evaluator.oracles.tool_lookup import ToolFinder, python_probe, tool_version_check
+
+# The packages that the line-counting, startup, storage and YCSB scripts import. setup.sh installs
+# them with apt, into /usr/bin/python3, which the lookup also tries after the default PATH.
+_PYTHON_MODULES = ("prettytable", "toml")
 
 class OracleEnvSetup(TaskOracleEnvSetupBase):
     def requirements(self) -> Sequence[BaseCheck]:
@@ -11,12 +16,22 @@ class OracleEnvSetup(TaskOracleEnvSetupBase):
         python3 must be at least 3.10, cargo at least 1.75 and scons at least 4.0. A Dafny.dll must
         exist under the home directory. The check that /mnt/pmem is mounted is optional.
         """
+        python = ToolFinder(
+            "python3",
+            workspace=self.runtime_path(),
+            extra_patterns=("/usr/bin",),
+            probe=python_probe(_PYTHON_MODULES, min_version=(3, 10)),
+        )
+        imports = ", ".join((*_PYTHON_MODULES, "sys"))
         return (
             # python3 is needed for the line-counting and plotting scripts. The supported OSes,
-            # Ubuntu 22.04 and Debian Bookworm, ship Python 3.10 or newer.
-            self.version_check(
+            # Ubuntu 22.04 and Debian Bookworm, ship Python 3.10 or newer. The check uses the first
+            # python3 in which _PYTHON_MODULES import, as tool_lookup describes, and imports them
+            # too, so it fails when no python3 has them.
+            tool_version_check(
                 name="python3_version",
-                cmd=("python3", "--version"),
+                finder=python,
+                args=("-B", "-c", f"import {imports}; print('Python', sys.version.split()[0])"),
                 min_version=(3, 10, 0),
             ),
             

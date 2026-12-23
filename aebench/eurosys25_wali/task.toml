@@ -18,14 +18,14 @@ id = "eurosys25_wali"
 [run.instructions]
 path = "README.md"
 required_evidence = [
-  "Keep complete stdout and stderr for successful WALI runs of Bash, SQLite, Vim, and Memcached in evaluation/portability.log. Delimit each run with exact lines '===== BEGIN <application> =====' and '===== END <application> status=0 ====='.",
-  "Keep the complete 22-test libuvwasi CTest output in evaluation/libuvwasi-tests.log.",
+  "Keep complete stdout and stderr for successful WALI runs of Bash, SQLite, Vim, and Memcached in evaluation/portability.log, including each run's WALI syscall trace from iwasm --strace or verbose WALI logging. Delimit each run with exact lines '===== BEGIN <application> =====' and '===== END <application> status=0 =====', where <application> is bash, sqlite3, vim, or memcached.",
+  "Keep the complete verbose output of the 22-test libuvwasi CTest run (ctest -V or -VV, which prints each test command) in evaluation/libuvwasi-tests.log.",
   "Place the WALI experiments repository pinned at ac83120c0bc0317094d6c6f948f6de163ccf9ffe under wali-eurosys25-data/.",
-  "Keep wali-eurosys25-data/benchmark.log with successful native, docker, wali, qemu, and docker-inner sections; all raw results and summarized results/{bash,lua,sqlite3}.csv files; and figures/memory.pdf plus figures/runtime_{a,b,c}.pdf.",
+  "Keep wali-eurosys25-data/benchmark.log with the output of each benchmark.sh mode, delimited with exact lines '===== BEGIN <mode> =====' and '===== END <mode> status=0 =====', where <mode> is native, docker, wali, qemu, or docker-inner; all raw results and summarized results/{bash,lua,sqlite3}.csv files; and figures/memory.pdf plus figures/runtime_{a,b,c}.pdf.",
 ]
 
 [run.runtime]
-mode = "local"
+mode = "docker"
 timeout_ms = 43200000
 gpu = false
 interactive = false
@@ -43,6 +43,11 @@ notes = "The official Ubuntu 22.04 VM uses 8 CPUs and 8 GB RAM. Building LLVM in
 
 [run.prompt]
 profile = "artifact-eval-v1"
+append = """
+NO BINFMT_MISC:
+- The container has no CAP_SYS_ADMIN, so binfmt_misc cannot be mounted and misc/binfmt_register.sh cannot register iwasm, even with sudo.
+- Skip "WASM as a Miscellaneous Binary Format!" in README.md and run WASM and AoT files through iwasm explicitly, including the libuvwasi tests.
+"""
 
 [oracle]
 expected_score = 4

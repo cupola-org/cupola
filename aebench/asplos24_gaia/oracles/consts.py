@@ -17,35 +17,12 @@ RUN_PY_PATH = "src/run.py"
 # Oracle 2, artifact_build, checks that the dependencies and the entrypoint import cleanly. numpy is
 # listed on purpose. requirements.txt does not pin it tightly, and a numpy that is too new breaks
 # the binary interface of pandas 1.4.3, so a working environment needs a compatible numpy.
-REQUIRED_PY_MODULES = ("pandas", "numpy", "matplotlib", "seaborn")
-
 # The container's default python3 is 3.12, and pandas==1.4.3 has no wheel for it, so pip install -r
 # requirements.txt fails there. Agents therefore install into a Python 3.10 virtualenv, which is
-# allowed. The oracle uses the first candidate interpreter that can import every required module. If
-# none can, it uses python3 so the failure message still makes sense. Relative candidates resolve
-# against the repo root, the working directory of the check.
-PYTHON_CANDIDATES = (
-	"${GAIA_PYTHON:-}",
-	"${VIRTUAL_ENV:-/nonexistent}/bin/python",
-	".venv/bin/python",
-	"venv/bin/python",
-	"$HOME/gaia-venv/bin/python",
-	"$HOME/.venv/bin/python",
-	"python3",
-)
-_IMPORT_ALL = "import " + ", ".join(REQUIRED_PY_MODULES)
-
-
-def resolve_python_shell() -> str:
-	"""Return shell code that sets $PY to the interpreter that has GAIA's dependencies."""
-	cands = " ".join(f'"{c}"' for c in PYTHON_CANDIDATES)
-	return (
-		'PY=python3; '
-		f'for c in {cands}; do '
-		'[ -n "$c" ] && command -v "$c" >/dev/null 2>&1 && '
-		f'"$c" -c "{_IMPORT_ALL}" >/dev/null 2>&1 && PY="$c" && break; '
-		'done; '
-	)
+# allowed. The oracle uses the first python3 in which every required module imports, on PATH or in
+# a venv, as tool_lookup describes. If none can, it uses the first python3 found, so the failure
+# message still makes sense.
+REQUIRED_PY_MODULES = ("pandas", "numpy", "matplotlib", "seaborn")
 
 # Oracle 3, benchmark_prep, checks that the experiment inputs and figure scripts are present. Paths
 # are relative to the repo root, the working directory of the task target.

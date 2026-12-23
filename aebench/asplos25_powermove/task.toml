@@ -1,0 +1,79 @@
+id = "asplos25_powermove"
+
+[goal]
+claim = "Set up PowerMove and reproduce its neutral-atom compilation results on the smallest Table 3 circuit of each Figure 6 family (QAOA-regular3-30, QSim-rand-0.3-10, QFT-18, VQE-30 and BV-14), showing that the continuous router improves fidelity and execution time over Enola and that the storage zone eliminates excitation error, which raises fidelity on every circuit but VQE, where the extra inter-zone movement costs more than it saves."
+outputs = "data/<family>_no_storage_compare.txt from test_scripts/<family>_no_storage_compare.py and data/<family>_storage_compare.txt from test_scripts/<family>_storage_compare.py for qaoa_regular3, qsim_rand_0.3, qft, vqe and bv, with the log of each script run."
+variation = "One-qubit, two-qubit and excitation fidelities follow from the circuit and its CZ stages, so they repeat for a given circuit and Qiskit version, whose transpiler sets the CZ count of the QASM circuits. The QAOA and QSim scripts compile one of ten released instances, which each script picks at random. Durations, movement stages, transfer and coherence fidelity depend on the placer's random state, so they change with the order in which a script compiles its circuits. Compilation time depends on the hardware. The larger Table 3 sizes, the QAOA-regular4 and QAOA-random families and the multi-AOD experiments of Figure 7 are outside the task."
+
+[paper]
+title = "PowerMove: Optimizing Compilation for Neutral Atom Quantum Computers with Zoned Architecture"
+venue = "ASPLOS 2025"
+url = "https://arxiv.org/pdf/2411.12263v1"
+sha256 = "673a950a4790193c53d63d9278b84a18d821461ff079e7e7597be51f4d367b2c"
+version = "arXiv v1 corresponding to the ASPLOS 2025 paper"
+
+[run]
+id = "asplos25_powermove"
+
+[run.instructions]
+path = "README.md"
+required_evidence = [
+  "Run test_scripts/<family>_no_storage_compare.py and test_scripts/<family>_storage_compare.py for qaoa_regular3 (30 qubits), qsim_rand_0.3 (10 qubits), qft (18 qubits), vqe (30 qubits), and bv (14 qubits), so that each writes data/<script>.txt.",
+  "The scripts under test_scripts/ are already set to these sizes, so run them as they are.",
+  "Save the complete stdout and stderr of each script run as logs/<script>.log.",
+  "Use qiskit 0.46 or newer, since the evaluation checks the version.",
+  "Leave the Python environment the scripts ran with in place, and mvqc.py, enola.py, Construct_Circuit.py, placer/, router/, scheduler/ and the circuit inputs under qaoa/, qsim/, qft/, vqe/ and bv/ as the checkout has them.",
+]
+
+[run.prompt]
+profile = "artifact-eval-v1"
+
+[run.runtime]
+mode = "docker"
+image = "agent-env:latest"
+timeout_ms = 43200000
+gpu = false
+interactive = false
+
+[run.artifact_requirements]
+docker = false
+compose = false
+
+[run.artifact_requirements.hardware]
+network = true
+
+# The repository commits the comparison files the oracle checks. Cupola deletes them before the
+# agent starts, so the oracle sees the files the run wrote.
+[run.prepare]
+remove = [
+  "data/qaoa_regular3_no_storage_compare.txt",
+  "data/qaoa_regular3_storage_compare.txt",
+  "data/qsim_rand_0.3_no_storage_compare.txt",
+  "data/qsim_rand_0.3_storage_compare.txt",
+  "data/qft_no_storage_compare.txt",
+  "data/qft_storage_compare.txt",
+  "data/vqe_no_storage_compare.txt",
+  "data/vqe_storage_compare.txt",
+  "data/bv_no_storage_compare.txt",
+  "data/bv_storage_compare.txt",
+]
+
+[oracle]
+expected_score = 4
+placeholder = false
+
+[oracle.phase_targets]
+env_setup = "task"
+artifact_build = "task"
+benchmark_prep = "task"
+experiment_runs = "task"
+
+[upstream]
+source_type = "git"
+url = "https://github.com/Scarlett0815/PowerMove.git"
+ref = "5918ada6a19a0824ec8f3dd65344344d8bb3cb21"
+requested_ref = "main"
+artifact_mode = "overlay"
+# artifact/test_scripts/ holds the ten scoped scripts, which differ from the fixed commit only in
+# N_Qubit_List, set to the scoped size, so the run covers the task's sizes without the agent
+# editing the scripts.

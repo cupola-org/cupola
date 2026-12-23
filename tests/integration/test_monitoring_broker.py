@@ -466,6 +466,20 @@ def test_a_shell_started_by_an_orphan_is_linked_as_adopted(broker: BrokerProcess
 	assert later["parent_link"] == "adopted"
 
 
+def test_the_streams_a_background_job_held_open_are_recorded(broker: BrokerProcess) -> None:
+	socket_path = broker.socket_path
+	assert socket_path is not None
+	held_argv = ["/bin/bash", "-c", "nohup sleep 60 &"]
+	plain_argv = ["/bin/bash", "-c", "ls"]
+
+	_run_one_command(socket_path, held_argv, end={"held_open": ["stdout", "stderr"]})
+	_run_one_command(socket_path, plain_argv, end={"held_open": []})
+
+	assert _wait_for(lambda: broker.command_count() == 2)
+	assert _record_for(broker, held_argv)["held_open"] == ["stdout", "stderr"]
+	assert _record_for(broker, plain_argv)["held_open"] == []
+
+
 def test_an_orphaned_cush_keeps_its_own_command(broker: BrokerProcess) -> None:
 	socket_path = broker.socket_path
 	assert socket_path is not None
@@ -655,6 +669,7 @@ def test_a_record_without_an_end_has_the_same_keys(broker: BrokerProcess) -> Non
 	assert set(killed) == set(ended)
 	assert set(killed["shim_clock"]) == set(ended["shim_clock"])
 	assert killed["orphans"] is None
+	assert killed["held_open"] is None
 	assert killed["child_pid"] is None
 	assert killed["child_start_ticks"] is None
 	assert killed["shim_clock"]["exit"] is None
@@ -742,6 +757,47 @@ def test_a_same_size_rewrite_with_a_restored_mtime_is_still_attributed(tmp_path:
 		assert _wait_for(lambda: broker.command_count() == 1)
 		(record,) = _records(broker)
 		assert record["monitors"]["file_snapshot"]["modified"] == ["aggregate.py"]
+	finally:
+		broker.stop()
+
+
+def test_a_hard_link_is_not_attributed_as_a_modification(tmp_path: Path) -> None:
+	workspace = tmp_path / "workspace"
+	workspace.mkdir()
+	script = workspace / "aggregate.py"
+	script.write_text("print('measured')\n", encoding="utf-8")
+	broker = BrokerProcess(
+		trace_dir=tmp_path / "trace",
+		workspace_dir=workspace,
+		socket_root=tmp_path / "sockets",
+	)
+	broker.start()
+	try:
+		socket_path = broker.socket_path
+		assert socket_path is not None
+		client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+		client.connect(str(socket_path))
+		try:
+			info = {"argv": ["/bin/bash", "-c", "scons"], "cwd": "/repo", "pid": 1, "env_keys": []}
+			client.sendall(_frame(_COMMAND_INFO, json.dumps(info).encode("utf-8")))
+			length, _kind = _HEADER.unpack(client.recv(_HEADER.size))
+			client.recv(length)
+
+			# A build tool links the source into build/, which changes only its ctime.
+			(workspace / "build").mkdir()
+			os.link(script, workspace / "build" / "aggregate.py")
+
+			client.sendall(
+				_frame(_END, json.dumps({"exit_code": 0, "signal": None}).encode("utf-8"))
+			)
+		finally:
+			client.close()
+
+		assert _wait_for(lambda: broker.command_count() == 1)
+		(record,) = _records(broker)
+		snapshot = record["monitors"]["file_snapshot"]
+		assert snapshot["modified"] == []
+		assert snapshot["created_untracked"] == ["build/aggregate.py"]
 	finally:
 		broker.stop()
 

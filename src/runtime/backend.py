@@ -9,9 +9,10 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import uuid
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -24,6 +25,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _ENV_VAR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+# How long an interrupted agent process has to exit after SIGTERM, before it is killed.
+_TERMINATE_SECONDS = 10
 
 
 def validate_env_var_name(name: str) -> str:
@@ -88,8 +91,28 @@ class BenchRuntime(Protocol):
 	def runtime_result(self, session: RunSession) -> RuntimeInfo: ...
 
 
+# Variables that uv run and an activated virtual environment add for Cupola itself.
+_CUPOLA_INTERPRETER_VARS = ("VIRTUAL_ENV", "VIRTUAL_ENV_PROMPT", "UV", "UV_RUN_RECURSION_DEPTH")
+
+
+def host_process_env() -> dict[str, str]:
+	"""Returns the host environment for local agent and oracle processes.
+
+	Cupola runs from its own virtual environment, through uv run. This removes that environment, so
+	python3 in a local run resolves as it would in the user's shell. The variables uv and the
+	virtual environment set are dropped, and so is the virtual environment's bin directory in PATH.
+	"""
+	env = {key: value for key, value in os.environ.items() if key not in _CUPOLA_INTERPRETER_VARS}
+	if sys.prefix != sys.base_prefix and "PATH" in env:
+		venv_bin = os.path.realpath(os.path.join(sys.prefix, "bin"))
+		entries = env["PATH"].split(os.pathsep)
+		kept = [entry for entry in entries if not entry or os.path.realpath(entry) != venv_bin]
+		env["PATH"] = os.pathsep.join(kept)
+	return env
+
+
 def _merged_env(env: Mapping[str, str] | None) -> dict[str, str]:
-	merged = dict(os.environ)
+	merged = host_process_env()
 	if env:
 		merged.update(env)
 	return merged
@@ -116,8 +139,12 @@ class DockerRuntime:
 	container_removed: bool = False
 	container_stopped: bool = False
 	saved_image: str | None = None
+	saved_image_deleted: bool = False
 	snapshot_failed: bool = False
 	workspace_in_snapshot: bool = False
+	# The IDs of the images docker commit made for the snapshot, which are Cupola's own and not
+	# what the agent left on the host daemon.
+	committed_images: list[str] = field(default_factory=list)
 	path_separator: str = ":"
 
 	def _docker_run_command(self, session: RunSession) -> list[str]:
@@ -184,6 +211,7 @@ class DockerRuntime:
 		self.container_removed = False
 		self.container_stopped = False
 		self.saved_image = None
+		self.saved_image_deleted = False
 		# An agent with the host Docker socket sees this name, so it names neither the benchmark nor
 		# the task.
 		self.container_name = f"run-{uuid.uuid4().hex[:12]}"
@@ -304,7 +332,7 @@ class DockerRuntime:
 
 	def snapshot(self, session: RunSession) -> str | None:
 		if self.container_id is None:
-			return self.saved_image
+			return None if self.saved_image_deleted else self.saved_image
 
 		# Visible to agents with the host Docker socket, like the container name.
 		tag = f"run-snapshots:{uuid.uuid4().hex[:12]}"
@@ -323,6 +351,7 @@ class DockerRuntime:
 			)
 
 		self.saved_image = tag
+		self.committed_images.append(result.stdout.strip())
 		self.snapshot_failed = False
 		logger.info("committed docker container %s to %s", self.container_id, tag)
 		if session.run_spec.runtime.include_workspace_in_snapshot:
@@ -374,7 +403,7 @@ class DockerRuntime:
 				f"{session.host_workspace}/.",
 				f"{container}:{session.runtime_workspace}",
 			)
-			docker("commit", container, tag)
+			self.committed_images.append(docker("commit", container, tag))
 		finally:
 			subprocess.run(["docker", "rm", "-f", container], capture_output=True, check=False)
 		self.workspace_in_snapshot = True
@@ -420,13 +449,18 @@ class DockerRuntime:
 			self.container_removed = True
 			self.container_stopped = True
 
-		if self.saved_image and not session.run_spec.runtime.keep_committed_snapshot:
+		if (
+			self.saved_image
+			and not self.saved_image_deleted
+			and not session.run_spec.runtime.keep_committed_snapshot
+		):
 			image = self.saved_image
 			result = subprocess.run(
 				["docker", "rmi", "-f", image], capture_output=True, text=True, check=False
 			)
 			if result.returncode == 0:
-				self.saved_image = None
+				# The tag stays, so the records still name the image that the oracle ran in.
+				self.saved_image_deleted = True
 			else:
 				logger.warning(
 					"failed to remove docker image %s: %s",
@@ -443,6 +477,7 @@ class DockerRuntime:
 			home=session.runtime_agent_home,
 			container_id=self.container_id or self.last_container_id,
 			saved_image=self.saved_image,
+			saved_image_deleted=self.saved_image_deleted,
 			container_stopped=self.container_stopped or self.container_removed,
 			container_removed=self.container_removed,
 			snapshot_failed=self.snapshot_failed,
@@ -510,7 +545,7 @@ class LocalRuntime:
 		env: Mapping[str, str] | None = None,
 	) -> str | None:
 		_ = cwd
-		return shutil.which(executable, path=None if env is None else env.get("PATH"))
+		return shutil.which(executable, path=_merged_env(env).get("PATH"))
 
 	def read_env_var(
 		self,
@@ -521,9 +556,7 @@ class LocalRuntime:
 	) -> str | None:
 		_ = cwd
 		validate_env_var_name(name)
-		if env is not None and name in env:
-			return env[name]
-		return os.environ.get(name)
+		return _merged_env(env).get(name)
 
 	def snapshot(self, session: RunSession) -> str | None:
 		_ = session
@@ -566,15 +599,31 @@ def _run_to_file(
 	timeout: float | None = None,
 ) -> subprocess.CompletedProcess[str]:
 	output_path.parent.mkdir(parents=True, exist_ok=True)
-	with output_path.open("w", encoding="utf-8") as output:
-		return subprocess.run(
+	with (
+		output_path.open("w", encoding="utf-8") as output,
+		subprocess.Popen(
 			cmd,
-			input=stdin_text,
+			stdin=None if stdin_text is None else subprocess.PIPE,
 			stdout=output,
 			stderr=subprocess.STDOUT,
 			text=True,
 			cwd=cwd,
 			env=env,
-			timeout=timeout,
-			check=False,
-		)
+		) as process,
+	):
+		try:
+			process.communicate(stdin_text, timeout=timeout)
+		except subprocess.TimeoutExpired:
+			process.kill()
+			process.wait()
+			raise
+		except BaseException:
+			# GNU timeout runs the agent in a process group of its own, which an interrupt of this
+			# process does not reach. On SIGTERM, timeout passes the signal on to that group.
+			process.terminate()
+			try:
+				process.wait(timeout=_TERMINATE_SECONDS)
+			except subprocess.TimeoutExpired:
+				process.kill()
+			raise
+		return subprocess.CompletedProcess(cmd, process.wait())

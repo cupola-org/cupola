@@ -8,10 +8,10 @@ from pathlib import Path
 from typing import Any
 
 from constants import (
-	AGENT_SUMMARY_FALLBACK_MAX,
 	INFRA_LOG_BASENAME,
 	LOG_BASENAME_TEMPLATE,
 	MONITOR_DIRNAME,
+	NOOP_AGENT,
 	PROGRESS_LOG_BASENAME,
 	PROMPT_BASENAME_TEMPLATE,
 	RENDERED_LOG_BASENAME,
@@ -19,7 +19,14 @@ from constants import (
 	TOOL_OUTPUT_DIRNAME,
 	TRANSCRIPT_BASENAME,
 )
-from models import FileEventsInfo, PromptBundle, RunResult, RuntimeInfo, TaskRunResult
+from models import (
+	FileEventsInfo,
+	HostDockerInfo,
+	RunResult,
+	RuntimeInfo,
+	TaskRunResult,
+	TrackedFilesCheck,
+)
 from utils import safe_name
 
 
@@ -45,6 +52,13 @@ def snapshot_status(runtime: RuntimeInfo) -> str:
 		f"(retry: `docker commit {runtime.container_id} <tag>`, "
 		f"then remove it: `docker rm {runtime.container_id}`)"
 	)
+
+
+def saved_image_status(runtime: RuntimeInfo) -> str:
+	"""The saved image's tag, and whether it was deleted after the run."""
+	if runtime.saved_image_deleted:
+		return f"`{runtime.saved_image}` (deleted after the run)"
+	return f"`{runtime.saved_image}`"
 
 
 def run_paths_for(output_dir: Path, safe_id: str) -> RunPaths:
@@ -75,17 +89,10 @@ def monitor_trace_dir(task_id: str, *, root: Path, run_token: str) -> Path:
 	return (root / safe_name(task_id) / MONITOR_DIRNAME / run_token).resolve()
 
 
-def write_prompt_file(prompt_path: Path, prompt_bundle: PromptBundle) -> None:
+def write_prompt_file(prompt_path: Path, prompt: str) -> None:
+	"""Writes the prompt the agent gets, from prompt_for_agent, unchanged."""
 	prompt_path.parent.mkdir(parents=True, exist_ok=True)
-	prompt_path.write_text(
-		"# Prompt Bundle\n\n"
-		f"- Profile: `{prompt_bundle.profile.value}`\n\n"
-		"## System Prompt\n\n"
-		f"{prompt_bundle.system_prompt}\n\n"
-		"## Initial Prompt\n\n"
-		f"{prompt_bundle.initial_prompt}\n",
-		encoding="utf-8",
-	)
+	prompt_path.write_text(prompt, encoding="utf-8")
 
 
 def append_run_result(output_dir: Path, result: RunResult) -> None:
@@ -114,21 +121,18 @@ def _write_jsonl(path: Path, records: Sequence[Any]) -> None:
 			handle.write("\n")
 
 
-def read_agent_summary(summary_path: Path, result: RunResult) -> str:
-	if summary_path.is_file():
-		return summary_path.read_text(encoding="utf-8")
-	return result.agent.output[:AGENT_SUMMARY_FALLBACK_MAX] or "(No summary captured)"
-
-
-def write_run_report(report_path: Path, result: RunResult, agent_summary: str) -> None:
+def write_run_report(report_path: Path, result: RunResult) -> None:
 	"""Writes the Markdown report for one run to report_path.
 
-	It lists the run's status, timings, runtime and agent. When the command monitor recorded them,
-	it adds sections for the artifact files, the container system files, the workdir snapshots and
-	the file events. The report ends with the run's error, if there is one, and agent_summary.
+	It lists the run's status with the agent's failure cause, its timings, runtime and agent. When
+	the command monitor recorded them, it adds sections for the artifact files, the container
+	system files, the workdir snapshots and the file events, and for a task that uses the host
+	Docker daemon, what the run left there. The report ends with the run's error, if there is one, and the agent's last
+	message as its summary.
 	"""
 	report_path.parent.mkdir(parents=True, exist_ok=True)
 	runtime = result.runtime
+	messages = result.agent.message_count
 	breakdown = (
 		", ".join(f"{name}={ms} ms" for name, ms in sorted(result.prepare_breakdown_ms.items()))
 		or "n/a"
@@ -136,7 +140,7 @@ def write_run_report(report_path: Path, result: RunResult, agent_summary: str) -
 	lines = [
 		f"# AE Report: {result.id}",
 		"",
-		f"- Status: `{result.status.value}`",
+		f"- Status: {status_text(result.status.value, result)}",
 		f"- Started: `{result.started_at.isoformat()}`",
 		f"- Finished: `{result.finished_at.isoformat()}`",
 		f"- Prepare duration: `{result.prepare_duration_ms} ms`",
@@ -146,10 +150,10 @@ def write_run_report(report_path: Path, result: RunResult, agent_summary: str) -
 		f"- Runtime mode: `{runtime.mode.value}`",
 		f"- Runtime image: `{runtime.image}`",
 		f"- Container ID: `{runtime.container_id}`",
-		f"- Saved image: `{runtime.saved_image}`",
+		f"- Saved image: {saved_image_status(runtime)}",
 		*(
 			[f"- Saved image includes workspace at `{runtime.workspace_mount}`"]
-			if runtime.workspace_in_snapshot
+			if runtime.workspace_in_snapshot and not runtime.saved_image_deleted
 			else []
 		),
 		f"- Container stopped: `{runtime.container_stopped}`",
@@ -158,7 +162,7 @@ def write_run_report(report_path: Path, result: RunResult, agent_summary: str) -
 		f"- Agent model: `{result.agent.model}`",
 		f"- Agent reasoning effort: `{result.agent.reasoning_effort or 'default'}`",
 		f"- Agent exit code: `{result.agent.exit_code}`",
-		f"- Agent messages: `{result.agent.message_count}`",
+		f"- Agent turns: `{'unknown' if messages is None else messages}`",
 		*(
 			[f"- Commands running at monitor stop: `{result.command_monitor.in_flight_at_stop}`"]
 			if result.command_monitor
@@ -176,14 +180,24 @@ def write_run_report(report_path: Path, result: RunResult, agent_summary: str) -
 				f"- Modified: `{tracked.modified_count}`",
 				f"- Deleted: `{tracked.deleted_count}`",
 				f"- Mode changed: `{tracked.mode_changed_count}`",
+				*(
+					[f"- Unreadable: `{tracked.unreadable_count}`"]
+					if tracked.unreadable_count
+					else []
+				),
+				*_removed_line(tracked),
 				f"- Diff: `{tracked.diff_path}`",
 			]
 		)
 	final = result.command_monitor.final_content if result.command_monitor else None
 	if final is not None:
-		lines.append(
-			f"- Final diff: `{final.diff_path}` (`{final.files}` files, `{final.omitted}` omitted)"
-		)
+		if final.diff_path is not None:
+			lines.append(
+				f"- Final diff: `{final.diff_path}` (`{final.files}` files, "
+				f"`{final.omitted}` omitted)"
+			)
+		if final.error is not None:
+			lines.append(f"- Final workspace capture failed: `{final.error}`")
 	system = result.command_monitor.system_files if result.command_monitor else None
 	if system is not None:
 		lines.extend(
@@ -216,10 +230,53 @@ def write_run_report(report_path: Path, result: RunResult, agent_summary: str) -
 	events = result.command_monitor.file_events if result.command_monitor else None
 	if events is not None:
 		lines.extend(["", "## File Events", "", f"- {file_events_status(events)}"])
+	if result.host_docker is not None:
+		lines.extend(["", "## Host Docker", "", *_host_docker_lines(result.host_docker)])
 	if result.error:
 		lines.extend(["", "## Error", "", result.error])
-	lines.extend(["", "## Agent Summary", "", agent_summary])
+	lines.extend(["", "## Agent Summary", "", result.agent.output or "(No summary captured)"])
 	report_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _host_docker_lines(info: HostDockerInfo) -> list[str]:
+	"""Returns the report lines on the containers and images the run left on the host daemon."""
+	if info.error is not None:
+		return [f"- Listing failed: `{info.error}`", f"- Record: `{info.record_path}`"]
+	lines = [
+		f"- New containers: `{info.containers}` (`{info.running_containers}` running)",
+		f"- New images: `{info.images}`",
+	]
+	if info.cleanup:
+		lines.append(
+			f"- Removed: `{info.removed_containers}` containers, `{info.removed_images}` images"
+		)
+	lines.append(f"- Record: `{info.record_path}`")
+	return lines
+
+
+def _removed_line(tracked: TrackedFilesCheck) -> list[str]:
+	"""Returns the report line on the files Cupola removed before the run, or none if it removed none.
+
+	The line counts them by their final state.
+	"""
+	if not tracked.removed_before_run:
+		return []
+	total = sum(tracked.removed_before_run.values())
+	states = ", ".join(
+		f"`{count}` {state.replace('_', ' ')}"
+		for state, count in tracked.removed_before_run.items()
+	)
+	return [f"- Removed before run: `{total}` ({states})"]
+
+
+def status_text(status: str, result: RunResult) -> str:
+	"""The status in backticks, followed by the agent's failure cause when it exited with one.
+
+	For example "`error` (agent failure `usage_limit`)".
+	"""
+	failure = result.agent.failure
+	text = f"`{status}`"
+	return f"{text} (agent failure `{failure.cause.value}`)" if failure is not None else text
 
 
 def file_events_status(info: FileEventsInfo) -> str:
@@ -235,6 +292,16 @@ def write_benchmark_outputs(
 	*,
 	expected_scores: dict[str, int | None],
 ) -> tuple[str, str, str]:
+	"""Writes the benchmark results, summary and Markdown summary into output_dir.
+
+	Runs of the noop harness are left out, since they measure the oracle and not an agent.
+
+	Returns:
+		The paths of the results, the summary and the Markdown summary.
+	"""
+	task_results = [
+		result for result in task_results if result.runtime_result.agent_kind != NOOP_AGENT
+	]
 	output_dir.mkdir(parents=True, exist_ok=True)
 	results_path = output_dir / "benchmark_results.jsonl"
 	summary_path = output_dir / "benchmark_summary.json"
@@ -273,7 +340,7 @@ def render_benchmark_summary_markdown(
 		score_text = f"{score}/{expected}" if score is not None and expected is not None else "n/a"
 		claim = _compact_text(result.goal.claim, max_length=96).replace("|", "\\|")
 		lines.append(
-			f"| `{result.id}` | {claim} | `{result.status.value}` | `{result.oracle_result.status.value}` | `{score_text}` | `{result.output_dir or 'n/a'}` |"
+			f"| `{result.id}` | {claim} | {status_text(result.status.value, result.runtime_result)} | `{result.oracle_result.status.value}` | `{score_text}` | `{result.output_dir or 'n/a'}` |"
 		)
 	return "\n".join(lines) + "\n"
 

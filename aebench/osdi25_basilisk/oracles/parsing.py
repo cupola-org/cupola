@@ -133,8 +133,9 @@ class VerificationLogCheck(BaseCheck):
 		or timeouts.
 
 		The log is split into one block per protocol. A ===== BEGIN <protocol> ===== marker starts a
-		block that needs a matching END marker with status=0. A Verifying <protocol> line also
-		starts a block, which may end without a marker. Each block needs a Dafny verifier summary,
+		block that needs a matching END marker with status=0. Inside such a block, a Verifying line
+		for the same protocol is part of the block. Elsewhere, a Verifying <protocol> line starts a
+		block, which may end without a marker. Each block needs a Dafny verifier summary,
 		every summary must report 0 errors and 0 timeouts, and the summaries must verify at least
 		one proof obligation. An Error: line or any mention of a timeout fails the block.
 		"""
@@ -151,6 +152,10 @@ class VerificationLogCheck(BaseCheck):
 			line = raw_line.strip()
 			begin_marker = _BEGIN_RE.fullmatch(line)
 			begin = begin_marker or _VERIFY_RE.fullmatch(line)
+			if begin and not begin_marker and current_requires_end and begin.group(1) == current:
+				# A driver may print the Verifying label right after the BEGIN marker.
+				current_lines.append(raw_line)
+				continue
 			if begin:
 				protocol = begin.group(1)
 				if current is not None:

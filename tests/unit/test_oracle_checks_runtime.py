@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
@@ -11,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from evaluator.oracles.checks import MinMatchingEntryCountCheck
+from evaluator.oracles.checks import CommandCheck, MinMatchingEntryCountCheck
 from evaluator.oracles.oracle_checks_runtime import (
 	DockerRuntimeCheckExecutor,
 	LocalRuntimeCheckExecutor,
@@ -35,6 +36,7 @@ class _FakeRuntimeBackend:
 
 	def __init__(self) -> None:
 		self.calls: list[dict[str, Any]] = []
+		self.stdin_texts: list[str | None] = []
 		self.exception: Exception | None = None
 		self.returncode = 0
 		self.stdout = "runtime stdout"
@@ -47,7 +49,9 @@ class _FakeRuntimeBackend:
 		cwd: str,
 		env: Mapping[str, str] | None,
 		timeout: float,
+		stdin_text: str | None = None,
 	) -> subprocess.CompletedProcess[str]:
+		self.stdin_texts.append(stdin_text)
 		self.calls.append(
 			{
 				"cmd": list(cmd),
@@ -72,6 +76,7 @@ def _recorded_runtime(
 	mode: RuntimeMode | str,
 	*,
 	saved_image: str | None = None,
+	saved_image_deleted: bool = False,
 	image: str | None = None,
 	workspace_mount: str | None = None,
 	user: str | None = None,
@@ -81,6 +86,7 @@ def _recorded_runtime(
 		runtime=SimpleNamespace(
 			mode=mode,
 			saved_image=saved_image,
+			saved_image_deleted=saved_image_deleted,
 			image=image,
 			workspace_mount=workspace_mount,
 			user=user,
@@ -96,6 +102,7 @@ def _oracle_context(
 	runtime_result: Any = None,
 	runtime_session: Any = None,
 	runtime_backend: Any = None,
+	host_docker: bool = False,
 ) -> Any:
 	"""Builds an oracle runtime context for executor unit tests."""
 	oracle_config = OracleConfig(
@@ -124,6 +131,7 @@ def _oracle_context(
 		output_dir=output_dir,
 		oracle_targets=oracle_config.targets,
 		oracle_phase_targets=oracle_config.phase_targets,
+		host_docker=host_docker,
 		runtime_result=runtime_result,
 		runtime_session=runtime_session,
 		runtime_backend=runtime_backend,
@@ -232,6 +240,25 @@ def test_recorded_docker_runtime_prefers_saved_image(
 	assert executor._image == "saved-image:latest"
 
 
+def test_recorded_docker_runtime_skips_a_deleted_saved_image(
+	tmp_path: Path,
+) -> None:
+	context = _oracle_context(
+		tmp_path,
+		runtime_result=_recorded_runtime(
+			RuntimeMode.DOCKER,
+			saved_image="saved-image:latest",
+			saved_image_deleted=True,
+			image="original-image:latest",
+		),
+	)
+
+	executor = build_oracle_runtime_registry(context).executor_for("task")
+
+	assert isinstance(executor, DockerRuntimeCheckExecutor)
+	assert executor._image == "original-image:latest"
+
+
 def test_recorded_docker_runtime_preserves_agent_workspace_mount(
 	tmp_path: Path,
 ) -> None:
@@ -269,6 +296,47 @@ def test_recorded_docker_runtime_preserves_agent_user_and_home(
 	assert isinstance(executor, DockerRuntimeCheckExecutor)
 	assert executor._user == "agent"
 	assert executor._home == "/home/agent"
+
+
+@pytest.mark.parametrize("host_docker", [True, False])
+def test_recorded_docker_runtime_mounts_docker_socket_only_when_task_needs_docker(
+	tmp_path: Path,
+	monkeypatch: pytest.MonkeyPatch,
+	host_docker: bool,
+) -> None:
+	calls: list[list[str]] = []
+
+	def fake_run(
+		cmd: Sequence[str],
+		**_kwargs: Any,
+	) -> subprocess.CompletedProcess[str]:
+		command = list(cmd)
+		calls.append(command)
+		stdout = "container-id\n" if command[:3] == ["docker", "run", "-d"] else ""
+		return subprocess.CompletedProcess(command, 0, stdout, "")
+
+	monkeypatch.setattr(subprocess, "run", fake_run)
+	context = _oracle_context(
+		tmp_path,
+		runtime_result=_recorded_runtime(
+			RuntimeMode.DOCKER,
+			saved_image="saved-image:latest",
+			workspace_mount="/repo",
+		),
+		host_docker=host_docker,
+	)
+
+	executor = build_oracle_runtime_registry(context).executor_for("task")
+	assert executor.path_exists(context.workspace_dir) is True
+
+	start_command = next(command for command in calls if command[:3] == ["docker", "run", "-d"])
+	volumes = [start_command[index + 1] for index, arg in enumerate(start_command) if arg == "-v"]
+	socket_mount = "/var/run/docker.sock:/var/run/docker.sock"
+	assert (socket_mount in volumes) is host_docker
+	assert f"{context.workspace_dir}:/repo" in volumes
+	assert start_command[-3:] == ["saved-image:latest", "sleep", "infinity"]
+
+	executor.close()
 
 
 def test_recorded_docker_runtime_without_image_raises(
@@ -333,6 +401,25 @@ def test_build_path_mounts_orders_nested_paths_first(
 	assert depths == sorted(depths, reverse=True)
 
 
+def test_a_missing_host_workspace_maps_to_the_copy_in_the_image(
+	tmp_path: Path,
+) -> None:
+	context = _oracle_context(tmp_path)
+	context.workspace_dir.rmdir()
+
+	mounts = build_path_mounts(context, workspace_runtime_root="/repo")
+	executor = DockerRuntimeCheckExecutor(
+		image="run-snapshots:test",
+		path_mounts=mounts,
+		default_cwd=context.workspace_dir,
+		runtime_cwd=PurePosixPath("/repo"),
+	)
+
+	assert executor.resolve_path(context.workspace_dir / "built.txt") == PurePosixPath(
+		"/repo/built.txt"
+	)
+
+
 def test_local_executor_merges_environment_overrides(
 	tmp_path: Path,
 	monkeypatch: pytest.MonkeyPatch,
@@ -360,6 +447,57 @@ def test_local_executor_merges_environment_overrides(
 	]
 	assert result.stderr == ""
 	assert result.timed_out is False
+
+
+def test_local_executor_writes_stdin_text_while_reading_output(tmp_path: Path) -> None:
+	# More than a pipe holds, so writing all of it before reading the output would block.
+	text = "x" * 300_000 + "\nend\n"
+	executor = LocalRuntimeCheckExecutor(default_cwd=tmp_path)
+
+	result = executor.run_process_capture(
+		cmd=(
+			sys.executable,
+			"-c",
+			"import shutil, sys; shutil.copyfileobj(sys.stdin.buffer, sys.stdout.buffer)",
+		),
+		cwd=None,
+		env=None,
+		timeout_seconds=10.0,
+		capture_limit_chars=len(text),
+		stdin_text=text,
+	)
+
+	assert result.returncode == 0
+	assert result.stdout == text
+	assert result.timed_out is False
+
+
+def test_command_check_reads_stdin_text(tmp_path: Path) -> None:
+	check = CommandCheck(
+		name="stdin",
+		cmd=(sys.executable, "-c", "import sys; print(sys.stdin.read().upper())"),
+		stdin_text="(exit)\n",
+		signature="(EXIT)",
+		timeout_seconds=10.0,
+	)
+
+	executor = LocalRuntimeCheckExecutor(default_cwd=tmp_path)
+
+	assert check.check(executor).ok
+	assert not dataclasses.replace(check, stdin_text=None).check(executor).ok
+
+
+def test_session_executor_passes_stdin_text_to_the_runtime(tmp_path: Path) -> None:
+	context = _oracle_context(tmp_path)
+	backend = _FakeRuntimeBackend()
+	executor = _session_executor(context, backend)
+
+	executor.run_process_capture(
+		cmd=("racket", "server.rkt"), cwd=None, env=None, timeout_seconds=3.0, stdin_text="(exit)\n"
+	)
+	executor.run_process_capture(cmd=("true",), cwd=None, env=None, timeout_seconds=3.0)
+
+	assert backend.stdin_texts == ["(exit)\n", None]
 
 
 def test_session_executor_translates_cwd_and_shell_command(
@@ -527,6 +665,41 @@ def test_docker_executor_starts_container_lazily_and_reuses_it(
 	executor.close()
 	container_removals = [command for command in calls if command[:3] == ["docker", "rm", "-f"]]
 	assert container_removals == [["docker", "rm", "-f", "container-id"]]
+
+
+def test_docker_executor_passes_stdin_text_to_docker_exec(
+	tmp_path: Path,
+	monkeypatch: pytest.MonkeyPatch,
+) -> None:
+	context = _oracle_context(tmp_path)
+	execs: list[tuple[list[str], str | None]] = []
+
+	def fake_run(cmd: Sequence[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+		command = list(cmd)
+		if command[:2] == ["docker", "exec"]:
+			execs.append((command, kwargs.get("input")))
+		stdout = "container-id\n" if command[:2] == ["docker", "run"] else ""
+		return subprocess.CompletedProcess(args=command, returncode=0, stdout=stdout, stderr="")
+
+	monkeypatch.setattr(subprocess, "run", fake_run)
+	executor = DockerRuntimeCheckExecutor(
+		image="oracle-image:latest",
+		path_mounts=build_path_mounts(context),
+		default_cwd=context.workspace_dir,
+	)
+
+	executor.run_process_capture(
+		cmd=("racket", "server.rkt"), cwd=None, env=None, timeout_seconds=3.0, stdin_text="(exit)\n"
+	)
+	executor.run_process_capture(cmd=("true",), cwd=None, env=None, timeout_seconds=3.0)
+
+	assert execs == [
+		(
+			["docker", "exec", "-w", "/workspace", "-i", "container-id", "racket", "server.rkt"],
+			"(exit)\n",
+		),
+		(["docker", "exec", "-w", "/workspace", "container-id", "true"], None),
+	]
 
 
 def test_docker_executor_restores_recorded_user_and_home(
