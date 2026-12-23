@@ -58,11 +58,14 @@ def require_saved_image(run_result: RunResult, run_dir: Path) -> str:
 	"""Returns the run's saved image after checking that Docker still has it.
 
 	Raises:
-		RescoreError: The run records no saved image, or Docker does not have it.
+		RescoreError: The run records no saved image, deleted it after the run, or Docker does not
+			have it.
 	"""
 	image = run_result.runtime.saved_image
 	if not image:
 		raise RescoreError(f"run {run_dir} records no saved image")
+	if run_result.runtime.saved_image_deleted:
+		raise RescoreError(f"the saved image {image} of run {run_dir} was deleted after the run")
 	try:
 		probe = subprocess.run(
 			["docker", "image", "inspect", "--format", "{{.Id}}", image],

@@ -15,7 +15,8 @@ required_evidence = [
 "`table1.txt` for stdout of scripts/wasm1.0-to-aarch64.py",
 "The generated `cdf-*.pdf` (Figure 4 output)", 
 "`cs_4_3_1.txt`, `cs_4_3_2.txt`, `cs_4_3_3.txt`, `cs_4_4_1.txt`, `cs_4_4_2.txt`, `cs_4_4_4.txt` (stdout of each case-study command)", 
-"`coverage_wasmtime.txt`, `coverage_rustc.txt` (stdout of rule-stats.py on the pre-saved CSVs)." 
+"`coverage_wasmtime.txt`, `coverage_rustc.txt` (stdout of rule-stats.py on the pre-saved CSVs).",
+"Tag the Crocus image you build or pull as `crocus` (for example `docker build -t crocus .` from the repo root, or `docker tag ghcr.io/avanhatt/crocus:0.1 crocus` after a pull).",
 ]
 
 [run.runtime]

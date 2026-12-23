@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-# Oracle 1, env_setup, checks the host side of the artifact, as in the asplos25_golf task.
+# Oracle 1, env_setup, checks the host side of the artifact.
 DOCKER_MIN_VERSION = (20, 10, 0)
 README_PATH = "README.md"
 DOCKERFILE_PATH = "Dockerfile"
@@ -11,9 +11,9 @@ REQUIRED_BINARIES = {
 	"z3": (4, 12, 2),
 	"cargo": (1, 72, 1),
 	"rustc": (1, 72, 1),
-	"python3": (3, 0, 0),
 }
-# Python packages the analysis scripts import.
+# The python3 that runs the analysis scripts, and the packages they import.
+PYTHON_MIN_VERSION = (3, 0, 0)
 REQUIRED_PY_MODULES = ("matplotlib", "tabulate")
 
 # Oracle 3, benchmark_prep, checks that the experiment inputs are present in the image. Paths are

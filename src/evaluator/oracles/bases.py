@@ -14,6 +14,7 @@ from constants import (
 	OraclePhaseName,
 )
 from models import (
+	ArtifactMode,
 	OracleInput,
 )
 
@@ -159,6 +160,7 @@ class _TaskOracleBase(_OraclePhaseBase):
 		# do not exist yet.
 		self._task_dir = Path(context.task_dir).expanduser().resolve(strict=False)
 		self._artifact_dir = Path(context.artifact_dir).expanduser().resolve(strict=False)
+		self._artifact_mode = context.artifact_mode
 		self._workspace_dir = Path(context.workspace_dir).expanduser().resolve(strict=False)
 		self._output_dir = Path(context.output_dir).expanduser().resolve(strict=False)
 		self._refs_dir = (self._task_dir / REFS_DIRNAME).expanduser().resolve(strict=False)
@@ -217,7 +219,21 @@ class _TaskOracleBase(_OraclePhaseBase):
 		return self._task_dir.joinpath(*parts) if parts else self._task_dir
 
 	def artifact_path(self, *parts: str | Path) -> Path:
-		"""Returns a host path relative to the artifact directory."""
+		"""Returns a host path relative to the task's local artifact directory.
+
+		Only tasks with artifact_mode "local" or "overlay" keep their artifact there. An upstream
+		task's artifact is checked out into the workspace instead.
+
+		Raises:
+			RuntimeError: If the task's artifact_mode is "upstream".
+		"""
+		if self._artifact_mode not in (ArtifactMode.LOCAL, ArtifactMode.OVERLAY):
+			raise RuntimeError(
+				f'artifact_path() needs artifact_mode = "local" or "overlay", but this task uses '
+				f'artifact_mode = "{self._artifact_mode.value}", so {self._artifact_dir} does not '
+				"hold its artifact. Use workspace_path() for the workspace on the host, or "
+				"runtime_path() for a path in the target that runs the check."
+			)
 		return self._artifact_dir.joinpath(*parts) if parts else self._artifact_dir
 
 	def workspace_path(self, *parts: str | Path) -> Path:
@@ -315,6 +331,7 @@ class _TaskOracleBase(_OraclePhaseBase):
 		env: Mapping[str, str] | None = None,
 		use_shell: bool = False,
 		signature: str | None = None,
+		stdin_text: str | None = None,
 		optional: bool = False,
 		target: str | None = None,
 	) -> BaseCheck:
@@ -328,6 +345,7 @@ class _TaskOracleBase(_OraclePhaseBase):
 			env={} if env is None else env,
 			use_shell=use_shell,
 			signature=signature,
+			stdin_text=stdin_text,
 		)
 		return self._check_for_target(check, target)
 

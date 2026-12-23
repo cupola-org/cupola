@@ -36,6 +36,9 @@ _ESCAPED = {"#": "#", "%": "%", "&": "&", "_": "_", " ": " ", "\\": " "}
 
 _SUMMARY_LINE = re.compile(r"^(.+?) (\S+): (\d+)$")
 
+# A reference cell is the value a table shows, or a list of the values it may show.
+ReferenceCell = str | list[str]
+
 
 def _group(text: str, start: int, open_char: str, close_char: str) -> tuple[str, int]:
 	"""Returns the contents of the balanced group at text[start] and the index after it."""
@@ -170,22 +173,27 @@ def _diff_rows(
 	return errors
 
 
+def _reference_key(row: Sequence[ReferenceCell], key_columns: int) -> tuple[str, ...]:
+	return tuple(cell if isinstance(cell, str) else cell[0] for cell in row[:key_columns])
+
+
 def _compare_cells(
 	observed: Sequence[Sequence[str]],
-	expected: Sequence[Sequence[str]],
+	expected: Sequence[Sequence[ReferenceCell]],
 	key_columns: int,
 ) -> tuple[int, int, list[str]]:
 	"""Counts the reference value cells the observed table reproduces.
 
 	Rows are matched by their label columns, so a missing row counts all of its cells as wrong. Rows
-	the reference lacks are reported but not counted.
+	the reference lacks are reported but not counted. A reference cell that is a list matches any of
+	its values.
 	"""
 	observed_by_key = {_row_key(row, key_columns): row for row in observed}
-	expected_keys = {_row_key(row, key_columns) for row in expected}
+	expected_keys = {_reference_key(row, key_columns) for row in expected}
 	matched = total = 0
 	errors: list[str] = []
 	for want in expected:
-		key = _row_key(want, key_columns)
+		key = _reference_key(want, key_columns)
 		values = want[key_columns:]
 		total += len(values)
 		got = observed_by_key.get(key)
@@ -195,12 +203,13 @@ def _compare_cells(
 		got_values = list(got[key_columns:])
 		for column, want_cell in enumerate(values):
 			got_cell = got_values[column] if column < len(got_values) else None
-			if got_cell == want_cell:
+			accepted = [want_cell] if isinstance(want_cell, str) else want_cell
+			if got_cell in accepted:
 				matched += 1
 			else:
 				errors.append(
 					f"row {_describe(key)}, column {key_columns + column + 1}: got {got_cell!r}, "
-					f"expected {want_cell!r}"
+					f"expected {' or '.join(repr(cell) for cell in accepted)}"
 				)
 	errors += [
 		f"unexpected row {_describe(key)}" for key in observed_by_key if key not in expected_keys
@@ -225,12 +234,13 @@ class LatexTableCheck(BaseCheck):
 
 	Cells are compared as the rounded strings the notebooks print, such as 9.2k, after their LaTeX
 	formatting is removed. Counts can shift with the toolchain that builds the dataset or the eBPF
-	programs, so a fraction of the value cells may differ. For example, a clean build of the BCC
-	version the task uses gives readahead no struct dependencies.
+	programs, so a fraction of the value cells may differ. Cells known to differ at the pinned
+	versions accept both values, for example a clean build of the BCC version the task uses gives
+	readahead no struct or field dependencies, which the saved outputs show.
 	"""
 
 	path: OraclePath
-	rows: Sequence[Sequence[str]]
+	rows: Sequence[Sequence[ReferenceCell]]
 	key_columns: int
 	min_match_fraction: float
 
@@ -434,8 +444,7 @@ class SrcTableProvenanceCheck(BaseCheck):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ProgramReportsCheck(BaseCheck):
-	"""Pass only if output/report has one report per analyzed program and Table 7 lists only those.
-	"""
+	"""Pass only if output/report has a report per analyzed program and Table 7 lists only those."""
 
 	report_dir: OraclePath
 	programs: Sequence[str]
@@ -459,5 +468,53 @@ class ProgramReportsCheck(BaseCheck):
 		if errors:
 			return CheckResult.failure("; ".join(errors))
 		return CheckResult.success(
-			f"{len(self.programs)} program reports present, covering all {len(rows)} bcc.tex rows"
+			f"{len(found)} program reports found, covering all {len(self.programs)} reference "
+			f"programs and all {len(rows)} bcc.tex rows"
+		)
+
+
+def _is_count(cell: str) -> bool:
+	"""Returns whether a bcc.tex cell shows a dependency count, which a dash or blank does not."""
+	return cell not in ("", "-", "0")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SummaryTableProvenanceCheck(BaseCheck):
+	"""Pass only if the program counts of Table 8, summary.tex, agree with Table 7, bcc.tex.
+
+	Each summary.tex row with a kind, such as Func / F, counts the programs that have that kind of
+	dependency, and bcc.tex has one value column per such row in the same order. So each count must
+	equal the number of bcc.tex rows with a value in its column. The totals count distinct
+	dependencies, which bcc.tex does not show, so they are not compared.
+	"""
+
+	path: OraclePath
+	bcc_path: OraclePath
+
+	def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
+		"""Recounts the programs of each summary.tex row from bcc.tex and compares the counts."""
+		try:
+			summary = [row for row in _read_table(self.path, executor) if row[1:2] != [""]]
+			programs = _read_table(self.bcc_path, executor)
+		except (OSError, UnicodeError, ValueError) as exc:
+			return CheckResult.failure(f"failed to read Tables 7 and 8: {exc}")
+
+		widths = {len(row) - 1 for row in programs}
+		if widths != {len(summary)}:
+			return CheckResult.failure(
+				f"bcc.tex has {sorted(widths)} value columns, expected one per summary.tex row "
+				f"({len(summary)})"
+			)
+		errors: list[str] = []
+		for column, row in enumerate(summary, start=1):
+			expected = str(sum(_is_count(program[column]) for program in programs))
+			got = row[2] if len(row) > 2 else None
+			if got != expected:
+				errors.append(f"row {_describe(tuple(row[:2]))}: {got!r} != {expected!r}")
+		if errors:
+			return CheckResult.failure(
+				f"summary.tex program counts disagree with bcc.tex: {_first_lines(errors)}"
+			)
+		return CheckResult.success(
+			f"all {len(summary)} summary.tex program counts match the {len(programs)} bcc.tex rows"
 		)

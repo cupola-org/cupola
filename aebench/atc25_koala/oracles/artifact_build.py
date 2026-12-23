@@ -4,10 +4,17 @@ from collections.abc import Sequence
 
 from evaluator.oracles import TaskOracleArtifactBuildBase, PathKind
 from evaluator.oracles.reporting import BaseCheck
+from evaluator.oracles.tool_lookup import (
+	ToolFinder,
+	python_probe,
+	tool_command_check,
+	tool_version_check,
+)
 
 from .consts import (
 	PRESENCE_ALTERNATIVES,
 	PRESENCE_BINARIES,
+	PYTHON_MIN_VERSION,
 	REQUIRED_BINARIES,
 	REQUIRED_PY_MODULES,
 	TIME_BINARY_PATH,
@@ -21,10 +28,17 @@ class OracleArtifactBuild(TaskOracleArtifactBuildBase):
 		"""Returns the checks on the tools and Python modules in the koala image.
 
 		Tools in REQUIRED_BINARIES must meet a minimum version, and tools in PRESENCE_BINARIES and
-		PRESENCE_ALTERNATIVES must be on PATH. GNU time must exist at TIME_BINARY_PATH, and python3
-		must import every module in REQUIRED_PY_MODULES.
+		PRESENCE_ALTERNATIVES must be on PATH. GNU time must exist at TIME_BINARY_PATH, and
+		python3 must import every module in REQUIRED_PY_MODULES. The Python checks use the first
+		python3 in the image in which all of them import, on PATH or in a venv, as tool_lookup
+		describes.
 		"""
 		checks: list[BaseCheck] = []
+		python = ToolFinder(
+			"python3",
+			workspace=self.runtime_path(),
+			probe=python_probe(REQUIRED_PY_MODULES, min_version=PYTHON_MIN_VERSION[:2]),
+		)
 
 		# Tools with a clean --version output must meet a minimum version.
 		for binary, version in REQUIRED_BINARIES.items():
@@ -35,6 +49,14 @@ class OracleArtifactBuild(TaskOracleArtifactBuildBase):
 					min_version=version,
 				)
 			)
+		checks.append(
+			tool_version_check(
+				name="python3_version",
+				finder=python,
+				args=("--version",),
+				min_version=PYTHON_MIN_VERSION,
+			)
+		)
 
 		# Tools checked for presence only. command -v succeeds only if the tool is on PATH.
 		for binary in PRESENCE_BINARIES:
@@ -72,8 +94,9 @@ class OracleArtifactBuild(TaskOracleArtifactBuildBase):
 		# Python analysis, ml, and weather dependencies import cleanly.
 		modules = ", ".join(REQUIRED_PY_MODULES)
 		checks.append(
-			self.command_check(
+			tool_command_check(
 				name="python_deps_importable",
+				finder=python,
 				cmd=("python3", "-c", f"import {modules}"),
 				timeout_seconds=120.0,
 			)

@@ -9,8 +9,9 @@ clone or copy source
   -> start local/Docker runtime
   -> run CLI harness under GNU timeout
   -> stop and commit the agent container
-  -> run the four-phase oracle
+  -> run the oracle's four phases
   -> clean runtime credentials and temporary resources
+  -> record what the run left on the host Docker daemon, if the task uses it
 ```
 
 ## Workspace
@@ -26,50 +27,79 @@ the workspace. A task that uses Docker sees the workspace at this host path, so
 none of these names the task or the benchmark.
 
 A git source is cloned from the host git cache. The clone would point at the
-cache, whose path names the benchmark, so Cupola then sets `origin` to the
+cache, whose path names the benchmark. Cupola therefore sets `origin` to the
 task's upstream URL (without any credentials in it), empties the reflogs (each
 entry says `clone: from <cache>`), and copies in any objects the cache borrows
 through an alternates file. Commits, branches and `origin/*` refs are kept.
 
+With `--cleanup-workspace`, Cupola deletes the run's directory after the run.
+An artifact's own containers can leave files owned by root in it, which Cupola
+then deletes as root, from a short-lived container of the run's image that
+mounts only that directory, or else with `sudo -n`. If both fail, the directory
+stays and a warning names it.
+
 ## Agent runtime
 
-`LocalRuntime` executes commands directly in the prepared workspace. The agent
-CLIs disable interactive permission checks, so local mode requires
-`--allow-unsafe-local`. Run it only on a disposable Chameleon instance. Local
-mode provides no process isolation and uses the current user's home directory
-and the CLI versions installed on the instance. Docker mode uses the versions
-pinned in the Cupola image.
+`LocalRuntime` runs commands directly in the prepared workspace, with no
+process isolation, the current user's home directory and the CLI versions
+installed on the machine (Docker mode uses the versions that the Cupola image
+installs). Its commands, like the oracle's checks on the host, get your
+environment without Cupola's own virtual environment (`VIRTUAL_ENV`, the
+variables `uv run` sets and the environment's `bin` directory in `PATH`), so
+`python3` resolves as it would in your shell. Since the agent CLIs run without
+interactive permission checks, local mode requires `--allow-unsafe-local`, and
+you should use it only on a disposable Chameleon instance.
 
-`DockerRuntime` mounts the artifact workspace and a temporary credential directory
-in `agent-env:latest`. The agent uses `/home/agent` as its home directory so
-dependencies installed during the run remain available to the task oracle. If the artifact uses Docker, Cupola
-also mounts the host Docker socket. It uses the absolute host workspace path so
-Docker can resolve bind mounts created by the artifact. This mode requires
-`--allow-host-docker` and a disposable Chameleon instance.
+`DockerRuntime` starts a container from `agent-env:latest` with the artifact
+workspace mounted at `/repo` and the temporary support directory at
+`/run/agent`. The agent's home directory is `/home/agent`, so the dependencies
+it installs during the run are still there for the task's oracle. If the
+artifact itself uses Docker (`artifact_requirements.docker = true`), Cupola also
+mounts the host Docker socket and mounts the workspace at its absolute host
+path, so Docker can resolve the bind mounts that the artifact creates. The
+oracle's check container, which starts from the run's saved image, gets the
+same socket, so the oracle can check what the agent did with the daemon. Such a
+run needs `--allow-host-docker` and, again, a disposable Chameleon instance.
 
-Nothing the agent can see names the benchmark or the task: the mounts
+Nothing the agent can see names the benchmark or the task, including the mounts
 (`/run/agent`, `/run/cmd`, `/run/agent-hooks`), the variables `agent.sh` reads
-(`AGENT_*`, which the entry script un-exports before the CLI starts), and,
-through the host Docker socket, the container (`run-<random>`), snapshot image
-(`run-snapshots:<random>`) and oracle check container (`check-<time>`) names.
+(`AGENT_*`, which the entry script removes from the environment before the CLI
+starts), and, through the host Docker socket, the container (`run-<random>`),
+snapshot image (`run-snapshots:<random>`) and oracle check container
+(`check-<time>`) names.
 
-`run.runtime.timeout_ms` sets the agent time limit. GNU `timeout` sends `TERM`
-when the limit expires and `KILL` 30 seconds later. Cupola combines stdout and
-stderr, adds a UTC timestamp to each line, and writes the result to
-`runner_output.log`.
+The containers that the agent starts and the images that it builds through the
+host Docker socket outlive its own container. Cupola therefore lists the host
+daemon's containers and images right before the agent starts and again after
+the oracle, which may still need them, and records the new ones in
+`host_docker_leftovers.json` in the run directory, with their counts in
+`result.jsonl` and the report. Cupola's own containers and images, those named
+above and the eBPF recorder's container (`trace-<number>`) and image, are left
+out, and at the end of the run Cupola prints a warning that names the rest with
+the command that removes them. With `--cleanup-host-docker`, Cupola removes
+them itself after the oracle, the containers with `docker rm -f` and then the
+images with `docker rmi`, and records a removal that fails without failing the
+run. It does not remove them by default, since another run on the same daemon
+can create containers and images in the same time, and those would be removed
+too.
+
+`run.runtime.timeout_ms` sets the agent's time limit, after which GNU `timeout`
+sends `TERM` and, 30 seconds later, `KILL`. Cupola writes the agent's stdout and
+stderr, combined and with a UTC timestamp on each line, to `runner_output.log`.
 
 ## Monitors
 
 A monitor records what the agent does during a run into the run's monitor
 directory, and never reads another monitor's files. Each one subclasses
 `Monitor` (`src/runtime/monitors/base.py`). The task runner chooses the active
-monitors from the run's options (`_select_monitors`): command monitoring turns
-on the shell monitor (`monitors/cush/monitor.py`, with workdir
-snapshots if asked for), then the eBPF file-events monitor
-(`monitors/ebpf/monitor.py`, its mode set by `--file-events`), then the
-workspace monitor (`monitors/workspace/monitor.py`), which records what the run
-left behind: the tracked files, the final workspace and the container's changed
-system files. It drives them in that order, one step at a time:
+monitors from the run's options (`_select_monitors`). Command monitoring turns
+on the shell monitor (`monitors/cush/monitor.py`, with workdir snapshots if
+asked for). Then, it turns on the eBPF file-events monitor
+(`monitors/ebpf/monitor.py`, its mode set by `--file-events`). Next, it turns on
+the workspace monitor (`monitors/workspace/monitor.py`), which records what the
+run left behind (the tracked files, the final workspace and the container's
+changed system files). The task runner drives them in that order, one step at a
+time.
 
 | Step | When | On failure |
 | --- | --- | --- |
@@ -92,8 +122,9 @@ same field), select it in `_select_monitors`, document its record in
 
 ## Command monitoring
 
-`cupola task monitor` runs the same pipeline and additionally records every
-shell the agent starts. It adds these steps:
+`cupola task monitor` (or `cupola task run --trajectory-audit`) runs the same
+steps as `cupola task run` and also records every shell the agent starts, which
+adds these steps:
 
 ```text
 start the broker on a per-run unix socket   (before the container exists)
@@ -104,33 +135,43 @@ start the broker on a per-run unix socket   (before the container exists)
   -> stop the broker   (before the container stops)
 ```
 
-This is the shell monitor, in `src/runtime/monitors/cush/`: `recorder.py`
-runs on the host and starts the broker (`broker.py`), and `shell monitor/` is the
-`cush` crate that the agent image builds.
+These steps belong to the shell monitor in `src/runtime/monitors/cush/`, where
+`recorder.py` runs on the host and starts the broker (`broker.py`), and `bin/`
+is the `cush` crate that the agent image builds. cush is in the image for every
+run but replaces `/bin/bash` only when a run monitors commands, so monitored and
+unmonitored runs use the same image. The broker runs on the host, and the container sees only
+its socket directory, never the trace.
 
-The shell monitor ships in the image but dormant, so `cupola task run` is unaffected
-and both commands use the same image. The broker runs on the host: only the
-socket directory is exposed to the container, and the trace is never mounted.
-
-Ordering is deliberate. The broker binds before the container starts, so no
-shell can reach a socket that is not yet listening. The probe runs as the
-unprivileged `agent` user before the agent does, because the shell monitor fails open by
-design: without it, a wrong socket mode or a missing mount produces a run that
-looks completely normal with an empty trace. The broker is stopped before the
-container is, so no command is left in flight against a socket that is going
+The order of these steps matters. The broker binds its socket before the
+container starts, so no shell can reach a socket that is not yet listening. The
+probe runs as the unprivileged `agent` user before the agent does, because cush
+fails open: without the probe, a wrong socket mode or a missing mount would give
+a run that looks normal but has an empty trace. The broker stops before the
+container does, so no command is left in flight against a socket that is going
 away.
 
-The shell monitor is not removed before the snapshot is committed. It does not need to
-be: with no socket mounted -- which is the situation in the container the
-oracle starts from that snapshot -- the shell monitor execs the preserved real shell
-and passes output and exit status through untouched.
+cush stays in place when the snapshot is committed, which does no harm. With no
+socket mounted (as in the container that the oracle starts from that snapshot),
+it execs the preserved real shell and passes its output and exit status through
+unchanged.
 
-Monitoring requires `runtime.mode = "docker"`. If the shell monitor cannot be installed
-or the probe fails, the run errors out rather than continuing unmonitored.
+cush passes the command's output to the agent through pipes of its own, so it
+can record that output, and it returns as soon as the real shell exits, as bash
+would. A job that the command leaves running, as in `make && nohup ./run.sh &`,
+inherits those pipes and can hold them open long after the shell has exited, so
+cush reads them for only 200 ms more, records what it read and names the streams
+still held in the record's `held_open`. A detached process then forwards what
+the job writes later to the agent, so the job never writes into a closed pipe.
+
+Command monitoring requires `runtime.mode = "docker"`, and if cush cannot be
+installed or the probe fails, the run stops with an error.
 
 ### What the trace contains
 
-`<task-runs-dir>/<task>/monitor/<run-token>/`:
+The trace is in `<task-runs-dir>/<task>/monitor/<run-token>/`, beside the
+run's output directory, which is why `RunResult.command_monitor` holds the
+token that links a run to its trace. The shell monitor writes the following
+files.
 
 - `commands.jsonl`: one record per shell invocation, with argv, cwd, exit
   status, duration, and the names (never the values) of environment variables
@@ -138,10 +179,9 @@ or the probe fails, the run errors out rather than continuing unmonitored.
 - `broker.log`: the broker's own output
 - `trace_meta.json`, and `workdir_snapshots.jsonl` with workdir snapshots
 
+The eBPF and workspace monitors write their records (e.g.,
+`file_events.raw.tsv` and `final.diff`) to the same directory, and
 [records.md](records.md) documents the fields of each record.
-
-The trace sits beside the run output directories rather than inside one, so
-`RunResult.command_monitor` carries the token that links a run to its trace.
 
 ### Workdir snapshots
 
@@ -163,13 +203,14 @@ workspace = btrfs subvolume <btrfs root>/<rand>/<repository>
 
 Workdir snapshots are a feature of the shell monitor: Claude Code's
 PreToolUse hook asks the command broker for each snapshot over the command
-socket. Each snapshot is therefore tied to the tool call that follows it, and
+socket. Each snapshot therefore is tied to the tool call that follows it, and
 comparing it with the next one shows that call's side effects, including those
 of the commands it ran.
 
-- The snapshot request shares the shell monitor's socket; the broker dispatches each
-  connection on its first frame. The hook sends the tool call's metadata only,
-  never its input; the broker records the request as it arrives.
+- The snapshot request shares the command socket with cush, and the broker
+  tells the two kinds of connection apart by their first frame. The hook sends
+  only the tool call's metadata, never its input, and the broker records each
+  request as it arrives.
 - One worker thread takes the snapshots from a queue, so they are serialized
   and numbered in the order taken, while the event loop keeps serving shells.
   Each snapshot is written to `workdir_snapshots.jsonl` in the trace before
@@ -186,65 +227,78 @@ of the commands it ran.
   tool call (Claude Code 2.1.295 or later; older versions ignore it and let
   the call run).
 - Snapshots use the btrfs ioctls directly (`runtime/btrfs.py`), unprivileged.
-- Only calls Claude makes are snapshotted: a `make -j` tool call gets one
-  snapshot, not one per shell `make` starts. Processes the agent leaves running
-  after it exits can still write after the final snapshot.
+- Only tool calls get snapshots, so a `make -j` tool call gets one snapshot
+  however many shells `make` starts, and processes that the agent leaves
+  running after it exits can still write after the final snapshot.
 
 ### Coverage limits
 
-Read the trace as a record of shell invocations, not of every command:
+The trace has one record per shell invocation, so it can miss commands. For
+example, `bash -c 'a & b'` gets parsed by bash itself and appears as a single
+record. Likewise, an agent CLI that reuses one long-lived shell for a whole
+session produces correspondingly few records. `/bin/sh` is dash and is not
+wrapped, so `sh -c` and most `make` recipe lines do not appear in
+`commands.jsonl`. Neither do commands in nested containers, since a task with
+`artifact_requirements.docker = true` can start its own containers, which have
+neither cush nor the socket.
 
-- **One record per shell, not per command.** `bash -c 'a & b'` is parsed by
-  bash itself and appears as a single record. An agent CLI that reuses one
-  long-lived shell for a whole session produces correspondingly few records.
-- **`/bin/sh` is dash and is not wrapped**, so `sh -c` and most `make` recipe
-  lines are invisible.
-- **Nested containers are invisible.** A task with
-  `artifact_requirements.docker = true` can start its own containers, which
-  have neither the shell monitor nor the socket.
-- **The agent can defeat it.** It runs with passwordless sudo and could put
-  the original bash back itself, or delete the preserved copy -- which would
-  leave the snapshot without a working shell. Nothing currently checks for
-  this.
-- **The broker's file-snapshot probe walks the workspace** before and after
-  every command. On a large artifact tree it reports `skipped` after spending
-  its budget, so treat its absence as normal.
+Output that a background job writes more than 200 ms after its shell exits
+reaches the agent but not the trace, and `held_open` in the record says which
+streams it could have arrived on. The process that forwards it is a second
+`cush`, which an outer shell monitor that is a subreaper can list among its
+orphans.
+
+The agent can also defeat the monitor, as it runs with passwordless sudo and
+could put the original bash back itself or delete the preserved copy (which
+would leave the snapshot without a working shell). Nothing checks for this yet.
+Finally, the broker's probe that snapshots files lists the workspace after
+commands end, off the path of the shells, and credits each shell with the
+changes whose ctime falls between its start and end (see
+[commands.jsonl](records.md#commandsjsonl)). The time a listing may take grows
+with the workspace, and when it runs out, or the workspace holds more than
+300,000 untracked files, the tracked files are still compared and only the
+untracked part is missing, which is normal on a large artifact tree.
 
 ## Oracle scoring
 
-For Docker runs, Cupola stops the agent container and commits its filesystem changes when `commit_before_oracle = true`. It then passes the committed image and host workspace to the oracle runtime registry. The `task` oracle target starts from the committed image. It does not share the agent process tree. Local targets and targets defined in `task.toml` use the evaluator target registry.
+For Docker runs with `commit_before_oracle = true` (the default, under
+`[run.runtime]`), Cupola stops the agent's container and commits its filesystem
+changes to an image. The oracle's `task` target then starts its checks in a new
+container from that image, with the host workspace mounted, so they do not share
+the agent's process tree. Meanwhile, a `local` target runs its checks on the
+host and a `docker_image` target defined in `task.toml` starts from the image it
+names.
 
 The workspace is a bind mount, so `docker commit` leaves it out of the image. By default (`include_workspace_in_snapshot = true` under `[run.runtime]`), Cupola also copies the host workspace into the committed image at the workspace mount path, before the oracle runs, so the image can be reopened later without the host directory: `docker run --rm -it --entrypoint bash <saved image>`. The oracle still mounts the host workspace over that copy, so what it sees is unchanged. The copy costs one full write of the workspace into Docker's storage. If it fails, or if the image declares a volume at, above or inside the workspace path (Docker would leave those files out), the run keeps the snapshot without the workspace and logs a warning.
 
 If `docker commit` itself fails or times out, Cupola keeps the stopped agent container and prints its ID with the commands to retry the commit and to remove the container afterwards. It also keeps the host workspace, even with `--cleanup-workspace`, because the container does not hold the bind-mounted workspace.
 
-The oracle still runs after the agent exits with a nonzero status or reaches its time limit. The agent result records that status. The oracle scores the evidence in the final workspace.
+The oracle runs even when the agent exits with a nonzero status or reaches its time limit, and scores the evidence in the final workspace. Meanwhile, the agent result records that status, so the task's status is `error`, whatever the score.
 
 ## Credentials
 
-Cupola creates a temporary support directory for each run outside the artifact
-workspace. It copies the selected subscription credential into this directory
-with file mode `0600`. Docker runs mount the directory into the agent container
-at `/run/agent`.
-Cupola deletes the directory after the agent exits and before it saves the
-container image. The original credential remains unchanged. The agent can read
-the copied credential and can run commands without approval. Use a credential
-that you can revoke and a disposable Chameleon instance.
+For each run, Cupola creates a temporary support directory outside the artifact
+workspace and copies the selected subscription credential into it with file mode
+`0600`. Docker runs mount the directory into the agent container at
+`/run/agent`. Cupola deletes the directory after the agent exits and before it
+saves the container image, and leaves the original credential unchanged. Since
+the agent can read the copied credential and runs commands without approval, use
+a credential that you can revoke, on a disposable Chameleon instance.
 
 ## Outputs
 
-The task output directory includes:
+The task output directory includes the following files.
 
 - `runner_output.log`: timestamped harness stdout and stderr
 - `run_prompt_<task>.md`: exact prompt
 - `result.jsonl`: runtime result
-- `oracle_result.json`: four-phase score
+- `oracle_result.json`: the score of the four phases
 - `task_result.json`: combined task result
 - `<task>_report.md`: run report
 
 [Log files generated by Cupola](records.md#log-files-generated-by-cupola) describes each of these files and their fields.
 
-For `cupola task monitor`, the command trace is written to
-`<task-runs-dir>/<task>/monitor/<run-token>/` instead, outside the run output
-directory. `RunResult.command_monitor` records the token and the resolved
-path.
+When a run monitors commands, its trace goes to
+`<task-runs-dir>/<task>/monitor/<run-token>/` instead, outside the run's
+output directory, and `RunResult.command_monitor` records the token
+(`run_token`) and the resolved path (`trace_path`).

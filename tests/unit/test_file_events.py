@@ -1,6 +1,7 @@
 """Tests that recorded file events are parsed and linked to the command that caused them,
 and that the recorder image and command are built from the packaged assets."""
 
+import os
 import re
 import shutil
 import subprocess
@@ -56,6 +57,27 @@ def test_the_recorder_runs_privileged_next_to_the_traced_container() -> None:
 	clock, mode = file_events.header_lines("filtered", 7).splitlines()
 	assert clock.startswith("clock\t") and len(clock.split("\t")) == 3
 	assert mode == "mode\tfiltered\t7"
+
+
+def test_the_recorder_raises_the_ring_buffer_above_the_bpftrace_default() -> None:
+	# bpftrace 0.25 sizes the ring buffer at most 16 MiB, and a run lost 2678 events with it.
+	run = file_events.recorder_command(42, "ebpf-recorder:x", "filtered", 7)
+	setting = run[run.index("-e") + 1]
+	pages = file_events.ring_buffer_pages()
+	assert setting == f"BPFTRACE_PERF_RB_PAGES={pages}"
+	assert run.index("-e") < run.index("ebpf-recorder:x")
+	assert pages * os.sysconf("SC_PAGE_SIZE") == file_events.RING_BUFFER_BYTES
+	assert file_events.RING_BUFFER_BYTES == 64 * 1024 * 1024
+	# The kernel needs a power of two, and a larger page size keeps the same bytes.
+	for page_size in (4096, 16384, 65536):
+		pages = file_events.ring_buffer_pages(page_size)
+		assert pages & (pages - 1) == 0 and pages * page_size == file_events.RING_BUFFER_BYTES
+
+
+def test_the_recorder_image_has_the_bpftrace_that_reads_the_ring_buffer_setting() -> None:
+	# Older bpftrace counted perf_rb_pages per CPU, so a new base image needs the setting checked.
+	dockerfile = (file_events.ASSETS_DIR / "Dockerfile").read_text(encoding="utf-8")
+	assert "\nFROM ubuntu:26.04\n" in dockerfile
 
 
 def test_the_assets_are_shipped_next_to_the_module() -> None:

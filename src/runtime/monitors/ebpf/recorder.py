@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import signal
 import subprocess
 import threading
@@ -36,6 +37,11 @@ DOCKER_TIMEOUT_SECONDS = 60.0
 # How many distinct process, file and mode keys the filtered recorder remembers. Past this, repeats
 # are printed again. Kept below the script's max_map_keys.
 MAP_CAP = 500_000
+
+# The ring buffer between the probes and bpftrace. bpftrace 0.25 sizes it from free memory, at
+# most 16 MiB, which dropped events in bursts. Four times that holds longer bursts and stays small
+# next to a host that runs agent containers. bpftrace drops and counts events that do not fit.
+RING_BUFFER_BYTES = 64 * 1024 * 1024
 
 # Raw line kinds of a file open or a program run. The other kinds are fork and clock.
 FILE_KINDS = ("open_write", "open_read", "open_exec")
@@ -119,12 +125,26 @@ def recorder_name(cgroup: int) -> str:
 	return f"trace-{cgroup}"
 
 
+def ring_buffer_pages(page_size: int | None = None) -> int:
+	"""The ring buffer size in pages, a power of two as the kernel requires.
+
+	The recorder shares the host kernel, so the host's page size is the one bpftrace uses.
+	"""
+	size = page_size or os.sysconf("SC_PAGE_SIZE")
+	return max(1, RING_BUFFER_BYTES // size)
+
+
 def recorder_command(cgroup: int, image: str, mode: str, map_cap: int) -> list[str]:
-	"""The docker run command for the recorder. tracefs is mounted for the tracepoints."""
+	"""The docker run command for the recorder. tracefs is mounted for the tracepoints.
+
+	BPFTRACE_PERF_RB_PAGES sets the ring buffer size in pages, which bpftrace 0.25 reads from the
+	environment as the perf_rb_pages config.
+	"""
 	return [
 		*("docker", "run", "--rm", "--name", recorder_name(cgroup)),
 		*("--privileged", "--pid=host"),
 		*("-v", "/sys/kernel/tracing:/sys/kernel/tracing"),
+		*("-e", f"BPFTRACE_PERF_RB_PAGES={ring_buffer_pages()}"),
 		*(image, str(cgroup), mode, str(map_cap)),
 	]
 

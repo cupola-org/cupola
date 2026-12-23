@@ -486,7 +486,7 @@ def test_tab_completes_commands_options_and_their_values(
 	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
 	monkeypatch.chdir(tmp_path)
-	tasks = {"osdi24_kondo": {"path": "aebench/osdi24_kondo"}, "osdi24_anvil": {"path": "x"}}
+	tasks = {"osdi24_kondo": {"path": "aebench/osdi24_kondo"}, "osdi24_eet": {"path": "x"}}
 	(tmp_path / "tasks.json").write_text(json.dumps({"tasks": tasks}), encoding="utf-8")
 	runs = tmp_path / "runs"
 
@@ -499,7 +499,7 @@ def test_tab_completes_commands_options_and_their_values(
 	assert tab("task mon") == "task monitor "
 	assert console.complete("task run osdi24_", runs) == (
 		"task run osdi24_",
-		["osdi24_anvil", "osdi24_kondo"],
+		["osdi24_eet", "osdi24_kondo"],
 	)
 	assert tab("task run osdi24_k") == "task run osdi24_kondo "
 	assert tab("task monitor osdi24_kondo --file-e") == "task monitor osdi24_kondo --file-events "

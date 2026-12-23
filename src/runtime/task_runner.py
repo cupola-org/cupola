@@ -18,13 +18,14 @@ from pathlib import Path
 from typing import cast
 
 from config import AppState
-from constants import RUN_METADATA_BASENAME, SUMMARY_BASENAME_TEMPLATE
-from evaluator import artifact_dir_for
+from constants import HOST_DOCKER_LEFTOVERS_BASENAME, RUN_METADATA_BASENAME
+from evaluator import artifact_dir_for, has_local_artifact
 from evaluator.loader import load_task_spec
 from evaluator.oracles.discovery import discover_oracle_classes
 from models import (
 	AgentResult,
 	CommandMonitorInfo,
+	HostDockerInfo,
 	OracleFailureMode,
 	OracleResult,
 	OracleStatus,
@@ -38,7 +39,7 @@ from models import (
 	TaskRunResult,
 	TaskStatus,
 )
-from prompting import build_prompt_bundle
+from prompting import build_prompt_bundle, joined_prompt
 from sources import prepare_workspace
 from task_loader import compose_task_text, read_instruction_text
 from trace_viewer.exporter import environment_secrets
@@ -48,14 +49,17 @@ from utils import process_start, safe_name
 
 from .agent_runner import (
 	RUNTIME_SUPPORT_DIR,
+	agent_exit_error,
 	check_agent_requirements,
 	clear_agent_support_dir,
 	prepare_agent_runtime,
 	prepare_agent_support_dir,
+	prompt_for_agent,
 	run_agent,
 )
 from .agents import AgentConfigError, AgentDefinition, load_agent, resolve_secrets
-from .backend import BenchRuntime, get_runtime
+from .backend import BenchRuntime, DockerRuntime, get_runtime
+from .host_docker import DaemonListing, list_daemon, record_leftovers
 from .monitors.base import AgentSetup, Monitor
 from .monitors.cush.monitor import ShellMonitor
 from .monitors.cush.recorder import WorkdirSnapshotTarget
@@ -65,7 +69,6 @@ from .oracle_runner import DirectOracleRunner
 from .reporting import (
 	append_run_result,
 	monitor_trace_dir,
-	read_agent_summary,
 	run_paths_for,
 	task_output_dir,
 	write_prompt_file,
@@ -79,6 +82,7 @@ from .workspace import (
 	TOOL_HOOKS_DIRNAME,
 	cleanup_workspace,
 	create_workspace,
+	remove_prepared_paths,
 )
 
 logger = logging.getLogger(__name__)
@@ -106,7 +110,11 @@ class _TaskRunner:
 
 		self.workspace_root: Path | None = None
 		self.workspace: Path | None = None
+		# The run.prepare.remove paths deleted from the workspace before the agent starts.
+		self.removed_before_run: list[str] = []
 		self.agent_support_dir: Path | None = None
+		# The agent's home directory as the agent sees it, /home/agent in its container.
+		self.agent_home: str | None = None
 		self.runtime: BenchRuntime | None = None
 		self.session: RunSession | None = None
 		# The active monitors, in the order they are driven. See _select_monitors.
@@ -115,6 +123,8 @@ class _TaskRunner:
 		self.monitor_dir: Path | None = None
 		self.monitor_info: CommandMonitorInfo | None = None
 		self.task_context = ""
+		# The host Docker daemon before the agent started, for a task that gives it the socket.
+		self.host_docker_before: DaemonListing | None = None
 
 		self.error: str | None = None
 		self.interrupted: KeyboardInterrupt | SystemExit | None = None
@@ -223,6 +233,9 @@ class _TaskRunner:
 				self.task_root / "task.toml",
 				self.workspace_root,
 			)
+			self.removed_before_run = remove_prepared_paths(
+				self.workspace, self.run_config.prepare.remove
+			)
 			self.agent_support_dir = prepare_agent_support_dir(
 				self.agent_definition,
 				self.workspace_root.parent,
@@ -247,6 +260,7 @@ class _TaskRunner:
 				if self.run_config.runtime.mode == RuntimeMode.LOCAL
 				else "/home/agent"
 			)
+			self.agent_home = runtime_agent_home
 
 			prompt_append = (
 				self.options.prompt_append
@@ -275,9 +289,15 @@ class _TaskRunner:
 					),
 				)
 			)
-			write_prompt_file(self.paths.prompt_path, prompt)
+			write_prompt_file(
+				self.paths.prompt_path,
+				prompt_for_agent(self.agent_definition, joined_prompt(prompt)),
+			)
+			# The profile the prompt was built from, such as artifact-eval-docker-v1 for a docker run
+			# that asked for artifact-eval-v1, so the run records what the agent was given.
+			self.prompt_profile = prompt.profile
 
-			image = self.run_config.runtime.image or self.context.settings.default_docker_image
+			image = self._run_image()
 			self.runtime = get_runtime(
 				self.run_config.runtime.mode,
 				image=image,
@@ -289,10 +309,6 @@ class _TaskRunner:
 			self._write_run_metadata(image)
 			socket_mount = self.agent_setup.socket_mount
 			hooks_mount = self.agent_setup.tool_hooks_mount
-
-			summary_path = self.workspace / SUMMARY_BASENAME_TEMPLATE.format(
-				safe_id=safe_name(self.task.id)
-			)
 
 			self.session = RunSession(
 				run_spec=self.run_config,
@@ -311,7 +327,8 @@ class _TaskRunner:
 				runtime_agent_home=runtime_agent_home,
 				output_dir=self.output_dir,
 				run_paths=self.paths,
-				summary_path=summary_path,
+				# The report holds the agent's summary, its last message.
+				summary_path=self.paths.report_path,
 				runtime_backend=self.runtime,
 				host_command_socket_dir=None if socket_mount is None else socket_mount[0],
 				runtime_command_socket_dir=None if socket_mount is None else socket_mount[1],
@@ -345,7 +362,7 @@ class _TaskRunner:
 		"""Runs the agent, stops its container and captures what the monitors recorded.
 
 		The monitors stop and the support directory is cleared when the agent fails too. A nonzero
-		exit code is written to error. With commit_before_oracle, a Docker run takes the Docker
+		exit code is written to error, with the failure cause and message run_agent found. With commit_before_oracle, a Docker run takes the Docker
 		snapshot after the capture. It does nothing when an earlier step failed, and records
 		failures and interrupts as prepare_task does.
 		"""
@@ -356,14 +373,14 @@ class _TaskRunner:
 		session = cast(RunSession, self.session)
 
 		try:
+			if self.run_config.artifact_requirements.docker:
+				self.host_docker_before = list_daemon()
 			self.agent_started = datetime.now(timezone.utc)
 			try:
 				self.agent_result = run_agent(
 					self.agent_definition,
 					model=self.model,
-					prompt=(
-						f"{session.prompt.system_prompt}\n\n{session.prompt.initial_prompt}"
-					).strip(),
+					prompt=joined_prompt(session.prompt),
 					runtime=runtime,
 					cwd=session.runtime_workspace,
 					runtime_home=session.runtime_agent_home,
@@ -373,6 +390,7 @@ class _TaskRunner:
 					output_path=self.paths.runner_log_path,
 					shell_path=self.agent_setup.shell_path or "bash",
 					tool_hook_settings=self.agent_setup.tool_hook_settings,
+					secrets=self._agent_secrets(),
 				)
 			finally:
 				self.agent_finished = datetime.now(timezone.utc)
@@ -382,8 +400,8 @@ class _TaskRunner:
 					session.runtime_agent_support_dir,
 				)
 
-			if self.agent_result.exit_code != 0:
-				self.error = f"agent exited with code {self.agent_result.exit_code}"
+			if self.agent_result.exit_code != 0 or self.agent_result.failure is not None:
+				self.error = agent_exit_error(self.agent_result)
 
 			# Stop the agent and keep its runtime for scoring.
 			runtime.stop(session)
@@ -489,7 +507,8 @@ class _TaskRunner:
 	def finalize(self) -> TaskRunResult:
 		"""Saves the run's results, cleans up, and returns the TaskRunResult.
 
-		It appends the RunResult to result.jsonl and writes task_result.json and the task report. An
+		It appends the RunResult to result.jsonl and writes task_result.json and the task report,
+		and for a task that uses the host Docker daemon, host_docker_leftovers.json first. An
 		interrupted run writes none of them, and its interrupt is raised again after the cleanup.
 		With --cleanup-workspace the workspace is deleted, unless it holds workdir snapshots, the
 		Docker snapshot failed, or the run failed and CUPOLA_PRESERVE_FAILED_WORKSPACE is set.
@@ -504,9 +523,11 @@ class _TaskRunner:
 				cleanup_workspace(
 					self.workspace_root,
 					keep=self.context.settings.preserve_failed_workspace,
+					image=self._run_image(),
 				)
 			raise self.interrupted
 
+		host_docker = self._host_docker_leftovers()
 		finished = datetime.now(timezone.utc)
 		runtime_info = (
 			self.runtime.runtime_result(self.session)
@@ -516,16 +537,11 @@ class _TaskRunner:
 				container_stopped=True,
 			)
 		)
-		summary_path = (
-			self.session.summary_path
-			if self.session is not None
-			else self.output_dir / SUMMARY_BASENAME_TEMPLATE.format(safe_id=safe_name(self.task.id))
-		)
 		run_result = _run_result(
 			self.task.id,
 			self.output_dir,
 			self.workspace,
-			summary_path,
+			self.paths.report_path,
 			self.prompt_profile,
 			runtime_info,
 			self.agent_definition,
@@ -536,12 +552,13 @@ class _TaskRunner:
 			self.agent_finished,
 			self.error,
 			self.monitor_info,
+			host_docker,
 		)
 		task_result = TaskRunResult(
 			status=_task_status(run_result, self.oracle_result),
 			finished_at=finished,
 			case_dir=str(self.task_root),
-			artifact_dir=str(artifact_dir_for(self.task_root)),
+			artifact_dir=recorded_artifact_dir(self.task_root),
 			output_dir=str(self.output_dir),
 			goal=self.task.goal,
 			runtime_result=run_result,
@@ -549,11 +566,7 @@ class _TaskRunner:
 		)
 		append_run_result(self.output_dir, run_result)
 		write_task_result(self.output_dir, task_result)
-		write_run_report(
-			self.paths.report_path,
-			run_result,
-			read_agent_summary(summary_path, run_result),
-		)
+		write_run_report(self.paths.report_path, run_result)
 
 		if self.options.cleanup_workspace and self.workspace_root is not None:
 			cleanup_workspace(
@@ -568,9 +581,34 @@ class _TaskRunner:
 						and self.context.settings.preserve_failed_workspace
 					)
 				),
+				image=self._run_image(),
 			)
 
 		return task_result
+
+	def _run_image(self) -> str:
+		"""Returns the image a Docker run of this task starts from, also used to clean up as root."""
+		return self.run_config.runtime.image or self.context.settings.default_docker_image
+
+	def _host_docker_leftovers(self) -> HostDockerInfo | None:
+		"""Records what the run left on the host Docker daemon, and returns its counts.
+
+		It runs after the oracle and after Cupola removed its own container, and removes the
+		leftovers with --cleanup-host-docker. None when the daemon was not listed before the agent
+		started.
+		"""
+		if self.host_docker_before is None:
+			return None
+		runtime = self.runtime
+		own_ids: set[str | None] = set()
+		if isinstance(runtime, DockerRuntime):
+			own_ids = {runtime.container_id, runtime.last_container_id, *runtime.committed_images}
+		return record_leftovers(
+			self.host_docker_before,
+			self.output_dir / HOST_DOCKER_LEFTOVERS_BASENAME,
+			cleanup=self.options.cleanup_host_docker,
+			own_ids=frozenset(item for item in own_ids if item),
+		)
 
 	def _btrfs_workspace_root(self) -> Path:
 		"""Returns where workdir-snapshot workspaces go, $CUPOLA_BTRFS_WORKSPACE_ROOT."""
@@ -597,6 +635,7 @@ class _TaskRunner:
 			if self.run_config.source is None
 			else self.run_config.source.model_dump(mode="json"),
 			"workspace": str(self.workspace),
+			"removed_before_run": self.removed_before_run,
 			"agent": self.agent_definition.name,
 			"model": self.model,
 			"reasoning_effort": self.agent_definition.config.reasoning_effort,
@@ -662,7 +701,11 @@ class _TaskRunner:
 			trace_dir, mode=self.options.file_events, build_log=self.paths.infra_log_path
 		)
 		workspace = WorkspaceMonitor(
-			trace_dir, workspace=cast(Path, self.workspace), secrets=self._agent_secrets
+			trace_dir,
+			workspace=cast(Path, self.workspace),
+			secrets=self._agent_secrets,
+			removed_before_run=self.removed_before_run,
+			agent_home=self.agent_home,
 		)
 		return [commands, file_events, workspace]
 
@@ -840,6 +883,7 @@ def _run_result(
 	agent_finished: datetime,
 	error: str | None,
 	monitor: CommandMonitorInfo | None = None,
+	host_docker: HostDockerInfo | None = None,
 ) -> RunResult:
 	return RunResult(
 		id=task_id,
@@ -859,6 +903,7 @@ def _run_result(
 		trace_format=agent.config.trace_format.value,
 		agent=agent_result,
 		command_monitor=monitor,
+		host_docker=host_docker,
 		error=error,
 	)
 
@@ -881,3 +926,12 @@ def _duration_ms(start: datetime, end: datetime) -> int:
 
 
 __all__ = ["run_task"]
+
+
+def recorded_artifact_dir(task_root: Path) -> str | None:
+	"""Returns the task's artifact/ directory for task_result.json, or None when it has none.
+
+	A task cloned from git has no artifact/ directory, so its record names no directory rather than
+	one that does not exist.
+	"""
+	return str(artifact_dir_for(task_root)) if has_local_artifact(task_root) else None
