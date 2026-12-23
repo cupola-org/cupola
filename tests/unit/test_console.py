@@ -196,7 +196,9 @@ keep_console_output(run)
 try:
 	tick = 0
 	while not (run / "finish").exists():
-		print("tick", tick, flush=True)
+		# One write per line, so an interrupt between the parts of a print cannot split it.
+		sys.stdout.write(f"tick {tick}\\n")
+		sys.stdout.flush()
 		tick += 1
 		time.sleep(0.1)
 except KeyboardInterrupt:
