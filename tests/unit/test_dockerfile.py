@@ -161,3 +161,17 @@ def test_the_agent_image_does_not_create_a_readme_for_the_dependency_sync() -> N
 	text = _DOCKERFILE.read_text(encoding="utf-8")
 
 	assert not re.search(r"README", "\n".join(_final_stage(_instructions(text))))
+
+
+def test_the_agent_user_installs_tools_into_its_own_bin_directory_on_path() -> None:
+	# The base image sets UV_TOOL_BIN_DIR to /usr/local/bin, which the agent user cannot write.
+	instructions = _final_stage(_instructions(_DOCKERFILE.read_text(encoding="utf-8")))
+	useradd = next(i for i, inst in enumerate(instructions) if "useradd" in inst)
+	later = instructions[useradd + 1 :]
+
+	assert "ENV UV_TOOL_BIN_DIR=/home/agent/.local/bin" in later
+	assert "ENV PATH=/home/agent/.local/bin:$PATH" in later
+	assert (
+		"RUN install -d -o agent -g agent -m 0755 /home/agent/.local /home/agent/.local/bin"
+		in later
+	)
