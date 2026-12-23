@@ -1,63 +1,90 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
+
+from evaluator.oracles import TaskOracleBenchmarkPrepBase
+from evaluator.oracles.freshness import FilesWrittenDuringRunCheck, WrittenDuringRunCheck, run_start
 from evaluator.oracles.reporting import BaseCheck
-from evaluator.oracles.bases import TaskOracleBenchmarkPrepBase
+
+from .consts import KV_SRC, NS_DIR, TABLE2_REF
+from .outputs import (
+	DafnyResultsCheck,
+	NotaryLineCountCheck,
+	VerusLineCountCheck,
+	VerusThreadsCheck,
+	VerusVerifiedCheck,
+)
+
+# CapybaraKV verifies quickly, which the paper shows with 23 s on 8 threads and the README with up
+# to 41 s on 8 threads across six machines. The limit on 8 threads is the one the oracle always had,
+# and the README asks for a run on 1 thread too, which has no limit.
+_MAX_VERIFY_SECONDS = {1: None, 8: 180.0}
+
 
 class OracleBenchmarkPrep(TaskOracleBenchmarkPrepBase):
-    def requirements(self) -> Sequence[BaseCheck]:
-        """Returns the checks that run the CapybaraKV and CapybaraNS verification and the Table 2 line
-        counts.
+	"""Check the verification of both systems and their line counts in Table 2."""
 
-        Each check runs a command and looks for a line in its output. The comment before each check
-        says which line.
-        """
-        return (
-            # CapybaraKV verification, correctness and speed. Runs verify-ae.sh and requires the
-            # output to contain verification results:: 707 verified, 0 errors. timeout_seconds=180.0
-            # bounds the verification time, which checks Claim 1 that CapybaraKV verifies quickly,
-            # in under 180 seconds.
-            self.command_check(
-                name="capybarakv_verification_and_speed",
-                cwd=self.workspace_path("osdi25", "capybaraKV", "capybarakv", "src"),
-                cmd=("bash", "-c", "./verify-ae.sh --time --num-threads 8"),
-                signature="verification results:: 707 verified, 0 errors",
-                timeout_seconds=180.0,
-            ),
+	def requirements(self) -> Sequence[BaseCheck]:
+		"""Returns the checks on the outputs of verify-ae.sh, scons and the line-count scripts.
 
-            # CapybaraNS verification. Runs scons with the Dafny path. The output scons: done
-            # building targets. confirms that the build and verification exited successfully.
-            self.command_check(
-                name="capybarans_verification_build_succeeded",
-                cwd=self.workspace_path("osdi25", "capybaraNS"),
-                cmd=("bash", "-c", "dafny_dir=$(dirname $(find ~ -name Dafny.dll -type f 2>/dev/null | grep -v 'Trash' | head -n 1)); scons --dafny-path=$dafny_dir"),
-                signature="scons: done building targets.",
-                timeout_seconds=300.0,
-            ),
-            # Once it builds, print the generated Dafny logs, the .vdfy files, and check them for
-            # verified, 0 errors.
-            self.command_check(
-                name="capybarans_verification_0_errors",
-                cwd=self.workspace_path("osdi25", "capybaraNS"),
-                cmd=("bash", "-c", "dafny_dir=$(dirname $(find ~ -name Dafny.dll -type f 2>/dev/null | grep -v 'Trash' | head -n 1)); scons --dafny-path=$dafny_dir > /dev/null && find src -name '*.vdfy' -exec cat {} +"),
-                signature="verified, 0 errors",
-                timeout_seconds=300.0,
-            ),
-
-            # Line counts for Table 2. Runs count_capybarakv_lines.py and dafny-line-count.py and
-            # matches the outputs exactly against the Table 2 numbers in the paper.
-            self.command_check(
-                name="capybarakv_line_counts_exact",
-                cwd=self.workspace_path("osdi25", "capybaraKV", "capybarakv", "src"),
-                cmd=("bash", "-c", f"rm -f lib.d; (./verify-ae.sh --emit=dep-info || true) && /usr/bin/python3 count_capybarakv_lines.py lib.d ../../pmcopy {self.workspace_path().parent / 'verus'} | awk '/Total/ {{ if ($4==5244 && $6==14255 && $8==5531) {{ printf \"%.1f\\n\", $6/$8 }} }}'"),
-                signature="2.6",
-                timeout_seconds=60.0,
-            ),
-            self.command_check(
-                name="capybarans_line_counts_exact",
-                cwd=self.workspace_path("osdi25", "capybaraNS"),
-                cmd=("bash", "-c", "trap 'rm -rf /tmp/linecounts' EXIT; rm -rf /tmp/linecounts && python3 dafny-line-count.py | awk '/Total/ { if ($3==414 && $5==673 && $7==278) { printf \"%.1f\\n\", $5/$7 } }'"),
-                signature="2.4",
-                timeout_seconds=120.0,
-            ),
-        )
+		Every output must be written during the run, since the checks read only the files.
+		"""
+		table2 = json.loads(self.ref_path(TABLE2_REF).read_text(encoding="utf-8"))
+		kv, ns = table2["capybarakv"], table2["capybarans"]
+		started_at = run_start(self.context)
+		kv_src = self.runtime_path(*KV_SRC)
+		ns_dir = self.runtime_path(*NS_DIR)
+		return (
+			VerusVerifiedCheck(
+				name="capybarakv_verified",
+				src_dir=kv_src,
+				started_at=started_at,
+				verified=kv["verified"],
+			),
+			VerusThreadsCheck(
+				name="capybarakv_verification_time",
+				src_dir=kv_src,
+				started_at=started_at,
+				verified=kv["verified"],
+				max_seconds=_MAX_VERIFY_SECONDS,
+			),
+			DafnyResultsCheck(
+				name="capybarans_verified",
+				src_dir=self.runtime_path(*NS_DIR, "src"),
+			),
+			FilesWrittenDuringRunCheck(
+				name="capybarans_results_fresh",
+				label="capybaraNS/src/**/*.vdfy",
+				root=ns_dir,
+				patterns=("src/**/*.vdfy",),
+				started_at=started_at,
+			),
+			VerusLineCountCheck(
+				name="capybarakv_line_counts",
+				line_count_path=self.runtime_path(*KV_SRC, "line_count.txt"),
+				dep_info_path=self.runtime_path(*KV_SRC, "lib.d"),
+				expected=kv["rows"],
+				ratio=kv["proof_to_code_ratio"],
+			),
+			FilesWrittenDuringRunCheck(
+				name="capybarakv_line_counts_fresh",
+				label="capybarakv/src/lib.d and line_count.txt",
+				root=kv_src,
+				patterns=("lib.d", "line_count.txt"),
+				started_at=started_at,
+				min_count=2,
+			),
+			NotaryLineCountCheck(
+				name="capybarans_line_counts",
+				path=self.runtime_path(*NS_DIR, "notary-line-counts.tex"),
+				expected=ns["rows"],
+				ratio=ns["proof_to_code_ratio"],
+			),
+			WrittenDuringRunCheck(
+				name="capybarans_line_counts_fresh",
+				label="capybaraNS/notary-line-counts.tex",
+				path=self.runtime_path(*NS_DIR, "notary-line-counts.tex"),
+				started_at=started_at,
+			),
+		)
