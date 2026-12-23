@@ -21,6 +21,7 @@ from models import (
 )
 from runtime import agent_runner
 from runtime.agent_runner import (
+	AgentVersion,
 	_agent_env,
 	_agent_shell_command,
 	_timeout_command,
@@ -30,6 +31,7 @@ from runtime.agent_runner import (
 	prepare_agent_support_dir,
 	prompt_for_agent,
 	read_agent_log,
+	read_agent_version,
 	run_agent,
 )
 from runtime.agents import (
@@ -250,6 +252,95 @@ def test_runner_fails_before_starting_when_the_harness_is_not_installed(
 		check_agent_requirements(agent, runtime)  # type: ignore[arg-type]
 	assert str(agent.directory / "install.sh") in str(caught.value)
 	assert runtime.command == []
+
+
+def test_agent_version_is_the_first_line_the_version_command_prints(tmp_path: Path) -> None:
+	agent = _write_agent(
+		tmp_path / "versioned",
+		"true\n",
+		"version_command = \"printf '\\\\n  mycli 1.2.3  \\\\nbuilt today\\\\n'\"\n",
+	)
+	runtime = LocalRuntime(workspace=str(tmp_path))
+	assert read_agent_version(agent, runtime) == AgentVersion("mycli 1.2.3", None)
+
+
+def test_agent_version_command_runs_with_a_home_it_removes(tmp_path: Path) -> None:
+	agent = _write_agent(
+		tmp_path / "home_writer",
+		"true\n",
+		'version_command = "touch \\"$HOME/.state\\" && echo \\"$HOME\\""\n',
+	)
+	version = read_agent_version(agent, LocalRuntime(workspace=str(tmp_path))).version
+	assert version is not None
+	assert version != str(Path.home())
+	assert not Path(version).exists()
+
+
+def test_a_failed_version_command_gives_the_reason_and_no_version(tmp_path: Path) -> None:
+	agent = _write_agent(
+		tmp_path / "broken",
+		"true\n",
+		'version_command = "echo starting; echo no such option >&2; exit 3"\n',
+	)
+	assert read_agent_version(agent, LocalRuntime(workspace=str(tmp_path))) == AgentVersion(
+		None, "echo starting; echo no such option >&2; exit 3 exited with code 3: no such option"
+	)
+
+
+def test_a_version_command_that_prints_nothing_gives_no_version(tmp_path: Path) -> None:
+	agent = _write_agent(tmp_path / "quiet", "true\n", 'version_command = "true"\n')
+	assert read_agent_version(agent, LocalRuntime(workspace=str(tmp_path))) == AgentVersion(
+		None, "true printed nothing"
+	)
+
+
+def test_an_agent_without_a_version_command_gives_the_reason(tmp_path: Path) -> None:
+	agent = _write_agent(tmp_path / "plain", "true\n")
+	runtime = FakeRuntime()
+	assert read_agent_version(agent, runtime) == AgentVersion(  # type: ignore[arg-type]
+		None, "agent 'plain' sets no version_command in agent.toml"
+	)
+	assert runtime.command == []
+
+
+def test_a_version_command_that_hangs_gives_the_reason(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	agent = _write_agent(tmp_path / "slow", "true\n", 'version_command = "mycli --version"\n')
+
+	def hang(*args: object, **kwargs: object) -> None:
+		raise subprocess.TimeoutExpired("docker", 30)
+
+	monkeypatch.setattr(DockerRuntime, "run_process", hang)
+	assert read_agent_version(agent, DockerRuntime()) == AgentVersion(
+		None, "mycli --version ran longer than 30 seconds"
+	)
+
+
+def test_docker_agent_version_runs_as_the_agent_user(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	agent = _write_agent(tmp_path / "docker", "true\n", 'version_command = "mycli --version"\n')
+	commands: list[list[str]] = []
+
+	def run_process(
+		_self: DockerRuntime, cmd: list[str], **_kwargs: object
+	) -> subprocess.CompletedProcess[str]:
+		commands.append(cmd)
+		return subprocess.CompletedProcess(cmd, 0, "mycli 4.5.6\n", "")
+
+	monkeypatch.setattr(DockerRuntime, "run_process", run_process)
+	assert read_agent_version(agent, DockerRuntime()) == AgentVersion("mycli 4.5.6", None)
+	assert commands[0][:5] == ["runuser", "--user", "agent", "--preserve-environment", "--"]
+	assert commands[0][-1] == "mycli --version"
+
+
+@pytest.mark.parametrize(
+	"name", sorted(path.parent.name for path in BUILTIN_AGENTS_DIR.glob("*/agent.sh"))
+)
+def test_every_builtin_agent_that_requires_a_cli_has_a_version_command(name: str) -> None:
+	config = load_agent_dir(BUILTIN_AGENTS_DIR / name).config
+	assert (config.version_command is not None) == bool(config.requires)
 
 
 def test_support_dir_holds_agent_copy_and_support_files(tmp_path: Path) -> None:
@@ -695,6 +786,22 @@ def test_docker_stop_preserves_container_until_cleanup(
 	assert runtime.container_removed is True
 	assert commands[2] == ["docker", "rm", "-f", "container-id"]
 	assert commands[3] == ["docker", "rmi", "-f", saved_image]
+
+
+@pytest.mark.parametrize(("returncode", "expected"), [(0, "sha256:abc"), (1, None)])
+def test_docker_image_id_names_the_image_the_container_started_from(
+	monkeypatch: pytest.MonkeyPatch, returncode: int, expected: str | None
+) -> None:
+	commands: list[list[str]] = []
+
+	def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+		commands.append(cmd)
+		return subprocess.CompletedProcess(cmd, returncode, "sha256:abc\n", "no such container")
+
+	monkeypatch.setattr(subprocess, "run", fake_run)
+	assert DockerRuntime().image_id() is None
+	assert DockerRuntime(container_id="container-id").image_id() == expected
+	assert commands == [["docker", "inspect", "--format", "{{.Image}}", "container-id"]]
 
 
 def test_an_interrupt_stops_the_agent_that_timeout_runs_in_its_own_process_group(

@@ -1,5 +1,6 @@
 description = "Codex CLI with an OpenAI API key"
 requires = ["codex"]
+version_command = "codex --version"
 reasoning_effort = "high"
 trace_format = "codex"
 

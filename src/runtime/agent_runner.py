@@ -46,6 +46,13 @@ _PRIVATE_FILE_MODE = 0o600
 _RUNTIME_SETUP_TIMEOUT_SECONDS = 30
 _AGENT_TERMINATION_GRACE_SECONDS = 30
 _HOST_PROCESS_GRACE_SECONDS = 5
+_VERSION_TIMEOUT_SECONDS = 30
+_VERSION_MAX_CHARS = 200
+# Runs the version command with a home directory of its own, removed afterwards, so the CLI leaves
+# no files in the agent's home before the agent starts.
+_VERSION_SCRIPT = (
+	'HOME="$(mktemp -d)" || exit 1; sh -c "$1"; status=$?; rm -rf "$HOME"; exit $status'
+)
 _DOCKER_HOST_SOCKET_SETUP = (
 	'socket="/var/run/docker.sock"; '
 	'if [ -S "$socket" ]; then '
@@ -500,6 +507,50 @@ def check_agent_requirements(agent: AgentDefinition, runtime: BenchRuntime) -> N
 	)
 
 
+class AgentVersion(NamedTuple):
+	"""The agent CLI's version, or the reason Cupola could not read it."""
+
+	version: str | None
+	error: str | None
+
+
+def read_agent_version(agent: AgentDefinition, runtime: BenchRuntime) -> AgentVersion:
+	"""Runs the agent's version_command in the runtime and returns the first line it printed.
+
+	The task runner calls this after check_agent_requirements and before the agent starts. In Docker
+	the command runs as the agent user. A missing command, a nonzero exit code, a timeout or empty
+	output gives no version and the reason, and the run goes on.
+	"""
+	command = agent.config.version_command
+	if command is None:
+		return AgentVersion(None, f"agent {agent.name!r} sets no version_command in agent.toml")
+	script = ["sh", "-c", _VERSION_SCRIPT, "sh", command]
+	if isinstance(runtime, DockerRuntime):
+		script = ["runuser", "--user", "agent", "--preserve-environment", "--", *script]
+	try:
+		result = runtime.run_process(script, timeout=_VERSION_TIMEOUT_SECONDS)
+	except subprocess.TimeoutExpired:
+		return AgentVersion(None, f"{command} ran longer than {_VERSION_TIMEOUT_SECONDS} seconds")
+	except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+		return AgentVersion(None, f"{command} could not run: {exc}")
+	if result.returncode != 0:
+		detail = _first_line(result.stderr) or _first_line(result.stdout)
+		reason = f"{command} exited with code {result.returncode}"
+		return AgentVersion(None, f"{reason}: {detail}" if detail else reason)
+	version = _first_line(result.stdout)
+	if version is None:
+		return AgentVersion(None, f"{command} printed nothing")
+	return AgentVersion(version, None)
+
+
+def _first_line(text: str | None) -> str | None:
+	"""Returns the first line of text that is not blank, stripped and cut to _VERSION_MAX_CHARS."""
+	for line in (text or "").splitlines():
+		if line.strip():
+			return line.strip()[:_VERSION_MAX_CHARS]
+	return None
+
+
 def prepare_agent_runtime(runtime: BenchRuntime) -> None:
 	if not isinstance(runtime, DockerRuntime):
 		return
@@ -619,6 +670,7 @@ def _agent_shell_command(runtime: BenchRuntime, *, shell_path: str = "bash") -> 
 
 __all__ = [
 	"AgentLog",
+	"AgentVersion",
 	"agent_exit_error",
 	"check_agent_requirements",
 	"clear_agent_support_dir",
@@ -626,5 +678,6 @@ __all__ = [
 	"prepare_agent_runtime",
 	"prepare_agent_support_dir",
 	"read_agent_log",
+	"read_agent_version",
 	"run_agent",
 ]

@@ -330,6 +330,34 @@ class DockerRuntime:
 			return None
 		return result.stdout.removesuffix("\n")
 
+	def image_id(self) -> str | None:
+		"""Returns the ID of the image the container was started from.
+
+		The tag can move to a newer build after the run, so the ID names the image the agent ran
+		in. It is None before prepare and when docker inspect fails.
+		"""
+		if self.container_id is None:
+			return None
+		try:
+			result = subprocess.run(
+				["docker", "inspect", "--format", "{{.Image}}", self.container_id],
+				capture_output=True,
+				text=True,
+				timeout=30,
+				check=False,
+			)
+		except (OSError, subprocess.SubprocessError) as exc:
+			logger.warning("could not read the image ID of %s: %s", self.container_id, exc)
+			return None
+		if result.returncode != 0:
+			logger.warning(
+				"could not read the image ID of %s: %s",
+				self.container_id,
+				(result.stderr or result.stdout).strip(),
+			)
+			return None
+		return result.stdout.strip() or None
+
 	def snapshot(self, session: RunSession) -> str | None:
 		if self.container_id is None:
 			return None if self.saved_image_deleted else self.saved_image

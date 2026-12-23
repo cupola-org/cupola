@@ -120,6 +120,9 @@ class AgentConfig(_Model):
 	description: str = ""
 	# Executables that must be on PATH in the runtime. They are checked before the agent starts.
 	requires: list[str] = Field(default_factory=list)
+	# A shell command that prints the agent CLI's version, such as claude --version. It runs before
+	# the agent starts, and the first line it prints is recorded in run_metadata.json.
+	version_command: str | None = None
 	# Exported as $AGENT_REASONING_EFFORT and recorded with the result.
 	reasoning_effort: str | None = None
 	# Appended to the Cupola prompt for this agent only.

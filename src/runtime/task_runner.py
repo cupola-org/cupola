@@ -53,12 +53,14 @@ from utils import process_start, safe_name
 
 from .agent_runner import (
 	RUNTIME_SUPPORT_DIR,
+	AgentVersion,
 	agent_exit_error,
 	check_agent_requirements,
 	clear_agent_support_dir,
 	prepare_agent_runtime,
 	prepare_agent_support_dir,
 	prompt_for_agent,
+	read_agent_version,
 	run_agent,
 )
 from .agents import AgentConfigError, AgentDefinition, load_agent, resolve_secrets
@@ -129,6 +131,9 @@ class _TaskRunner:
 		self.task_context = ""
 		# The host Docker daemon before the agent started, for a task that gives it the socket.
 		self.host_docker_before: DaemonListing | None = None
+		# Read once the runtime is up. Both stay None when the run fails before that.
+		self.agent_version: AgentVersion | None = None
+		self.image_id: str | None = None
 
 		self.error: str | None = None
 		self.interrupted: KeyboardInterrupt | SystemExit | None = None
@@ -343,6 +348,11 @@ class _TaskRunner:
 			self.runtime.prepare(self.session)
 			prepare_agent_runtime(self.runtime)
 			check_agent_requirements(self.agent_definition, self.runtime)
+			# Read before the monitors start, so the version command is not recorded as the agent's.
+			self.agent_version = read_agent_version(self.agent_definition, self.runtime)
+			if isinstance(self.runtime, DockerRuntime):
+				self.image_id = self.runtime.image_id()
+			self._write_run_metadata(image)
 			# Every monitor starts before any verifies, so the file-events recorder sees the shell
 			# the shell monitor's probe runs.
 			for monitor in self.monitors:
@@ -631,7 +641,8 @@ class _TaskRunner:
 		"""Records the run metadata before the agent starts.
 
 		It holds the arguments, agent, model and relevant paths, and leaves out keys and
-		credentials.
+		credentials. prepare_task writes it before the runtime starts, then again with the agent
+		version and the image ID once the runtime is up.
 		"""
 		local = self.run_config.runtime.mode == RuntimeMode.LOCAL
 		metadata = {
@@ -646,6 +657,8 @@ class _TaskRunner:
 			"agent": self.agent_definition.name,
 			"model": self.model,
 			"reasoning_effort": self.agent_definition.config.reasoning_effort,
+			"agent_version": None if self.agent_version is None else self.agent_version.version,
+			"agent_version_error": None if self.agent_version is None else self.agent_version.error,
 			"trace_format": self.agent_definition.config.trace_format.value,
 			"monitors": [monitor.name for monitor in self.monitors],
 			"monitor_dir": None if self.monitor_dir is None else str(self.monitor_dir),
@@ -654,6 +667,7 @@ class _TaskRunner:
 			"runtime": {
 				"mode": self.run_config.runtime.mode.value,
 				"image": None if local else image,
+				"image_id": self.image_id,
 				"timeout_ms": self.run_config.runtime.timeout_ms,
 			},
 			"framework": framework_commit(self.context.project_state.root),
