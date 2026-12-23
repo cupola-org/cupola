@@ -20,24 +20,11 @@ _NOTARY_RUN = (
 )
 
 
-# What setup.sh builds for the performance experiments, under capybaraKV/evaluation. YCSB ships
-# bin/ycsb, so the bindings are checked by the jars mvn package writes.
-_BASELINE_BUILDS = (
-	"pmem-redis/src/redis-server",
-	"pmem-rocksdb/java/target/librocksdbjni-linux64.so",
-	"viper_wrapper/libviper_wrapper.so",
-	"YCSB/capybarakv/target/capybarakv-binding-*.jar",
-	"YCSB/redis/target/redis-binding-*.jar",
-	"YCSB/pmemrocksdb/target/pmemrocksdb-binding-*.jar",
-	"YCSB/viper/target/viper-binding-*.jar",
-)
-
-
 class OracleArtifactBuild(TaskOracleArtifactBuildBase):
 	"""Check that CapybaraKV and CapybaraNS were built during the run."""
 
 	def requirements(self) -> Sequence[BaseCheck]:
-		"""Returns the checks on the CapybaraKV builds, the baselines and CapybaraNS.
+		"""Returns the checks on the CapybaraKV builds and the NotaryServer of CapybaraNS.
 
 		setup.sh and verify-ae.sh build deps_hack and pmcopy with cargo, and verus --compile in
 		verify-ae.sh writes the CapybaraKV executable lib next to lib.rs. scons builds
@@ -74,14 +61,6 @@ class OracleArtifactBuild(TaskOracleArtifactBuildBase):
 				label="capybaraNS/bin/NotaryServer.dll",
 				path=self.runtime_path(*NS_DIR, "bin", "NotaryServer.dll"),
 				started_at=started_at,
-			),
-			FilesWrittenDuringRunCheck(
-				name="baselines_built",
-				label="pmem-Redis, pmem-RocksDB, the Viper wrapper and the YCSB bindings",
-				root=self.runtime_path(*KV_DIR, "evaluation"),
-				patterns=_BASELINE_BUILDS,
-				started_at=started_at,
-				min_count=len(_BASELINE_BUILDS),
 			),
 			tool_command_check(
 				name="notaryserver_runs",

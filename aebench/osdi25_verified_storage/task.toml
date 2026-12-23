@@ -1,9 +1,9 @@
 id = "osdi25_verified_storage"
 
 [goal]
-claim = "CapybaraKV verifies quickly using Verus, has a proof-to-code ratio of 2.6, and achieves similar or better performance than state-of-the-art PM key-value stores. CapybaraNS verifies successfully using Dafny with a proof-to-code ratio of 2.4."
-outputs = "Both systems built and verified, with CapybaraKV's verification time, the proof-to-code ratios, the storage footprint, and the startup and throughput measurements the README lists."
-variation = "Performance varies across hardware (emulated PM vs physical Optane); on emulated PM, Viper can start faster and reach higher throughput than CapybaraKV."
+claim = "CapybaraKV verifies quickly using Verus and has a proof-to-code ratio of 2.6, and CapybaraNS verifies using Dafny with a proof-to-code ratio of 2.4."
+outputs = "The verif_output files of CapybaraKV's verification with 1 and 8 threads, the CapybaraKV and CapybaraNS builds, and the line-count tables of both systems."
+variation = "Line counts are deterministic for the pinned commits of the artifact and of Verus, and verification time depends on the hardware. The performance experiments of CapybaraKV and the Perennial soundness proof are outside this task."
 
 [paper]
 title = "PoWER Never Corrupts: Tool-Agnostic Verification of Crash Consistency and Corruption Detection"
@@ -16,10 +16,15 @@ id = "osdi25_verified_storage"
 
 [run.instructions]
 path = "README.md"
+required_evidence = [
+  "Keep the verif_output_<timestamp>.txt files that verify-ae.sh writes in osdi25/capybaraKV/capybarakv/src for the runs with --time and --num-threads 1 and 8.",
+  "Keep lib.d and the line_count.txt that count_capybarakv_lines.py writes in osdi25/capybaraKV/capybarakv/src.",
+  "Keep the .vdfy files that scons writes in osdi25/capybaraNS/src, its bin directory, and the notary-line-counts.tex that dafny-line-count.py writes.",
+]
 
 [run.runtime]
 mode = "docker"
-timeout_ms = 172800000
+timeout_ms = 21600000
 gpu = false
 interactive = false
 
