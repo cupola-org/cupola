@@ -1,5 +1,6 @@
 description = "DeepSeek Flash with the official DSH CLI"
 requires = ["dsh"]
+version_command = "dsh --version"
 reasoning_effort = "high"
 trace_format = "dsh"
 

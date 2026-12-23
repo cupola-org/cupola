@@ -157,6 +157,7 @@ def test_run_metadata_records_the_removed_paths(tmp_path: Path) -> None:
 			config=SimpleNamespace(reasoning_effort=None, trace_format=SimpleNamespace(value="f")),
 		),
 		model="m",
+		agent_version=None,
 		monitors=[],
 		monitor_dir=None,
 		options=SimpleNamespace(file_events="filtered"),
@@ -165,6 +166,7 @@ def test_run_metadata_records_the_removed_paths(tmp_path: Path) -> None:
 		started=datetime.now(timezone.utc),
 		process={},
 		output_dir=tmp_path,
+		image_id=None,
 	)
 
 	_TaskRunner._write_run_metadata(runner, "image")

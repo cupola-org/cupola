@@ -1,6 +1,7 @@
 description = "Codex CLI with a ChatGPT subscription (~/.codex/auth.json)"
 # Installed by agents/codex/install.sh.
 requires = ["codex"]
+version_command = "codex --version"
 reasoning_effort = "high"
 trace_format = "codex"
 
