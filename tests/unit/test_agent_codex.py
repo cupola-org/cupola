@@ -21,8 +21,8 @@ def test_codex_agents_are_built_in() -> None:
 def test_codex_script_streams_json_without_secret_echoes(name: str) -> None:
 	script = _script(name)
 	assert "printf '%s' \"$PROMPT\" | codex --search exec --json" in script
-	assert 'model_reasoning_effort=\\"$AGENT_REASONING_EFFORT\\"' in script
-	assert "model_reasoning_summary=detailed" in script
+	assert '--effort "$AGENT_REASONING_EFFORT" --reasoning-summary detailed' in script
+	assert " -c " not in script
 	assert "--skip-git-repo-check --yolo" in script
 	assert '--model "$AGENT_MODEL"' in script
 	assert 'CODEX_HOME="$AGENT_STATE_DIR/.codex"' in script

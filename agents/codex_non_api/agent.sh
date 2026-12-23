@@ -15,6 +15,5 @@ if ! grep -q "forced_login_method" "$CODEX_HOME/config.toml" 2>/dev/null; then
 fi
 
 printf '%s' "$PROMPT" | codex --search exec --json \
-    -c "model_reasoning_effort=\"$AGENT_REASONING_EFFORT\"" \
-    -c model_reasoning_summary=detailed \
+    --effort "$AGENT_REASONING_EFFORT" --reasoning-summary detailed \
     --skip-git-repo-check --yolo --model "$AGENT_MODEL"
