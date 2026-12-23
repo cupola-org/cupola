@@ -28,7 +28,7 @@ table describe the files in the same order.
 | # | File | Where | Written when | What it holds |
 | --- | --- | --- | --- | --- |
 | 1 | `run_prompt_<task>.md` | run | before the agent starts | the exact prompt the agent received |
-| 2 | `run_metadata.json` | run | before the agent starts | what was run: task, command, agent, model, image, monitors, Cupola commit |
+| 2 | `run_metadata.json` | run | before the agent starts | what was run: task, command, agent and its version, model, image, monitors, Cupola commit |
 | 3 | `runner_output.log` | run | while the agent runs | every line the agent's program printed, each with a timestamp |
 | 4 | `infra.log` | run | when a step of Cupola fails, or the eBPF image is built | error traces from Cupola, and the image build output |
 | 5 | `oracle_result.json` | run | after the oracle runs | the score and the result of each of the four phases |
@@ -89,6 +89,8 @@ The prompt profile it was built from is `prompt_profile` in `result.jsonl`.
 | `agent` | the agent harness, e.g. `claude_non_api` |
 | `model` | the model the agent used |
 | `reasoning_effort` | the reasoning effort set for the agent; null for the default |
+| `agent_version` | the first line the agent's `version_command` printed in the runtime, e.g. `2.1.284 (Claude Code)`; null when it could not be read |
+| `agent_version_error` | why `agent_version` is null, e.g. `agent 'noop' sets no version_command in agent.toml`; null when it was read |
 | `trace_format` | how `cupola trace export` reads `runner_output.log`, e.g. `claude_code` |
 | `monitors` | names of the monitors that ran; empty when none ran |
 | `monitor_dir` | the monitor directory; null when no monitor ran |
@@ -96,6 +98,7 @@ The prompt profile it was built from is `prompt_profile` in `result.jsonl`.
 | `workdir_snapshots` | whether the workspace was snapshotted before each tool call |
 | `runtime.mode` | `docker` or `local` |
 | `runtime.image` | the agent's Docker image; null for local runs |
+| `runtime.image_id` | the ID of the image the agent's container started from, e.g. `sha256:5ba4c85b...`, since the tag can later name a newer build; null for local runs |
 | `runtime.timeout_ms` | the agent's time limit, in milliseconds |
 | `framework` | the Cupola checkout; null when git failed to read it |
 | `framework.commit` | the Cupola commit that ran the task |
@@ -108,7 +111,11 @@ The prompt profile it was built from is `prompt_profile` in `result.jsonl`.
 Cupola writes `pid`, `pid_started` and `host` as soon as it creates the run
 directory, so `cupola trace follow` and `cupola console` can tell a run that is
 still going from one whose process died without a result, and it adds the other
-fields before the agent starts.
+fields before the agent starts. Once the runtime is up, and before the monitors
+start, it runs the agent's `version_command` as the agent's user, in the
+container or for a local run on this machine, and writes the file again with
+`agent_version` and `runtime.image_id`. In a run that failed before that,
+`agent_version`, `agent_version_error` and `runtime.image_id` are all null.
 
 ### 3. `runner_output.log`
 
