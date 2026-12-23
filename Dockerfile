@@ -87,4 +87,13 @@ RUN groupadd --gid 1000 agent \
 COPY --from=cush-builder /build/cush/target/release/cush /usr/lib/shell-wrapper/shell
 RUN chmod 0755 /usr/lib/shell-wrapper/shell
 
+################# agent user's tools #################
+# The base image sets UV_TOOL_BIN_DIR to /usr/local/bin, which the agent user
+# cannot write, so uv tool install, pip install --user and pipx all put their
+# commands in ~/.local/bin, first on PATH. The directory exists from the start,
+# owned by the agent, so the ~/.profile of a login shell adds it to PATH too.
+ENV UV_TOOL_BIN_DIR=/home/agent/.local/bin
+ENV PATH=/home/agent/.local/bin:$PATH
+RUN install -d -o agent -g agent -m 0755 /home/agent/.local /home/agent/.local/bin
+
 CMD ["bash"]
