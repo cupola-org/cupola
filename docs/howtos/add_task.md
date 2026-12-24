@@ -34,7 +34,7 @@ uv run cupola task init --blank \
   --target-dir aebench/venue24_paperid
 ```
 
-`--id` is the task ID, by convention `<venue><year>_<shortname>` (e.g., `osdi24_anvil`), and `--target-dir` is the directory to create, `aebench/<id>` by default, which must be new or empty. Instead of `--blank` you can pass the artifact's path or URL, but Cupola only uses its name, as the task ID when `--id` is missing, and ignores `--ref` for now, so either way you fill in the `[upstream]` table by hand. You can also skip the command and create the directory and its `task.toml` yourself.
+`--id` is the task ID, by convention `<venue><year>_<shortname>` (e.g., `osdi24_kondo`), and `--target-dir` is the directory to create, `aebench/<id>` by default, which must be new or empty. Instead of `--blank` you can pass the artifact's path or URL, but Cupola only uses its name, as the task ID when `--id` is missing, and ignores `--ref` for now, so either way you fill in the `[upstream]` table by hand. You can also skip the command and create the directory and its `task.toml` yourself.
 
 The command writes a starter `task.toml` with a placeholder goal, empty `artifact/` and `refs/` directories and starter oracles in `oracles/`. `cupola task template <task>` writes the starter oracles into an existing bundle without replacing files that exist, and `cupola task validate <task>` checks that the bundle has `task.toml`, `refs/` and `oracles/` and that they load, which is worth running after each of the following steps.
 
@@ -103,6 +103,7 @@ title = "Artifact paper title"
 The following fields need the most thought.
 - The three `[goal]` fields are copied into the agent's prompt, so they describe the task and never the grader, which means that you leave out the oracle, reference values, thresholds and pass conditions, and do not tell the agent how to behave (e.g., what to fix or what not to edit). `claim` states what the paper claims and what the task reproduces, `outputs` lists the outputs and the README steps that produce them, and `variation`, which the agent sees as "Expected variation", states facts about variation and scope, such as which results depend on the hardware, which are deterministic and what is outside the task (`"n/a"` when there is nothing to say).
 - `run.instructions.required_evidence` lists the exact logs, redirected stdout files, tables or result files that the agent must leave for the oracle, without repeating what `outputs` already lists.
+- `run.prepare.remove`, in an optional `[run.prepare]` table, lists workspace paths that Cupola deletes after checking out the artifact and before the agent starts, e.g., `remove = ["results/table1.csv"]` when the repository commits the results the oracle checks, which would otherwise pass without a run. Each path is relative to the workspace and stays in the repository's git history, so the oracle should also check that the file was written during the run (see `WrittenDuringRunCheck` in [Oracle](../architecture/oracle.md)).
 - `run.runtime.mode` is `"docker"` for most tasks, since the container isolates the artifact and its dependencies from the host, while `"local"` runs the agent directly on the host, so it suits only small tasks that are safe to run there, and every run of them needs `--allow-unsafe-local`.
 - `run.runtime.timeout_ms` should be generous, since large builds and dataset downloads can take hours: the default is 96 hours (`345_600_000`), and 4 hours (`14_400_000`) is enough for most tasks.
 - `run.artifact_requirements.docker = true` is for artifacts that build or run their own Docker images, and every run of such a task needs `--allow-host-docker` (see [Agent harnesses](add_agent.md#api-authentication)).
@@ -169,6 +170,8 @@ self.ref_path("results.ref.json")  # aebench/venue24_paperid/refs/results.ref.js
 self.output_path("oracle_out.json")  # the oracle's output directory
 ```
 
+`artifact_path()` works only for tasks with `artifact_mode = "local"` or `"overlay"` and raises an error for an upstream task, whose artifact is in the workspace, so check that one with `workspace_path()` or `runtime_path()`.
+
 ### Shared helpers: `oracles/common.py`
 
 Put code shared across phases in `common.py`, which phase modules import with `from .common import ...` and which discovery passes over, since it defines no phase class:
@@ -210,6 +213,35 @@ class OracleEnvSetup(TaskOracleEnvSetupBase):
                 kind=PathKind.FILE,
             ),
         )
+```
+
+A bare `python3` or `dotnet` only finds the tools on the default PATH, but agents often install them elsewhere, e.g., into the venv the README asks for or into `~/.dotnet`. For those tools, use the lookup in `evaluator.oracles.tool_lookup`, which also searches venvs in the workspace, HOME and `/tmp`, the usual .NET install directories, `~/.cargo/bin`, `~/.local/bin` and any glob patterns you add, as described in [oracle.md](../architecture/oracle.md#tools-outside-the-default-path):
+
+```python
+from evaluator.oracles.tool_lookup import (
+    ToolFinder,
+    python_probe,
+    tool_command_check,
+    tool_version_check,
+)
+
+python = ToolFinder(
+    "python3",
+    workspace=self.runtime_path(),
+    # use the first python3 from 3.8 to 3.11 that imports both
+    probe=python_probe(("numpy", "pandas"), min_version=(3, 8), max_version=(3, 11)),
+)
+checks = (
+    tool_version_check(
+        name="python3_version", finder=python, args=("--version",), min_version=(3, 8, 0)
+    ),
+    tool_command_check(
+        name="dep_pandas_importable",
+        finder=python,
+        cmd=("python3", "-B", "-c", "import pandas"),
+        timeout_seconds=120.0,
+    ),
+)
 ```
 
 ### Phase 2: artifact_build
@@ -341,7 +373,17 @@ uv run cupola task oracle aebench/venue24_paperid \
 
 The command runs all four phases on this machine against the workspace that you prepared, and writes the results to `--output-dir` (the bundle's `output/` directory by default). Without `--workspace-dir` it uses the task directory itself as the workspace, and to score a finished run again you pass its run directory with `--run` instead.
 
-## 8. Run the full task
+## 8. Check what passes without an agent
+
+Before you run an agent, run the task with the `noop` harness, which does nothing:
+
+```bash
+uv run cupola task noop venue24_paperid
+```
+
+The command goes through the full pipeline and prints the phases that passed. A phase that passes here checks only what the workspace or the image already has, such as a result file that the repository commits, so unless that is all the phase should check, change it until it fails here, e.g., by listing the file in `[run.prepare] remove` and adding a `WrittenDuringRunCheck`. [oracle.md](../architecture/oracle.md#10-runs-where-the-agent-does-nothing) describes the command, including `--all`, which runs every task and writes a summary to `~/.cache/cupola/noop/<start time>/noop_summary.csv`.
+
+## 9. Run the full task
 
 After the standalone oracle passes, run the complete agent and oracle pipeline:
 
@@ -353,7 +395,7 @@ uv run cupola task run venue24_paperid \
 
 See [Agent harnesses](add_agent.md) for the other harnesses and their credentials.
 
-## 9. Best practices
+## 10. Best practices
 
 - Keep `requirements()` deterministic, so that the same workspace always gives the same checks.
 - Let the oracle read the workspace and never write to it, so that scoring the same workspace twice gives the same result.

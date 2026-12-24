@@ -8,7 +8,7 @@ from evaluator.oracles import (
 )
 from evaluator.oracles.reporting import BaseCheck
 
-from .consts import DOCKER_MIN_VERSION, DOCKERFILE_PATH, README_PATH, RUN_SH_PATH
+from .consts import DOCKERFILE_PATH, GCC_MIN_VERSION, README_PATH, RUN_SH_PATH
 
 
 class OracleEnvSetup(TaskOracleEnvSetupBase):
@@ -17,9 +17,9 @@ class OracleEnvSetup(TaskOracleEnvSetupBase):
 
 		return (
 			self.version_check(
-				name="docker",
-				cmd=("docker", "--version"),
-				min_version=DOCKER_MIN_VERSION,
+				name="gcc",
+				cmd=("gcc", "--version"),
+				min_version=GCC_MIN_VERSION,
 			),
 			self.path_check(
 				name="repo_root_exists",

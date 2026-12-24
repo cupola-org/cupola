@@ -26,7 +26,7 @@ from models import (
 	RuntimeMode,
 	TaskOracleTargetConfig,
 )
-from runtime.backend import BenchRuntime, validate_env_var_name
+from runtime.backend import BenchRuntime, host_process_env, validate_env_var_name
 
 from .process import (
 	DEFAULT_MAX_CAPTURE_CHARS,
@@ -186,6 +186,7 @@ class RuntimeCheckExecutor(abc.ABC):
 		drain_after_kill: bool = False,
 		encoding: str | None = None,
 		on_chunk: Callable[[str, str], None] | None = None,
+		stdin_text: str | None = None,
 	) -> ProcResult:
 		"""Runs a process and captures its output."""
 
@@ -358,8 +359,8 @@ class LocalRuntimeCheckExecutor(RuntimeCheckExecutor):
 		env: Mapping[str, str] | None = None,
 	) -> str | None:
 		"""Resolves an executable on the local host."""
-		path_value = None if env is None else env.get("PATH")
-		return shutil.which(executable, path=path_value)
+		source = env if env is not None and "PATH" in env else host_process_env()
+		return shutil.which(executable, path=source.get("PATH"))
 
 	def read_env_var(
 		self,
@@ -371,7 +372,7 @@ class LocalRuntimeCheckExecutor(RuntimeCheckExecutor):
 		if env is not None and name in env:
 			return env[name]
 
-		return os.environ.get(name)
+		return host_process_env().get(name)
 
 	def path_exists(self, path: OraclePath) -> bool:
 		"""Returns whether a local path exists."""
@@ -408,12 +409,13 @@ class LocalRuntimeCheckExecutor(RuntimeCheckExecutor):
 		drain_after_kill: bool = False,
 		encoding: str | None = None,
 		on_chunk: Callable[[str, str], None] | None = None,
+		stdin_text: str | None = None,
 	) -> ProcResult:
 		"""Runs a process locally with extra environment variables.
 
-		The given variables are added to the current process environment.
+		The given variables are added to the host environment from host_process_env.
 		"""
-		run_env = os.environ.copy()
+		run_env = host_process_env()
 		if env is not None:
 			run_env.update(env)
 
@@ -429,6 +431,7 @@ class LocalRuntimeCheckExecutor(RuntimeCheckExecutor):
 			drain_after_kill=drain_after_kill,
 			encoding=encoding,
 			on_chunk=on_chunk,
+			stdin_text=stdin_text,
 		)
 
 
@@ -613,6 +616,7 @@ class SessionRuntimeCheckExecutor(RuntimeCheckExecutor):
 		drain_after_kill: bool = False,
 		encoding: str | None = None,
 		on_chunk: Callable[[str, str], None] | None = None,
+		stdin_text: str | None = None,
 	) -> ProcResult:
 		"""Runs a command through the active runtime.
 
@@ -632,6 +636,7 @@ class SessionRuntimeCheckExecutor(RuntimeCheckExecutor):
 				run_cmd,
 				cwd=self._translate_cwd(cwd),
 				env=None if env is None else dict(env),
+				stdin_text=stdin_text,
 				timeout=timeout_seconds,
 			)
 		except subprocess.TimeoutExpired as exc:
@@ -662,6 +667,7 @@ class DockerRuntimeCheckExecutor(RuntimeCheckExecutor):
 		runtime_cwd: pathlib.PurePosixPath | None = None,
 		user: str | None = None,
 		home: str | None = None,
+		docker_socket: bool = False,
 	) -> None:
 		"""Initializes a Docker-backed executor.
 
@@ -674,6 +680,7 @@ class DockerRuntimeCheckExecutor(RuntimeCheckExecutor):
 			runtime_cwd: Default working directory inside the container.
 			user: User for oracle commands. The image default applies when omitted.
 			home: HOME for oracle commands. The image default applies when omitted.
+			docker_socket: Whether to mount the host Docker socket, for a task that needs Docker.
 
 		Raises:
 			ValueError: If runtime_cwd is relative.
@@ -683,6 +690,7 @@ class DockerRuntimeCheckExecutor(RuntimeCheckExecutor):
 		self._path_mounts = tuple(path_mounts)
 		self._user = user
 		self._home = home
+		self._docker_socket = docker_socket
 
 		if runtime_cwd is not None and not runtime_cwd.is_absolute():
 			raise ValueError("runtime_cwd must be an absolute POSIX path")
@@ -748,6 +756,8 @@ class DockerRuntimeCheckExecutor(RuntimeCheckExecutor):
 						+ (":ro" if mount.read_only else ""),
 					]
 				)
+		if self._docker_socket:
+			docker_cmd.extend(["-v", "/var/run/docker.sock:/var/run/docker.sock"])
 
 		docker_cmd.extend(
 			[
@@ -779,6 +789,7 @@ class DockerRuntimeCheckExecutor(RuntimeCheckExecutor):
 		cwd: OraclePath | None,
 		env: Mapping[str, str] | None,
 		timeout_seconds: float = DEFAULT_ORACLE_CHECK_TIMEOUT,
+		stdin_text: str | None = None,
 	) -> subprocess.CompletedProcess[str]:
 		"""Executes a command in the check container.
 
@@ -787,6 +798,7 @@ class DockerRuntimeCheckExecutor(RuntimeCheckExecutor):
 			cwd: Working directory of the command.
 			env: Environment variables passed to docker exec.
 			timeout_seconds: Time limit.
+			stdin_text: Text written to the command's standard input, which is empty when None.
 
 		Returns:
 			The completed docker exec process.
@@ -805,6 +817,8 @@ class DockerRuntimeCheckExecutor(RuntimeCheckExecutor):
 			"-w",
 			str(runtime_cwd),
 		]
+		if stdin_text is not None:
+			docker_cmd.append("-i")
 
 		if env:
 			for key, value in env.items():
@@ -815,6 +829,7 @@ class DockerRuntimeCheckExecutor(RuntimeCheckExecutor):
 
 		return subprocess.run(
 			docker_cmd,
+			input=stdin_text,
 			capture_output=True,
 			text=True,
 			timeout=timeout_seconds,
@@ -988,6 +1003,7 @@ class DockerRuntimeCheckExecutor(RuntimeCheckExecutor):
 		drain_after_kill: bool = False,
 		encoding: str | None = None,
 		on_chunk: Callable[[str, str], None] | None = None,
+		stdin_text: str | None = None,
 	) -> ProcResult:
 		"""Runs a command in the check container and captures its output.
 
@@ -1008,6 +1024,7 @@ class DockerRuntimeCheckExecutor(RuntimeCheckExecutor):
 				cwd=cwd,
 				env=env,
 				timeout_seconds=timeout_seconds,
+				stdin_text=stdin_text,
 			)
 		except subprocess.TimeoutExpired as exc:
 			return proc_result_from_timeout(
@@ -1070,7 +1087,10 @@ def _build_task_runtime_check_executor(
 			f"{runtime_result.runtime.mode!r}."
 		)
 
-	image = runtime_result.runtime.saved_image or runtime_result.runtime.image
+	saved_image = (
+		None if runtime_result.runtime.saved_image_deleted else runtime_result.runtime.saved_image
+	)
+	image = saved_image or runtime_result.runtime.image
 	if not image:
 		raise RuntimeError(
 			"Cannot build oracle runtime executor: task Docker runtime has no image."
@@ -1087,6 +1107,7 @@ def _build_task_runtime_check_executor(
 		runtime_cwd=pathlib.PurePosixPath(workspace_mount),
 		user=runtime_result.runtime.user,
 		home=runtime_result.runtime.home,
+		docker_socket=context.host_docker,
 	)
 
 
@@ -1205,8 +1226,8 @@ def resolve_check_executable(
 	if executor is not None:
 		return executor.resolve_executable(executable, env=env)
 
-	path_value = None if env is None else env.get("PATH")
-	return shutil.which(executable, path=path_value)
+	source = env if env is not None and "PATH" in env else host_process_env()
+	return shutil.which(executable, path=source.get("PATH"))
 
 
 def read_check_env_var(
@@ -1222,7 +1243,7 @@ def read_check_env_var(
 	if env is not None and name in env:
 		return env[name]
 
-	return os.environ.get(name)
+	return host_process_env().get(name)
 
 
 def get_check_path_separator(
@@ -1265,11 +1286,12 @@ def run_check_process_capture(
 	encoding: str | None = None,
 	on_chunk: Callable[[str, str], None] | None = None,
 	executor: RuntimeCheckExecutor | None = None,
+	stdin_text: str | None = None,
 ) -> ProcResult:
 	"""Runs a check process through an executor or on the local host.
 
-	Without an executor, the given environment variables are added to the current process
-	environment.
+	Without an executor, the given environment variables are added to the host environment from
+	host_process_env.
 	"""
 	if executor is not None:
 		return executor.run_process_capture(
@@ -1282,15 +1304,12 @@ def run_check_process_capture(
 			drain_after_kill=drain_after_kill,
 			encoding=encoding,
 			on_chunk=on_chunk,
+			stdin_text=stdin_text,
 		)
 
-	run_env: Mapping[str, str] | None
-	if env is None:
-		run_env = None
-	else:
-		merged = os.environ.copy()
-		merged.update(env)
-		run_env = merged
+	run_env = host_process_env()
+	if env is not None:
+		run_env.update(env)
 
 	resolved_cwd = None if cwd is None else _resolve_local_check_path(cwd)
 
@@ -1304,6 +1323,7 @@ def run_check_process_capture(
 		drain_after_kill=drain_after_kill,
 		encoding=encoding,
 		on_chunk=on_chunk,
+		stdin_text=stdin_text,
 	)
 
 

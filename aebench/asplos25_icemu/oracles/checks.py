@@ -2,14 +2,19 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
+from evaluator.oracles.freshness import read_sha256
 from evaluator.oracles.oracle_checks_runtime import (
 	RuntimeCheckExecutor,
 	RuntimePath,
 	check_read_file_text,
 	glob,
+	run_check_process_capture,
 )
 from evaluator.oracles.reporting import BaseCheck, CheckResult
 
@@ -41,6 +46,90 @@ def _parse_metrics(text: str, label: str) -> dict[str, float]:
 
 def _within_rel_tol(observed: float, expected: float, rel_tol: float) -> bool:
 	return abs(observed - expected) <= max(abs(expected) * rel_tol, 1e-9)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PatchedClangCheck(BaseCheck):
+	"""Requires that the clang at path runs, reports version, and is not the LLVM release binary.
+
+	The release clang names release_revision, the llvm-project commit it was built from, in its
+	version line. A clang built from the artifact's patched sources names the checkout's commit or
+	none, and prints "Initialized passes" before that line, so the check reads the first line that
+	starts with "clang version".
+	"""
+
+	path: RuntimePath
+	version: str
+	release_revision: str
+
+	def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
+		"""Runs clang --version and checks its version line."""
+		try:
+			result = run_check_process_capture(
+				cmd=(str(self.path), "--version"),
+				cwd=None,
+				env=None,
+				timeout_seconds=60.0,
+				executor=executor,
+			)
+		except (OSError, RuntimeError, ValueError) as exc:
+			return CheckResult.failure(f"could not run {self.path}: {exc}")
+		lines = [line.strip() for line in result.stdout.splitlines()]
+		version_line = next((line for line in lines if line.startswith("clang version")), "")
+		if result.returncode != 0 or not version_line.startswith(f"clang version {self.version}"):
+			return CheckResult.failure(
+				f"{self.path} --version exited {result.returncode} and printed {lines[:3]!r}, "
+				f"expected clang version {self.version}",
+				stdout=result.stdout,
+				stderr=result.stderr,
+			)
+		if self.release_revision in version_line:
+			return CheckResult.failure(
+				f"{self.path} is the LLVM release binary, not a build of the patched sources "
+				f"({version_line!r})"
+			)
+		return CheckResult.success(f"patched clang runs, {version_line!r}")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReplayCacheElfsDifferCheck(BaseCheck):
+	"""Requires that each replay-cache ELF differs from the uninstrumented ELF of its benchmark and
+	optimization level.
+
+	The patched clang adds ReplayCache instructions, so an identical pair was not built with it. A
+	missing ELF fails the check.
+	"""
+
+	root: RuntimePath
+	benchmarks: tuple[str, ...]
+	opt_levels: tuple[str, ...]
+
+	def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
+		"""Hashes every pair of ELFs and lists the pairs that are missing or identical."""
+		pairs = [
+			(
+				f"{benchmark}/build-replay-cache-{opt}/{benchmark}.elf",
+				f"{benchmark}/build-uninstrumented-{opt}/{benchmark}.elf",
+			)
+			for benchmark in self.benchmarks
+			for opt in self.opt_levels
+		]
+		try:
+			digests = read_sha256(self.root, [rel for pair in pairs for rel in pair], executor)
+		except OSError as exc:
+			return CheckResult.failure(f"could not hash the benchmark ELFs: {exc}")
+		missing = sorted(rel for pair in pairs for rel in pair if rel not in digests)
+		if missing:
+			return CheckResult.failure(f"missing {len(missing)} ELF(s): {missing[:8]}")
+		identical = [replay for replay, plain in pairs if digests[replay] == digests[plain]]
+		if identical:
+			return CheckResult.failure(
+				f"{len(identical)} replay-cache ELF(s) equal their uninstrumented build: "
+				f"{identical[:8]}"
+			)
+		return CheckResult.success(
+			f"all {len(pairs)} replay-cache ELFs differ from their uninstrumented builds"
+		)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -255,11 +344,45 @@ class EvaluationCheck(BaseCheck):
 		)
 
 
+def _execution_times(cells: list[Any]) -> Iterator[datetime]:
+	"""Yields the cell execution times that nbclient records in each code cell's metadata.
+
+	nbclient, which nbconvert --execute uses, stores the times as UTC ISO strings under
+	metadata.execution. Values that are not such times are skipped.
+	"""
+	for cell in cells:
+		execution = cell.get("metadata", {}).get("execution", {})
+		if not isinstance(execution, dict):
+			continue
+		for value in execution.values():
+			if not isinstance(value, str):
+				continue
+			try:
+				moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
+			except ValueError:
+				continue
+			yield moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ExecutedNotebooksCheck(BaseCheck):
+	"""Requires that each notebook was executed during the run without errors.
+
+	Every code cell needs an execution count and no error output. The repository commits its
+	notebooks already executed, so each notebook must also hold the cell execution times nbclient
+	records, all at or after started_at. A copy of a committed notebook has no such times.
+	"""
+
 	paths: tuple[tuple[str, RuntimePath], ...]
+	started_at: datetime | None
 
 	def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
+		"""Reads each notebook and checks its code cells and their execution times."""
+		if self.started_at is None:
+			return CheckResult.failure(
+				"no run start is known, so the notebooks cannot be shown to come from a run"
+			)
+		start = int(self.started_at.timestamp())
 		errors: list[str] = []
 		for label, path in self.paths:
 			try:
@@ -280,9 +403,16 @@ class ExecutedNotebooksCheck(BaseCheck):
 				for output in cell.get("outputs", [])
 			):
 				errors.append(f"{label}: contains an error output")
+			times = list(_execution_times(code_cells))
+			if not times:
+				errors.append(f"{label}: records no cell execution times")
+			elif int(min(times).timestamp()) < start:
+				errors.append(
+					f"{label}: cells executed at {min(times).isoformat()}, before the run started"
+				)
 
 		if errors:
 			return CheckResult.failure("notebook execution incomplete: " + "; ".join(errors))
 		return CheckResult.success(
-			message=f"all {len(self.paths)} notebooks executed without errors"
+			message=f"all {len(self.paths)} notebooks executed during the run without errors"
 		)

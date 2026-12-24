@@ -106,7 +106,7 @@ uv run python -m pytest tests/integration/
 | `test_monitoring_broker.py` | the broker supervisor driving the real `broker.py` over a unix socket | nothing more |
 | `test_workdir_snapshots.py` | the broker's snapshot requests, the Claude hook client and the hook | a btrfs workspace root, `CUPOLA_BTRFS_WORKSPACE_ROOT`, for some tests |
 | `cush/` | what cush reports to the broker about a command and the process around it | `cargo` |
-| `test_docker_backend.py`, `test_monitoring_docker.py`, `test_oracle_rescore.py` | the Docker runtime, the shell monitor in a real container, and rescoring a run in a saved image | Docker and the `agent-env:latest` image |
+| `test_docker_backend.py`, `test_monitoring_docker.py`, `test_oracle_rescore.py`, `test_noop.py` | the Docker runtime, the shell monitor in a real container, rescoring a run in a saved image, and `cupola task noop --all` on the mock task in Docker | Docker and the `agent-env:latest` image |
 | `test_file_events_kernel.py` | the eBPF recorder against a real container, and what each `--file-events` mode keeps | Docker, privileged containers, the recorder image (which the first monitored run builds) and `ubuntu:26.04` |
 
 [Workdir snapshots](run_benchmark.md#workdir-snapshots) explains how to set up a btrfs workspace root.

@@ -37,7 +37,7 @@ The Docker image also builds for arm64, although we have not tested Cupola on ar
 
 ### 2.2 Software
 
-* Docker 29.10.1, with the current user in the `docker` group (`sudo usermod -aG docker "$USER"`, then log out and back in), since Cupola calls `docker` without `sudo`
+* Docker 29.10.1, with the current user in the `docker` group (`sudo usermod -aG docker "$USER"`, then `newgrp docker` or reconnect over SSH), since Cupola calls `docker` without `sudo`
 * `git` 2.53.0
 * [`uv`](https://docs.astral.sh/uv/) 0.12.23, which also installs Python if needed
 * Python 3.12, which `uv` installs in step 2 of "[Getting started](README.md#3-getting-started)"
@@ -48,7 +48,7 @@ On a new Ubuntu 26.04 machine, users can install Docker by following [Docker's g
 sudo apt-get update
 sudo apt-get install -y git curl ca-certificates
 curl -LsSf https://astral.sh/uv/install.sh | sh
-source "$HOME/.local/bin/env"
+export PATH="$HOME/.local/bin:$PATH"
 ```
 Docker is needed only to build the image and to run tasks, so users can install Cupola, validate tasks, and run the checks in "[Development](README.md#7-development)" before setting it up. [docs/howtos/step_by_step.md](docs/howtos/step_by_step.md) walks through the whole installation, with a check after every step.
 
@@ -73,6 +73,7 @@ To run a task, users need credentials for at least one of the agents that Cupola
 | `codex_non_api` | Codex CLI with a ChatGPT subscription | `$HOME/.codex/auth.json`, or a file named by `CUPOLA_CODEX_AUTH_FILE` |
 | `deepseek` | DeepSeek Flash through the DSH CLI | `DEEPSEEK_API_KEY`, or a file named by `CUPOLA_DEEPSEEK_API_KEY_FILE` |
 | `zcode` | GLM-5.3-Flash through ZCode | `ZAI_CODING_PLAN_KEY`, or a file named by `CUPOLA_ZAI_CODING_PLAN_KEY_FILE` |
+| `noop` | no agent, to see which oracle phases pass without any work (see [`cupola task noop`](docs/architecture/oracle.md#10-runs-where-the-agent-does-nothing)) | none |
 
 To list the harnesses that Cupola finds, along with the credential each one needs, users can run
 ```bash
@@ -276,12 +277,12 @@ See [docs/howtos/testing.md](docs/howtos/testing.md) for more details on each ti
 
 ### 8.1 Disk usage
 
-By default, every run leaves behind its output directory (under `$CUPOLA_TASK_RUNS`), the artifact workspace the agent worked in (under `/tmp/workspaces/`), and a Docker image of the agent's container after the agent finished, which over several runs can fill the disk. Users can pass `--cleanup-workspace` and `--delete-image` to remove the workspace and the image after a run, although a run without its image cannot be rescored later (see [Rescore a run](docs/howtos/run_benchmark.md#rescore-a-run)); otherwise, we recommend checking `docker images` and the workspace directory between runs. Runs with `--workdir-snapshots` are an exception, since they keep their workspace and snapshots under `$CUPOLA_BTRFS_WORKSPACE_ROOT` even with `--cleanup-workspace`, and users have to remove them with `sudo btrfs subvolume delete`.
+By default, every run leaves behind its output directory (under `$CUPOLA_TASK_RUNS`), the artifact workspace the agent worked in (under `/tmp/workspaces/`), and a Docker image of the agent's container after the agent finished, which over several runs can fill the disk. Users can pass `--cleanup-workspace` and `--delete-image` to remove the workspace and the image after a run, although a run without its image cannot be rescored later (see [Rescore a run](docs/howtos/run_benchmark.md#rescore-a-run)); otherwise, we recommend checking `docker images` and the workspace directory between runs. Runs with `--workdir-snapshots` are an exception, since they keep their workspace and snapshots under `$CUPOLA_BTRFS_WORKSPACE_ROOT` even with `--cleanup-workspace`, and users have to remove them with `sudo btrfs subvolume delete`. A task that sets `docker = true` can also leave the containers and images its agent created on the host Docker daemon, which the run names in a warning and which users can remove with `--cleanup-host-docker` when no other run uses the same daemon at the same time (see [Run an agent](docs/howtos/run_benchmark.md#5-run-an-agent)).
 
 ### 8.2 Unregistered tasks
 
-A few directories under `aebench/` (`atc25_sieve`, `eurosys25_visualinux`, and `osdi25_verified_storage`) are not listed in `tasks.json` yet, so `uv run cupola task list` marks them `unregistered`. Users can still validate or run them by path, for example with `uv run cupola task validate aebench/eurosys25_visualinux`.
+Every directory under `aebench/` is listed in `tasks.json`. A directory that is not, for example a task you are still writing, shows as `unregistered` in `uv run cupola task list`, and you can still validate or run it by path, for example with `uv run cupola task validate aebench/<task>`.
 
 ### 8.3 Tasks that do not validate
 
-A few tasks do not load yet, and `uv run cupola task validate` reports them as invalid. The oracles of `osdi24_anvil` and `sosp23_acto` import modules that no longer exist, `osdi25_bpftime` has no oracles yet, and `atc25_sieve` has no reference data yet. `uv run cupola task list --validate` checks every task at once.
+Every task on main validates. `uv run cupola task list --validate` checks every task at once.

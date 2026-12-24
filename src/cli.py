@@ -5,16 +5,27 @@ import json
 import os
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from config import AppState, old_variable_warnings, resolve_settings
+from constants import DEFAULT_EXPECTED_OUTPUT_PATH
 from evaluator.loader import load_task_spec
 from evaluator.registry import TaskResolutionError, list_tasks, new_task_dir, resolve_task_ref
 from log import configure_logging
-from models import FILE_EVENTS_MODES, OracleFailureMode, PromptProfile, RunOptions
+from models import (
+	FILE_EVENTS_MODES,
+	HostDockerLeftovers,
+	OracleFailureMode,
+	PromptProfile,
+	RunOptions,
+)
 from project_config import load_project_config
 from runtime.agents import AgentConfigError
 from runtime.oracle_runner import DirectOracleRunner
 from trajectory_audit.service import DEFAULT_ESCALATION_MODEL, DEFAULT_PRIMARY_MODEL
+
+if TYPE_CHECKING:
+	from runtime.noop import NoopRow
 
 _TASK_REF_HELP = "A task id, as cupola task list prints it, or the path of a task directory."
 # Commands this checkout does not ship, with the name each message gives. The parser leaves them
@@ -67,6 +78,36 @@ def _build_parser() -> argparse.ArgumentParser:
 	_add_save_path(task_monitor)
 	task_monitor.set_defaults(monitor_commands=True)
 
+	task_noop = _add_command(
+		task_sub,
+		"noop",
+		"Run tasks with an agent that does nothing, to see which oracle phases pass.",
+		"Run a task, or every valid task one after another, through the normal pipeline with the "
+		"noop agent harness, which exits without doing any work. A phase that passes then checks "
+		"something the workspace already had. Tasks that need the host Docker daemon or run on "
+		"this machine run without --allow-host-docker or --allow-unsafe-local, since no agent "
+		"code runs. Each run writes a normal run directory and deletes its workspace. The exit "
+		"code is 1 when a run could not happen, and the scores never change it.",
+	)
+	task_noop.add_argument(
+		"task_ref",
+		metavar="task",
+		nargs="?",
+		default=None,
+		help=_TASK_REF_HELP + " Leave it out with --all.",
+	)
+	task_noop.add_argument(
+		"--all",
+		action="store_true",
+		help="Run every task that cupola task list --validate marks valid, list the invalid ones, "
+		"print a table of the phases that passed and write it to noop_summary.csv.",
+	)
+	task_noop.add_argument(
+		"--keep-image",
+		action="store_true",
+		help="Keep each run's saved Docker image, e.g. to rescore it. Default: delete it.",
+	)
+
 	task_init = _add_command(
 		task_sub,
 		"init",
@@ -114,9 +155,9 @@ def _build_parser() -> argparse.ArgumentParser:
 	task_template.add_argument("task_ref", metavar="task", help=_TASK_REF_HELP)
 	task_template.add_argument(
 		"--expected-output",
-		default="results/output.txt",
+		default=DEFAULT_EXPECTED_OUTPUT_PATH,
 		help="Path, relative to the workspace, of the output file the starter oracles compare "
-		"with refs/expected_result.txt. Default: results/output.txt.",
+		f"with refs/expected_result.txt. Default: {DEFAULT_EXPECTED_OUTPUT_PATH}.",
 	)
 
 	task_validate = _add_command(
@@ -321,6 +362,14 @@ def _add_run_options(parser: argparse.ArgumentParser) -> None:
 		"CUPOLA_PRESERVE_FAILED_WORKSPACE is set.",
 	)
 	parser.add_argument(
+		"--cleanup-host-docker",
+		action="store_true",
+		help="For a task that sets docker = true, remove after the oracle the containers and "
+		"images that appeared on the host Docker daemon during the run, other than "
+		"Cupola's own. Without it they are only recorded and named in a warning, since another "
+		"run on the same daemon in that time would have its containers and images removed too.",
+	)
+	parser.add_argument(
 		"--trajectory-audit",
 		action="store_true",
 		help="Record and audit the agent's shell-command trajectory after the run.",
@@ -438,6 +487,7 @@ def _handle_task(args: argparse.Namespace) -> int:
 			"run": _task_run,
 			"monitor": _task_run,
 			"init": _task_init,
+			"noop": _task_noop,
 			"list": _task_list,
 			"template": _task_template,
 			"validate": _task_validate,
@@ -445,7 +495,7 @@ def _handle_task(args: argparse.Namespace) -> int:
 		}.get(task_command)
 	if handler is None:
 		print(
-			"usage: cupola task {run,monitor,init,list,template,validate,oracle}",
+			"usage: cupola task {run,monitor,noop,init,list,template,validate,oracle}",
 			file=sys.stderr,
 		)
 		return 1
@@ -563,6 +613,10 @@ def _task_run(args: argparse.Namespace) -> int:
 				f"{tracked.deleted_count} deleted, {tracked.mode_changed_count} mode changed "
 				f"of {tracked.tracked} ({tracked.diff_path})"
 			)
+			if tracked.unreadable_count:
+				print(f"Artifact files Cupola could not read: {tracked.unreadable_count}")
+		if monitor.final_content is not None and monitor.final_content.error is not None:
+			print(f"Final workspace capture failed: {monitor.final_content.error}")
 		if monitor.system_files is not None:
 			system = monitor.system_files
 			print(
@@ -586,11 +640,26 @@ def _task_run(args: argparse.Namespace) -> int:
 		from runtime.reporting import snapshot_status
 
 		print(f"Docker snapshot: {snapshot_status(result.runtime_result.runtime)}")
+	if result.runtime_result.host_docker is not None:
+		_warn_host_docker(Path(result.runtime_result.host_docker.record_path))
 	print(f"Task status: {result.status.value}")
 	if result.runtime_result.error:
 		print(f"Error: {result.runtime_result.error}")
 	print(f"Oracle score: {result.oracle_result.score}")
 	return 0 if result.status.value == "success" else 1
+
+
+def _warn_host_docker(record_path: Path) -> None:
+	"""Prints a warning naming what the run left on the host Docker daemon, if anything."""
+	from runtime.host_docker import leftovers_warning
+
+	try:
+		leftovers = HostDockerLeftovers.model_validate_json(record_path.read_text(encoding="utf-8"))
+	except (OSError, ValueError) as exc:
+		print(f"warning: cannot read {record_path}: {exc}", file=sys.stderr)
+		return
+	for number, line in enumerate(leftovers_warning(leftovers, record_path)):
+		print(f"warning: {line}" if number == 0 else line, file=sys.stderr)
 
 
 def _output_dir_made(path: Path) -> None:
@@ -599,6 +668,81 @@ def _output_dir_made(path: Path) -> None:
 
 	print(f"Output: {path}", flush=True)
 	keep_console_output(path)
+
+
+def _task_noop(args: argparse.Namespace) -> int:
+	"""Runs one task, or every valid task with --all, with the noop harness.
+
+	Returns:
+		2 for a wrong pair of arguments, 1 when a run could not happen, and 0 otherwise.
+	"""
+	from runtime.noop import run_noop
+
+	if args.all == (args.task_ref is not None):
+		print("error: name one task, or pass --all", file=sys.stderr)
+		return 2
+	context = _build_context()
+	if args.all:
+		return _task_noop_all(context, keep_image=args.keep_image)
+	task_dir = resolve_task_ref(args.task_ref, project_state=context.project_state)
+	row = run_noop(
+		context,
+		args.task_ref,
+		task_dir,
+		keep_image=args.keep_image,
+		on_output_dir=_output_dir_made,
+	)
+	_print_noop_row(row)
+	return 1 if row.scores is None else 0
+
+
+def _print_noop_row(row: NoopRow) -> None:
+	"""Prints the phases a noop run passed and its oracle score, or why the run could not happen."""
+	from runtime.noop import PHASES
+
+	if row.scores is None:
+		print(f"Error: {row.error}")
+		return
+	passed = [phase for phase, score in zip(PHASES, row.scores) if score]
+	print(f"Phases passed: {', '.join(passed) or 'none'}")
+	print(f"Oracle score: {row.total}")
+
+
+def _task_noop_all(context: AppState, *, keep_image: bool) -> int:
+	"""Runs every valid task with the noop harness, then prints the table and writes the CSV."""
+	from datetime import datetime, timezone
+
+	from runtime.noop import (
+		render_table,
+		run_noop,
+		split_valid_tasks,
+		summary_path,
+		write_summary_csv,
+	)
+
+	state = context.project_state
+	started = datetime.now(timezone.utc)
+	tasks, invalid = split_valid_tasks(state)
+	rows = []
+	for number, listing in enumerate(tasks, 1):
+		print(f"[{number}/{len(tasks)}] {listing.task_id}", flush=True)
+		row = run_noop(
+			context,
+			listing.task_id,
+			listing.path,
+			keep_image=keep_image,
+			on_output_dir=_output_dir_made,
+		)
+		_print_noop_row(row)
+		rows.append(row)
+	path = summary_path(started)
+	write_summary_csv(rows, path)
+	print()
+	print(render_table(rows), end="")
+	if invalid:
+		print(f"\nSkipped, since invalid: {', '.join(invalid)}")
+	print(f"\nSummary: {path}")
+	return 1 if any(row.scores is None for row in rows) else 0
 
 
 def _task_init(args: argparse.Namespace) -> int:
@@ -876,6 +1020,7 @@ def _run_options(args: argparse.Namespace) -> RunOptions:
 		file_events=getattr(args, "file_events", "filtered"),
 		trajectory_audit=trajectory_audit,
 		oracle_fail_fast=bool(getattr(args, "oracle_fail_fast", False)),
+		cleanup_host_docker=bool(getattr(args, "cleanup_host_docker", False)),
 	)
 
 

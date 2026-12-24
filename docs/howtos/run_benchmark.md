@@ -31,14 +31,14 @@ uv run cupola init
 `cupola task validate` checks that a task has `task.toml`, `refs/` and `oracles/` and that they load, so run it before you run the task or debug its oracle. It takes a task id, as `cupola task list` prints it, or the path of a task directory:
 
 ```bash
-uv run cupola task validate osdi24_anvil
-uv run cupola task validate aebench/osdi24_anvil
+uv run cupola task validate osdi24_eet
+uv run cupola task validate aebench/osdi24_eet
 ```
 
 A valid task prints its directory:
 
 ```text
-Task is valid: /path/to/cupola/aebench/osdi24_anvil
+Task is valid: /path/to/cupola/aebench/osdi24_eet
 ```
 
 ## 4. Run just the oracle
@@ -73,6 +73,8 @@ A run whose image is gone cannot be rescored, for example after `--delete-image`
 error: the saved image run-snapshots:59dc3219724e of run $HOME/.cache/cupola/task-runs/asplos25_einsum_ir/2026-12-12_09-04-06_567275 no longer exists in Docker
 ```
 
+After `--delete-image`, the error says instead that the image `was deleted after the run`.
+
 `--run` cannot be combined with `--workspace-dir` or `--output-dir`.
 
 ### Score a workspace prepared by hand
@@ -80,9 +82,9 @@ error: the saved image run-snapshots:59dc3219724e of run $HOME/.cache/cupola/tas
 To score an artifact workspace that you prepared by hand, without running an agent:
 
 ```bash
-uv run cupola task oracle osdi24_anvil \
+uv run cupola task oracle osdi24_eet \
   --workspace-dir /path/to/artifact/workspace \
-  --output-dir /tmp/cupola-osdi24-anvil-oracle
+  --output-dir /tmp/cupola-osdi24-eet-oracle
 ```
 
 `--workspace-dir` points at the directory that holds what the artifact's setup, build, preparation and experiments produced. Without it, the oracle checks the task directory itself, which is useful only for simple smoke checks. Since these checks run on this machine, use `--run` to rescore a run in its saved image.
@@ -170,7 +172,7 @@ uv run cupola task run osdi24_kondo \
   --model claude-opus-5-5
 ```
 
-Cupola includes six harnesses, which `uv run cupola agent list` prints with the
+Cupola includes seven harnesses, which `uv run cupola agent list` prints with the
 credentials each one reads.
 
 | `--agent` | Credential |
@@ -181,6 +183,7 @@ credentials each one reads.
 | `claude_non_api` | a Claude subscription OAuth token, `CLAUDE_CODE_OAUTH_TOKEN` or the file that `CUPOLA_CLAUDE_OAUTH_TOKEN_FILE` names |
 | `deepseek` | `DEEPSEEK_API_KEY`, or the file that `CUPOLA_DEEPSEEK_API_KEY_FILE` names |
 | `zcode` | `ZAI_CODING_PLAN_KEY`, or the file that `CUPOLA_ZAI_CODING_PLAN_KEY_FILE` names |
+| `noop` | none, since it runs no agent (see [`cupola task noop`](../architecture/oracle.md#10-runs-where-the-agent-does-nothing)) |
 
 Cupola passes `--model` to the selected CLI, so pick a model that the account
 behind the credential can use (the examples above use the models that Cupola was
@@ -196,6 +199,13 @@ daemon. If a task sets `[run.runtime] mode = "local"`, add `--allow-unsafe-local
 which runs the agent's commands directly on the Chameleon instance. Without the
 option, such a run stops with an error before the agent starts. Use either
 option only on an instance you can throw away.
+
+The containers and images that the agent of a `docker = true` task leaves on
+the host daemon stay there after the run. The run records them in
+`host_docker_leftovers.json` and prints a warning with the command that removes
+them, and `--cleanup-host-docker` removes them after the oracle. Pass it only
+when no other run uses the same Docker daemon at the same time, since Cupola
+cannot tell that run's new containers and images from this one's.
 
 ## 6. Record the agent's commands
 
@@ -278,8 +288,9 @@ directory, and the run prints how many were recorded and lost.
 - `--file-events filtered` (the default) drops pseudo-files, reads of
   system libraries and a process's repeated opens for reading in the kernel, `all` keeps every
   event, and `off` records none.
-- The recorder needs privileged containers and builds its own image at the first use,
-  and if it cannot start, the run continues without file events.
+- The recorder needs privileged containers and builds its own image at first use.
+  It mounts tracefs inside its container if the supplied directory has no readable
+  tracepoints. If it cannot start, the run continues without file events.
 - [records.md](../architecture/records.md#file_eventsrawtsv) describes the
   record's format and what each mode drops.
 
@@ -289,7 +300,7 @@ These commands do not appear in `--help`, but the CLI still accepts them, with a
 
 ```bash
 uv run cupola run
-uv run cupola task export osdi24_anvil --output /tmp/tasks.jsonl
+uv run cupola task export osdi24_eet --output /tmp/tasks.jsonl
 uv run cupola task summarize /tmp/task-output --output-dir /tmp/summary
 uv run cupola runtime run --input-file /tmp/tasks.jsonl
 ```
@@ -364,8 +375,8 @@ max_size_bytes = 10_737_418_240  # 10 GB
 When a task fails in a way you do not understand, validate it first, then run its oracle on a workspace you choose and list the files the oracle wrote:
 
 ```bash
-uv run cupola task validate osdi24_anvil
-uv run cupola task oracle osdi24_anvil \
+uv run cupola task validate osdi24_eet
+uv run cupola task oracle osdi24_eet \
   --workspace-dir /path/to/artifact/workspace \
   --output-dir /tmp/cupola-oracle-check
 find /tmp/cupola-oracle-check -maxdepth 2 -type f -print

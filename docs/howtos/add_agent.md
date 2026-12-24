@@ -20,6 +20,7 @@ runtime image, so the Chameleon instance needs Docker but no agent CLI.
 | `claude_non_api` | Claude subscription OAuth token, from `CLAUDE_CODE_OAUTH_TOKEN` or the file named by `CUPOLA_CLAUDE_OAUTH_TOKEN_FILE` |
 | `deepseek` | `DEEPSEEK_API_KEY`, or the file named by `CUPOLA_DEEPSEEK_API_KEY_FILE` |
 | `zcode` | `ZAI_CODING_PLAN_KEY`, or the file named by `CUPOLA_ZAI_CODING_PLAN_KEY_FILE` |
+| `noop` | none, since it runs no agent (see [`cupola task noop`](../architecture/oracle.md#10-runs-where-the-agent-does-nothing)) |
 
 API keys and
 subscriptions use separate harnesses, so `codex` and `claude` need an API key
@@ -31,14 +32,14 @@ that the account behind the credential can use, e.g., `gpt-5.5` or
 ## DeepSeek and GLM
 
 `--agent deepseek --model deepseek-flash` runs DeepSeek through its DSH CLI with
-a key for the official DeepSeek API, and `--agent zcode --model glm-5.3-flash`
+a key for the official DeepSeek API, and `--agent zcode --model glm-5.4`
 runs GLM through ZCode with a Z.AI Personal Coding Plan key. Both run with high
 reasoning effort and a fresh CLI state for every run, without changing the
 artifact's `HOME`. Both also keep their CLI's native JSON log, which the trace
 viewer reads like the logs of the other agents. The runtime image installs DSH
-0.2.1-rc.5 from npm. It builds ZCode from a fixed commit of its source on
-GitHub, with a private Node 24.14.0 that leaves the image's own Node 22 alone,
-so building the image needs access to GitHub and the npm registry.
+0.3.0-rc.4 from npm. It builds ZCode CLI 0.18.4 from a fixed commit of its source on
+GitHub. Both use the image's Node.js 24.22.3. Building the image requires
+access to GitHub and the npm registry.
 
 ## Codex subscription
 
@@ -203,6 +204,10 @@ The script should follow these rules.
 - Start the CLI in its non-interactive mode with every permission prompt
   disabled, since the container is the sandbox, and turn off the CLI's own
   sandbox if it has one.
+- Turn off the CLI's tools that only work in a session that outlives the
+  turn, since the CLI exits when the agent ends its turn and nothing wakes it
+  later (`agents/claude/agent.sh` passes `--disallowedTools` for Claude Code's
+  `ScheduleWakeup` and `CronCreate`, among others).
 - Point the CLI's config directory at `$AGENT_STATE_DIR` (for example
   `CLAUDE_CONFIG_DIR`, `CODEX_HOME`). For `mode = "local"` tasks, `HOME` is your
   real home directory, so this prevents the run reading or changing your own
@@ -258,7 +263,7 @@ The `Dockerfile` runs every `agents/*/install.sh` as root while it builds the
 runtime image, with `AGENT_PREFIX=/opt/agents/<name>`, and the script should
 install an exact version of the CLI. When the CLI brings its own runtime,
 install it into the prefix and link the binary into `/usr/local/bin`, so the
-tools that artifacts see (Node.js 22, Python) stay unchanged. Several agents can
+tools that artifacts see (Node.js, Python) stay unchanged. Several agents can
 share one CLI, in which case only one of them needs the install script
 (`claude_non_api` uses the CLI that `claude`'s script installs).
 

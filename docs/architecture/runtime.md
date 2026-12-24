@@ -11,6 +11,7 @@ clone or copy source
   -> stop and commit the agent container
   -> run the oracle's four phases
   -> clean runtime credentials and temporary resources
+  -> record what the run left on the host Docker daemon, if the task uses it
 ```
 
 ## Workspace
@@ -31,14 +32,23 @@ task's upstream URL (without any credentials in it), empties the reflogs (each
 entry says `clone: from <cache>`), and copies in any objects the cache borrows
 through an alternates file. Commits, branches and `origin/*` refs are kept.
 
+With `--cleanup-workspace`, Cupola deletes the run's directory after the run.
+An artifact's own containers can leave files owned by root in it, which Cupola
+then deletes as root, from a short-lived container of the run's image that
+mounts only that directory, or else with `sudo -n`. If both fail, the directory
+stays and a warning names it.
+
 ## Agent runtime
 
 `LocalRuntime` runs commands directly in the prepared workspace, with no
 process isolation, the current user's home directory and the CLI versions
 installed on the machine (Docker mode uses the versions that the Cupola image
-installs). Since the agent CLIs run without interactive permission checks,
-local mode requires `--allow-unsafe-local`, and you should use it only on a
-disposable Chameleon instance.
+installs). Its commands, like the oracle's checks on the host, get your
+environment without Cupola's own virtual environment (`VIRTUAL_ENV`, the
+variables `uv run` sets and the environment's `bin` directory in `PATH`), so
+`python3` resolves as it would in your shell. Since the agent CLIs run without
+interactive permission checks, local mode requires `--allow-unsafe-local`, and
+you should use it only on a disposable Chameleon instance.
 
 `DockerRuntime` starts a container from `agent-env:latest` with the artifact
 workspace mounted at `/repo` and the temporary support directory at
@@ -46,7 +56,9 @@ workspace mounted at `/repo` and the temporary support directory at
 it installs during the run are still there for the task's oracle. If the
 artifact itself uses Docker (`artifact_requirements.docker = true`), Cupola also
 mounts the host Docker socket and mounts the workspace at its absolute host
-path, so Docker can resolve the bind mounts that the artifact creates. Such a
+path, so Docker can resolve the bind mounts that the artifact creates. The
+oracle's check container, which starts from the run's saved image, gets the
+same socket, so the oracle can check what the agent did with the daemon. Such a
 run needs `--allow-host-docker` and, again, a disposable Chameleon instance.
 
 Nothing the agent can see names the benchmark or the task, including the mounts
@@ -55,6 +67,21 @@ Nothing the agent can see names the benchmark or the task, including the mounts
 starts), and, through the host Docker socket, the container (`run-<random>`),
 snapshot image (`run-snapshots:<random>`) and oracle check container
 (`check-<time>`) names.
+
+The containers that the agent starts and the images that it builds through the
+host Docker socket outlive its own container. Cupola therefore lists the host
+daemon's containers and images right before the agent starts and again after
+the oracle, which may still need them, and records the new ones in
+`host_docker_leftovers.json` in the run directory, with their counts in
+`result.jsonl` and the report. Cupola's own containers and images, those named
+above and the eBPF recorder's container (`trace-<number>`) and image, are left
+out, and at the end of the run Cupola prints a warning that names the rest with
+the command that removes them. With `--cleanup-host-docker`, Cupola removes
+them itself after the oracle, the containers with `docker rm -f` and then the
+images with `docker rmi`, and records a removal that fails without failing the
+run. It does not remove them by default, since another run on the same daemon
+can create containers and images in the same time, and those would be removed
+too.
 
 `run.runtime.timeout_ms` sets the agent's time limit, after which GNU `timeout`
 sends `TERM` and, 30 seconds later, `KILL`. Cupola writes the agent's stdout and
@@ -127,6 +154,14 @@ cush stays in place when the snapshot is committed, which does no harm. With no
 socket mounted (as in the container that the oracle starts from that snapshot),
 it execs the preserved real shell and passes its output and exit status through
 unchanged.
+
+cush passes the command's output to the agent through pipes of its own, so it
+can record that output, and it returns as soon as the real shell exits, as bash
+would. A job that the command leaves running, as in `make && nohup ./run.sh &`,
+inherits those pipes and can hold them open long after the shell has exited, so
+cush reads them for only 200 ms more, records what it read and names the streams
+still held in the record's `held_open`. A detached process then forwards what
+the job writes later to the agent, so the job never writes into a closed pipe.
 
 Command monitoring requires `runtime.mode = "docker"`, and if cush cannot be
 installed or the probe fails, the run stops with an error.
@@ -207,12 +242,22 @@ wrapped, so `sh -c` and most `make` recipe lines do not appear in
 `artifact_requirements.docker = true` can start its own containers, which have
 neither cush nor the socket.
 
+Output that a background job writes more than 200 ms after its shell exits
+reaches the agent but not the trace, and `held_open` in the record says which
+streams it could have arrived on. The process that forwards it is a second
+`cush`, which an outer shell monitor that is a subreaper can list among its
+orphans.
+
 The agent can also defeat the monitor, as it runs with passwordless sudo and
 could put the original bash back itself or delete the preserved copy (which
 would leave the snapshot without a working shell). Nothing checks for this yet.
-Finally, the broker's probe that snapshots files walks the workspace before and
-after every command, and on a large artifact tree it runs out of time and
-reports `skipped`, so a missing file snapshot is normal.
+Finally, the broker's probe that snapshots files lists the workspace after
+commands end, off the path of the shells, and credits each shell with the
+changes whose ctime falls between its start and end (see
+[commands.jsonl](records.md#commandsjsonl)). The time a listing may take grows
+with the workspace, and when it runs out, or the workspace holds more than
+300,000 untracked files, the tracked files are still compared and only the
+untracked part is missing, which is normal on a large artifact tree.
 
 ## Oracle scoring
 
