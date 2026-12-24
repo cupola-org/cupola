@@ -10,11 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from evaluator.oracles.bases import TaskOracleExperimentRunsBase
-from evaluator.oracles.checks import (
-    ListSimilarityCheck,
-    PathKind,
-    SimilarityMetric,
-)
+from evaluator.oracles.checks import PathKind
 from evaluator.oracles.oracle_checks_runtime import (
     RuntimeCheckExecutor,
     RuntimePath,
@@ -24,12 +20,13 @@ from evaluator.oracles.reporting import BaseCheck, CheckResult
 
 from .consts import (
     ACCURACY_CSV_GLOB,
+    COUNT_METRICS,
     METRIC_KEYS,
+    METRIC_SIGNIFICANT_DIGITS,
     REQUIRED_RUNS,
     RESULTS_AGGREGATE,
     RESULTS_REF,
     RUN_KEY_BY_SIM_CLUSTER,
-    SIMILARITY_THRESHOLD,
     find_repo_root,
     repo_path,
 )
@@ -44,8 +41,8 @@ def _as_float(value: Any) -> float | None:
         parsed = float(value)
     except (TypeError, ValueError):
         return None
-    # NaN parses as a float but is not a valid metric or cluster id.
-    if math.isnan(parsed):
+    # Ignore non-finite metrics and cluster IDs.
+    if not math.isfinite(parsed):
         return None
     return parsed
 
@@ -83,24 +80,6 @@ def _load_reference(path: Path) -> dict[str, Any]:
     if not isinstance(runs, dict) or not runs:
         raise ValueError("accuracy metrics reference missing runs")
     return data
-
-
-def _metric_sequence(
-    runs: Mapping[str, Any],
-    *,
-    metric: str,
-    names: Sequence[str],
-) -> list[float]:
-    values: list[float] = []
-    for name in names:
-        entry = runs[name]
-        if not isinstance(entry, dict):
-            raise ValueError(f"run {name!r} must be an object")
-        parsed = _as_float(entry.get(metric))
-        if parsed is None:
-            raise ValueError(f"run {name!r} missing or invalid metric {metric!r}")
-        values.append(parsed)
-    return values
 
 
 def _complete_runs(
@@ -290,23 +269,15 @@ class ReferenceRunsExactCheck(BaseCheck):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class AccuracyMetricSimilarityCheck(BaseCheck):
-    """Pearson-correlate one metric across the fixed required accuracy runs."""
+class AccuracyMetricReferenceCheck(BaseCheck):
+    """Compare each run's metric with the reference for that simulator and cluster count."""
 
     repo_root: RuntimePath
     reference_path: Path
     metric: str
-    threshold: float
     required_runs: tuple[str, ...]
 
     def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
-        """Correlates one flow monitor metric of the four required runs with the reference, for the
-        accuracy results of Table 2 and Figure 2.
-
-        Every required run must be in refs/accuracy_metrics.ref.json and in the agent's results,
-        which _discover_observed_runs reads. The check passes when the Pearson similarity reaches
-        threshold.
-        """
         try:
             reference = _load_reference(self.reference_path)
         except (OSError, json.JSONDecodeError, ValueError) as exc:
@@ -316,51 +287,39 @@ class AccuracyMetricSimilarityCheck(BaseCheck):
         if not isinstance(runs, dict):
             return CheckResult.failure("reference runs must be an object")
 
-        ordered = list(self.required_runs)
-        for name in ordered:
-            if name not in _ALLOWED_RUNS:
-                return CheckResult.failure(f"disallowed run name: {name!r}")
-            if name not in runs:
-                return CheckResult.failure(f"reference missing run {name!r}")
-
         observed_runs = _discover_observed_runs(self.repo_root, executor)
         if observed_runs is None:
             return CheckResult.failure("missing or unparsable accuracy results")
 
-        missing = [name for name in ordered if name not in observed_runs]
-        if missing:
+        mismatches: list[str] = []
+        precision = f".{METRIC_SIGNIFICANT_DIGITS}g"
+        for name in self.required_runs:
+            entry = runs.get(name)
+            if not isinstance(entry, dict):
+                return CheckResult.failure(f"missing or invalid reference for {name!r}")
+            expected = _as_float(entry.get(self.metric))
+            if expected is None:
+                return CheckResult.failure(
+                    f"reference for {name!r} missing or invalid {self.metric!r}"
+                )
+            if name not in observed_runs:
+                return CheckResult.failure(f"missing accuracy run {name!r}")
+
+            observed = observed_runs[name][self.metric]
+            if self.metric in COUNT_METRICS:
+                matches = observed == expected
+            else:
+                # Compare at the simulator's reported precision, including for JSON that
+                # preserves extra digits.
+                matches = format(observed, precision) == format(expected, precision)
+            if not matches:
+                mismatches.append(f"{name}: expected {expected}, observed {observed}")
+
+        if mismatches:
             return CheckResult.failure(
-                "missing or unparsable accuracy runs: " + ", ".join(missing)
+                f"{self.metric} differs from reference: " + ", ".join(mismatches)
             )
-
-        try:
-            observed = _metric_sequence(
-                observed_runs,
-                metric=self.metric,
-                names=ordered,
-            )
-            expected = _metric_sequence(
-                runs,
-                metric=self.metric,
-                names=ordered,
-            )
-        except ValueError as exc:
-            return CheckResult.failure(str(exc))
-
-        if len(observed) < 2:
-            return CheckResult.failure(
-                f"need at least 2 values for {self.metric} correlation, "
-                f"found {len(observed)}"
-            )
-
-        return ListSimilarityCheck(
-            name=self.name,
-            optional=self.optional,
-            observed=observed,
-            reference=expected,
-            metric=SimilarityMetric.PEARSON,
-            min_similarity=self.threshold,
-        ).check(executor)
+        return CheckResult.success()
 
 
 class OracleExperimentRuns(TaskOracleExperimentRunsBase):
@@ -388,12 +347,11 @@ class OracleExperimentRuns(TaskOracleExperimentRunsBase):
 
         for metric in METRIC_KEYS:
             checks.append(
-                AccuracyMetricSimilarityCheck(
-                    name=f"accuracy_{metric}_correlation",
+                AccuracyMetricReferenceCheck(
+                    name=f"accuracy_{metric}_reference",
                     repo_root=repo_root,
                     reference_path=reference_path,
                     metric=metric,
-                    threshold=SIMILARITY_THRESHOLD,
                     required_runs=REQUIRED_RUNS,
                 )
             )
