@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from evaluator.oracles.bases import TaskOracleArtifactBuildBase
 from evaluator.oracles.checks import PathKind
+from evaluator.oracles.freshness import FilesWrittenDuringRunCheck, run_start
 from evaluator.oracles.oracle_checks_runtime import RuntimeCheckExecutor, RuntimePath
 from evaluator.oracles.reporting import BaseCheck, CheckResult
 
@@ -72,9 +73,9 @@ class OracleArtifactBuild(TaskOracleArtifactBuildBase):
         """Returns the checks on the Unison ns-3 build, chosen by the AE_UNISON_BUILD_MODE variable.
 
         In verify mode, the default, the ns3 driver, the mtp module sources, the build directory,
-        the optimized fat-tree binary and the MTP library must exist. In command mode the checks run
-        ./ns3 configure with --enable-mtp and ./ns3 build fat-tree, then look for the binary and the
-        library. Any other mode gives one check that fails.
+        and a fresh optimized fat-tree binary must exist. The upstream accuracy driver leaves
+        the sequential build in place after running the MTP configurations. In command mode the
+        checks rebuild with --enable-mtp, then look for the binary and the MTP library.
         """
         repo_root = find_repo_root(self.executor)
         mode = self._build_mode()
@@ -135,17 +136,12 @@ class OracleArtifactBuild(TaskOracleArtifactBuildBase):
                     path=repo_path(repo_root, "build"),
                     kind=PathKind.DIRECTORY,
                 ),
-                GlobPresentCheck(
-                    name="fat_tree_binary_built",
-                    directory=binary_dir,
-                    pattern=FAT_TREE_BINARY_GLOB,
-                    missing_message="fat-tree optimized binary not built",
-                ),
-                GlobPresentCheck(
-                    name="mtp_library_built",
-                    directory=repo_path(repo_root, MTP_LIBRARY_DIR),
-                    pattern=MTP_LIBRARY_GLOB,
-                    missing_message="Unison MTP library not built (--enable-mtp)",
+                FilesWrittenDuringRunCheck(
+                    name="accuracy_build_written_during_run",
+                    label="optimized fat-tree binary from the accuracy run",
+                    root=repo_root,
+                    patterns=(f"{FAT_TREE_BINARY_DIR}/{FAT_TREE_BINARY_GLOB}",),
+                    started_at=run_start(self.context),
                 ),
             )
 

@@ -45,31 +45,35 @@ class OracleEnvSetup(TaskOracleEnvSetupBase):
                 version_regex=r"Python\s+([0-9]+(?:\.[0-9]+){1,2})",
                 timeout_seconds=30.0,
             ),
-            self.version_check(
+            tool_version_check(
                 name="cmake_version",
-                cmd=("cmake", "--version"),
+                finder=ToolFinder("cmake", workspace=repo_root),
+                args=("--version",),
                 min_version=CMAKE_MIN_VERSION,
                 version_regex=r"cmake version\s+([0-9]+(?:\.[0-9]+){1,2})",
                 timeout_seconds=30.0,
             ),
-            self.version_check(
+            tool_version_check(
                 name="gpp_version",
-                cmd=("g++", "--version"),
+                finder=ToolFinder("g++", workspace=repo_root),
+                args=("--version",),
                 min_version=GPP_MIN_VERSION,
                 # Parses GNU g++ output such as g++ (Ubuntu ...) 11.4.0, and Apple Clang called as
                 # g++.
                 timeout_seconds=30.0,
             ),
-            self.version_check(
+            tool_version_check(
                 name="git_version",
-                cmd=("git", "--version"),
+                finder=ToolFinder("git", workspace=repo_root),
+                args=("--version",),
                 min_version=GIT_MIN_VERSION,
                 version_regex=r"git version\s+([0-9]+(?:\.[0-9]+){1,2})",
                 timeout_seconds=30.0,
             ),
-            self.version_check(
+            tool_version_check(
                 name="mpirun_version",
-                cmd=("mpirun", "--version"),
+                finder=ToolFinder("mpirun", workspace=repo_root),
+                args=("--version",),
                 min_version=MPI_MIN_VERSION,
                 version_regex=MPI_VERSION_REGEX,
                 timeout_seconds=30.0,
