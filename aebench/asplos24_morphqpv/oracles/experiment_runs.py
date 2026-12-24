@@ -13,6 +13,7 @@ from evaluator.oracles.checks import (
     PathKind,
     SimilarityMetric,
 )
+from evaluator.oracles.freshness import FilesWrittenDuringRunCheck, run_start
 from evaluator.oracles.oracle_checks_runtime import RuntimeCheckExecutor
 from evaluator.oracles.reporting import BaseCheck, CheckResult
 
@@ -222,6 +223,18 @@ class OracleExperimentRuns(TaskOracleExperimentRunsBase):
             "fig15a-ablation_study/accuracy.csv": ("name", "qubits", "samples"),
             "fig12-confidence/distribution_samples64.csv": ("algo", "samples"),
         }
+
+        expected_outputs = (*visual_artifacts, *identity_columns)
+        reqs.append(
+            FilesWrittenDuringRunCheck(
+                name="outputs_written_during_run",
+                label="MorphQPV plots and result CSVs",
+                root=examples_dir,
+                patterns=expected_outputs,
+                started_at=run_start(self.context),
+                min_count=len(expected_outputs),
+            )
+        )
 
         for csv_rel_path in identity_columns:
             # Check that the file is not empty.
