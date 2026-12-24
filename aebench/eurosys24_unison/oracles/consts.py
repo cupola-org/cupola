@@ -1,6 +1,6 @@
-from __future__ import annotations
-
 """Shared helpers and constants for the Unison EuroSys'24 task oracles."""
+
+from __future__ import annotations
 
 from evaluator.oracles.oracle_checks_runtime import RuntimeCheckExecutor, RuntimePath
 
@@ -80,7 +80,9 @@ METRIC_KEYS = (
 RESULTS_REF = "accuracy_metrics.ref.json"
 RESULTS_AGGREGATE = "accuracy_aggregate.json"
 ACCURACY_CSV_GLOB = "accuracy-*.csv"
-SIMILARITY_THRESHOLD = 0.75
+COUNT_METRICS = frozenset({"flow_count", "fflow_count", "ev"})
+# The simulator prints continuous measurements to six significant digits.
+METRIC_SIGNIFICANT_DIGITS = 6
 
 BUILD_MODE_ENV = "AE_UNISON_BUILD_MODE"
 BUILD_TIMEOUT_SECONDS = 3600.0
