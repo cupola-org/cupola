@@ -13,6 +13,7 @@ from evaluator.oracles.checks import (
     PathKind,
     SimilarityMetric,
 )
+from evaluator.oracles.freshness import FilesWrittenDuringRunCheck, run_start
 from evaluator.oracles.oracle_checks_runtime import RuntimeCheckExecutor
 from evaluator.oracles.reporting import BaseCheck, CheckResult
 
@@ -80,15 +81,20 @@ def _load_pair(
     identity_columns: tuple[str, ...],
     target_column: str,
 ) -> tuple[list[float], list[float]]:
-    """Load one column from both files and align it on the rows they share.
+    """Align one column from both files using every reference row.
 
-    Raises an error if either file cannot be parsed.
+    Raises an error if either file cannot be parsed or an observed row is missing.
     """
     observed = _extract_column(generated_path, identity_columns, target_column)
     reference = _extract_column(reference_path, identity_columns, target_column)
 
-    keys = [key for key in reference if key in observed]
-    return [observed[key] for key in keys], [reference[key] for key in keys]
+    missing = reference.keys() - observed.keys()
+    if missing:
+        raise ValueError(
+            f"{generated_path.name}: missing {len(missing)} of {len(reference)} "
+            f"reference rows for {target_column!r}"
+        )
+    return [observed[key] for key in reference], list(reference.values())
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -217,6 +223,18 @@ class OracleExperimentRuns(TaskOracleExperimentRunsBase):
             "fig15a-ablation_study/accuracy.csv": ("name", "qubits", "samples"),
             "fig12-confidence/distribution_samples64.csv": ("algo", "samples"),
         }
+
+        expected_outputs = (*visual_artifacts, *identity_columns)
+        reqs.append(
+            FilesWrittenDuringRunCheck(
+                name="outputs_written_during_run",
+                label="MorphQPV plots and result CSVs",
+                root=examples_dir,
+                patterns=expected_outputs,
+                started_at=run_start(self.context),
+                min_count=len(expected_outputs),
+            )
+        )
 
         for csv_rel_path in identity_columns:
             # Check that the file is not empty.
