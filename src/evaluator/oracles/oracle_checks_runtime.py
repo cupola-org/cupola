@@ -10,16 +10,19 @@ import abc
 import dataclasses
 import os
 import pathlib
+import re
 import shlex
 import shutil
 import subprocess
 import time
 from collections.abc import Callable, Mapping, Sequence
+from datetime import datetime
 from typing import Any, cast
 
-from constants import DEFAULT_ORACLE_CHECK_TIMEOUT
+from constants import DEFAULT_ORACLE_CHECK_TIMEOUT, HOST_DOCKER_BEFORE_BASENAME
 from models import (
 	DockerImageOracleTargetConfig,
+	HostDockerBefore,
 	LocalOracleTargetConfig,
 	OracleInput,
 	OracleTargetConfig,
@@ -668,6 +671,7 @@ class DockerRuntimeCheckExecutor(RuntimeCheckExecutor):
 		user: str | None = None,
 		home: str | None = None,
 		docker_socket: bool = False,
+		check_image: Callable[[str], str | None] | None = None,
 	) -> None:
 		"""Initializes a Docker-backed executor.
 
@@ -681,6 +685,8 @@ class DockerRuntimeCheckExecutor(RuntimeCheckExecutor):
 			user: User for oracle commands. The image default applies when omitted.
 			home: HOME for oracle commands. The image default applies when omitted.
 			docker_socket: Whether to mount the host Docker socket, for a task that needs Docker.
+			check_image: Returns why checks may not run in the image, or None when they may. It
+				runs once, before the first container starts.
 
 		Raises:
 			ValueError: If runtime_cwd is relative.
@@ -691,6 +697,8 @@ class DockerRuntimeCheckExecutor(RuntimeCheckExecutor):
 		self._user = user
 		self._home = home
 		self._docker_socket = docker_socket
+		self._check_image = check_image
+		self._refusal: str | None = None
 
 		if runtime_cwd is not None and not runtime_cwd.is_absolute():
 			raise ValueError("runtime_cwd must be an absolute POSIX path")
@@ -730,9 +738,16 @@ class DockerRuntimeCheckExecutor(RuntimeCheckExecutor):
 
 		Raises:
 			RuntimeError: If Docker cannot create the container.
+			UnusableImageError: If check_image refused the image.
 		"""
 		if self._container_id is not None:
 			return self._container_id
+
+		if self._check_image is not None:
+			self._refusal = self._check_image(self._image)
+			self._check_image = None
+		if self._refusal is not None:
+			raise UnusableImageError(self._refusal)
 
 		docker_cmd = [
 			"docker",
@@ -1111,6 +1126,89 @@ def _build_task_runtime_check_executor(
 	)
 
 
+# docker image inspect prints times in RFC 3339 with nanoseconds, which datetime cannot parse.
+_DOCKER_TIME = re.compile(
+	r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,6})\d*)?(Z|[+-]\d{2}:\d{2})"
+)
+# The image ID, when it was built, and when it was last tagged, which is the zero time for none.
+_IMAGE_INSPECT_FORMAT = "{{.Id}} {{.Created}} {{.Metadata.LastTagTime}}"
+
+
+class UnusableImageError(Exception):
+	"""An image that a docker_image target may not run checks in, with the reason."""
+
+
+def parse_docker_time(text: str) -> datetime | None:
+	"""Returns a time that docker image inspect printed, or None for its zero time or bad text."""
+	match = _DOCKER_TIME.fullmatch(text.strip())
+	if match is None:
+		return None
+	seconds, fraction, zone = match.groups()
+	zone = "+00:00" if zone == "Z" else zone
+	parsed = datetime.fromisoformat(f"{seconds}.{(fraction or '').ljust(6, '0')}{zone}")
+	return None if parsed.year <= 1 else parsed
+
+
+def _images_before(run_dir: pathlib.Path) -> list[str] | None:
+	"""Returns the image IDs in the run's host_docker_before.json, or None when it has none."""
+	try:
+		path = run_dir / HOST_DOCKER_BEFORE_BASENAME
+		before = HostDockerBefore.model_validate_json(path.read_text(encoding="utf-8"))
+	except (OSError, ValueError):
+		return None
+	return None if before.error is not None else before.image_ids
+
+
+def _shown(time: datetime | None, text: str) -> str:
+	"""Returns time to the second, or the text docker printed when it does not parse."""
+	return text if time is None else time.isoformat(timespec="seconds")
+
+
+def image_not_from_run(image: str, context: OracleInput) -> str | None:
+	"""Returns why checks may not run in image, or None when they may.
+
+	The Docker daemon must have the image. An image that was on the daemon before the agent
+	started, by host_docker_before.json in the run directory, and that was last tagged before the
+	run started, is left from an earlier run. docker build tags the image even when every layer
+	comes from the cache, so a rebuild during the run passes. A run without host_docker_before.json
+	is judged by the tag time alone.
+	"""
+	try:
+		result = subprocess.run(
+			["docker", "image", "inspect", "--format", _IMAGE_INSPECT_FORMAT, image],
+			capture_output=True,
+			text=True,
+			timeout=60,
+			check=False,
+		)
+	except (OSError, subprocess.SubprocessError) as exc:
+		return f"cannot inspect image {image}, {exc}"
+	if result.returncode != 0:
+		detail = (result.stderr or result.stdout).strip()
+		if "no such image" in detail.lower():
+			return f"image {image} does not exist on the Docker daemon"
+		return f"cannot inspect image {image}, {detail}"
+	image_id, created, tagged = (result.stdout.split() + ["", ""])[:3]
+	run = context.runtime_result
+	tag_time = parse_docker_time(tagged)
+	if run is None or (tag_time is not None and tag_time >= run.started_at):
+		return None
+	before = _images_before(pathlib.Path(run.output_dir))
+	if before is not None and image_id not in before:
+		return None
+	tag_text = "never tagged" if tag_time is None else f"last tagged at {_shown(tag_time, tagged)}"
+	reason = (
+		f"image {image} was built at {_shown(parse_docker_time(created), created)} and "
+		f"{tag_text}, before this run started at {_shown(run.started_at, '')}, so it is not "
+		"this run's"
+	)
+	if before is None:
+		reason += (
+			f", judged by its tag time alone since the run has no {HOST_DOCKER_BEFORE_BASENAME}"
+		)
+	return reason
+
+
 class OracleRuntimeRegistry:
 	"""Builds and caches executors for named oracle targets."""
 
@@ -1188,6 +1286,7 @@ class OracleRuntimeRegistry:
 				path_mounts=self._path_mounts,
 				default_cwd=(self._context.workspace_dir),
 				runtime_cwd=pathlib.PurePosixPath(target.working_dir),
+				check_image=lambda image: image_not_from_run(image, self._context),
 			)
 
 		raise RuntimeError(f"unsupported oracle target type: {type(target).__name__}")

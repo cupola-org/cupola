@@ -16,7 +16,13 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from models import HostDockerContainer, HostDockerImage, HostDockerInfo, HostDockerLeftovers
+from models import (
+	HostDockerBefore,
+	HostDockerContainer,
+	HostDockerImage,
+	HostDockerInfo,
+	HostDockerLeftovers,
+)
 
 from .monitors.ebpf.recorder import IMAGE as RECORDER_IMAGE
 
@@ -69,6 +75,17 @@ def list_daemon(docker: DockerCommand = run_docker) -> DaemonListing:
 	except RuntimeError as exc:
 		return DaemonListing(listed_at=listing.listed_at, error=str(exc))
 	return listing
+
+
+def write_images_before(listing: DaemonListing, path: Path) -> None:
+	"""Writes host_docker_before.json to path, with the IDs of the images in listing.
+
+	The oracle reads it to tell an image built during the run from one an earlier run left.
+	"""
+	record = HostDockerBefore(
+		listed_at=listing.listed_at, error=listing.error, image_ids=list(listing.images)
+	)
+	path.write_text(record.model_dump_json(indent=1) + "\n", encoding="utf-8")
 
 
 def _fill_listing(listing: DaemonListing, docker: DockerCommand) -> None:
