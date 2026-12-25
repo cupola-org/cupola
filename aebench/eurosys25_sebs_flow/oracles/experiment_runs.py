@@ -8,6 +8,11 @@ from pathlib import Path
 from typing import TypeAlias
 
 from evaluator.oracles import TaskOracleExperimentRunsBase
+from evaluator.oracles.freshness import (
+	FilesWrittenDuringRunCheck,
+	NoShippedCopiesCheck,
+	run_start,
+)
 from evaluator.oracles.oracle_checks_runtime import (
 	OraclePath,
 	RuntimeCheckExecutor,
@@ -23,11 +28,21 @@ _RUN_NAMES = (
 )
 _RESULTS_PATH = "evaluation/results.json"
 _LOG_PATH = "evaluation/analysis.log"
+_FIGURES_DIR = "evaluation/figures"
 _FIGURE_PATHS = (
 	"evaluation/figures/overhead-trip-booking.pdf",
 	"evaluation/figures/overhead-storage.pdf",
 	"evaluation/figures/invocation-latency.pdf",
 )
+# The SHA-256 of the figures that the repository ships in figures/plots/overhead, namely
+# overhead-6200.trip-booking.pdf, overhead-parallel-download.pdf and overhead-620.func-invo.pdf,
+# keyed by the name of the output that the same script writes. Matplotlib writes the creation time
+# into each PDF, so a figure the run regenerates differs from these.
+_SHIPPED_FIGURES = {
+	"overhead-trip-booking.pdf": "d3a245b24ed48e1d10de0fb12f6ebc5588a063f3691d3ac8c880614fc1c71af5",
+	"overhead-storage.pdf": "e2b1b58685f46a363cb19c390afdf86385bf2fd7df9511e6134842d41be64dd5",
+	"invocation-latency.pdf": "5af0f2dc8ecf80553d6232281f62e7f812c6676d25005a24e9e4648d0501df96",
+}
 _RESULT_REL_TOL = 1e-5
 _RESULT_ABS_TOL = 1e-6
 
@@ -183,7 +198,26 @@ class PdfOutputCheck(BaseCheck):
 
 class OracleExperimentRuns(TaskOracleExperimentRunsBase):
 	def requirements(self) -> Sequence[BaseCheck]:
+		"""Returns the checks on the analysis log, results.json and the three figures.
+
+		Each output must have been written during the run, and no figure may be a copy of the one
+		the repository ships.
+		"""
+		outputs = (_LOG_PATH, _RESULTS_PATH, *_FIGURE_PATHS)
 		checks: list[BaseCheck] = [
+			FilesWrittenDuringRunCheck(
+				name="outputs_written_during_run",
+				label="analysis log, results and figures",
+				root=self.runtime_path(),
+				patterns=outputs,
+				started_at=run_start(self.context),
+				min_count=len(outputs),
+			),
+			NoShippedCopiesCheck(
+				name="figures_not_shipped_copies",
+				root=self.runtime_path(_FIGURES_DIR),
+				shipped=_SHIPPED_FIGURES,
+			),
 			AnalysisLogCheck(
 				name="scoped_analysis_log",
 				path=self.runtime_path(_LOG_PATH),
