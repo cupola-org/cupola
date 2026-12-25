@@ -1,69 +1,104 @@
 from __future__ import annotations
+
 from collections.abc import Sequence
 
+from evaluator.oracles import TaskOracleEnvSetupBase
 from evaluator.oracles.reporting import BaseCheck
-from evaluator.oracles.bases import TaskOracleEnvSetupBase
-from evaluator.oracles.tool_lookup import ToolFinder, python_probe, tool_version_check
+from evaluator.oracles.tool_lookup import (
+	ToolFinder,
+	python_probe,
+	tool_command_check,
+	tool_version_check,
+)
 
-# The packages that the line-counting, startup, storage and YCSB scripts import. setup.sh installs
-# them with apt, into /usr/bin/python3, which the lookup also tries after the default PATH.
-_PYTHON_MODULES = ("prettytable", "toml")
+from .consts import VERUS_COMMIT, VERUS_RELEASE_DIR, VERUS_TOOLCHAIN
+
+# count_capybarakv_lines.py imports prettytable, which setup.sh installs with apt.
+_PYTHON_MODULES = ("prettytable",)
+
+# Directories the Dafny release is often unpacked into, and the one of dotnet tool install.
+_DAFNY_PATTERNS = ("~/dafny", "../dafny", "/opt/dafny", "~/.dotnet/tools")
+
 
 class OracleEnvSetup(TaskOracleEnvSetupBase):
-    def requirements(self) -> Sequence[BaseCheck]:
-        """Returns the checks on the tools the CapybaraKV and CapybaraNS builds and scripts need.
+	"""Check the tools that verify and count the lines of CapybaraKV and CapybaraNS."""
 
-        python3 must be at least 3.10, cargo at least 1.75 and scons at least 4.0. A Dafny.dll must
-        exist under the home directory. The check that /mnt/pmem is mounted is optional.
-        """
-        python = ToolFinder(
-            "python3",
-            workspace=self.runtime_path(),
-            extra_patterns=("/usr/bin",),
-            probe=python_probe(_PYTHON_MODULES, min_version=(3, 10)),
-        )
-        imports = ", ".join((*_PYTHON_MODULES, "sys"))
-        return (
-            # python3 is needed for the line-counting and plotting scripts. The supported OSes,
-            # Ubuntu 22.04 and Debian Bookworm, ship Python 3.10 or newer. The check uses the first
-            # python3 in which _PYTHON_MODULES import, as tool_lookup describes, and imports them
-            # too, so it fails when no python3 has them.
-            tool_version_check(
-                name="python3_version",
-                finder=python,
-                args=("-B", "-c", f"import {imports}; print('Python', sys.version.split()[0])"),
-                min_version=(3, 10, 0),
-            ),
-            
-            # cargo and rustc are needed for CapybaraKV. setup.sh mentions issues with Cargo 1.82.0
-            # and edition 2024, so the artifact assumes a fairly recent Rust toolchain.
-            self.version_check(
-                name="cargo_version",
-                cmd=("cargo", "--version"),
-                min_version=(1, 75, 0),
-            ),
-            
-            # scons is the build system for CapybaraNS. SCons 4.0.0 and newer is the standard for
-            # Python 3.
-            self.version_check(
-                name="scons_version",
-                cmd=("scons", "--version"),
-                min_version=(4, 0, 0),
-            ),
+	def requirements(self) -> Sequence[BaseCheck]:
+		"""Returns the checks on Rust, Verus, tokei, python3, .NET, Dafny, scons and sloccount.
 
-            # dafny is needed to verify CapybaraNS.
-            self.command_check(
-                name="dafny_exists",
-                cmd=("bash", "-c", "find ~ -name Dafny.dll -type f 2>/dev/null | grep -q 'Dafny.dll'"),
-                timeout_seconds=30.0,
-            ),
-            
-            # Check that the PM device, such as /mnt/pmem/, is mounted, since the performance
-            # benchmarks need it.
-            self.command_check(
-                name="pmem_mounted",
-                cmd=("mountpoint", "-q", "/mnt/pmem"),
-                timeout_seconds=5.0,
-                optional=True,
-            ),
-        )
+		Verus must be the build of the commit that setup.sh checks out, at the place verify-ae.sh
+		runs it from. capybaraNS/README.md asks for the .NET 8.0 SDK and Dafny 4.10.0, and SCons 4
+		is the first release for Python 3 only.
+		"""
+		workspace = self.runtime_path()
+		python = ToolFinder(
+			"python3",
+			workspace=workspace,
+			probe=python_probe(_PYTHON_MODULES, min_version=(3, 10)),
+		)
+		imports = ", ".join((*_PYTHON_MODULES, "sys"))
+		return (
+			tool_version_check(
+				name="cargo_version",
+				finder=ToolFinder("cargo", workspace=workspace),
+				args=("--version",),
+				min_version=(1, 75, 0),
+			),
+			# verify-ae.sh runs Verus from this place only. Verus looks for rustup on PATH and
+			# runs the Rust toolchain it was built with, and rustup run gives it both.
+			tool_command_check(
+				name="verus_version",
+				finder=ToolFinder("rustup", workspace=workspace),
+				cmd=("rustup", "run", VERUS_TOOLCHAIN, f"{VERUS_RELEASE_DIR}/verus", "--version"),
+				cwd=workspace,
+				signature=f".{VERUS_COMMIT}",
+				timeout_seconds=60.0,
+			),
+			tool_command_check(
+				name="tokei",
+				finder=ToolFinder("tokei", workspace=workspace),
+				cmd=("tokei", "--version"),
+				timeout_seconds=30.0,
+			),
+			tool_version_check(
+				name="python3_version",
+				finder=python,
+				args=("-B", "-c", f"import {imports}; print('Python', sys.version.split()[0])"),
+				min_version=(3, 10, 0),
+			),
+			tool_version_check(
+				name="dotnet_sdk_version",
+				finder=ToolFinder(
+					"dotnet",
+					workspace=workspace,
+					probe=("--version",),
+					probe_min_version=(8, 0, 0),
+				),
+				args=("--version",),
+				min_version=(8, 0, 0),
+			),
+			tool_version_check(
+				name="dafny_version",
+				finder=ToolFinder(
+					"dafny",
+					workspace=workspace,
+					extra_patterns=_DAFNY_PATTERNS,
+					probe=("--version",),
+					probe_min_version=(4, 10, 0),
+				),
+				args=("--version",),
+				min_version=(4, 10, 0),
+			),
+			tool_version_check(
+				name="scons_version",
+				finder=ToolFinder("scons", workspace=workspace),
+				args=("--version",),
+				min_version=(4, 0, 0),
+			),
+			tool_command_check(
+				name="sloccount",
+				finder=ToolFinder("sloccount", workspace=workspace),
+				cmd=("sloccount", "--version"),
+				timeout_seconds=30.0,
+			),
+		)
