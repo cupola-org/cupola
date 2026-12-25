@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -55,7 +56,57 @@ _PDF_PARTS_SCRIPT = (
 	'{ tail -c 1024 -- "$1" | grep -a -q "%%EOF" && echo eof || echo none; }'
 )
 
+# The lines that cold_starts.py, overhead.py and overhead_storage.py print for the values in the
+# reference. overhead.py prints a line with the platform and the year before the platform's
+# averages, and overhead_storage.py prints the platform, the size, the total and the overhead.
+_COLD_START_LINE = re.compile(r"benchmark:\s+(\S+)\s+platform:\s+(\S+)\s+% cold:\s+(\S+)")
+_TRIP_BOOKING_PLATFORM_LINE = re.compile(r"(aws|azure|gcp)/2024 burst 128")
+_TRIP_BOOKING_VALUE_LINE = re.compile(r"(total|execution|overhead) avg:\s+(\S+)")
+_TRIP_BOOKING_KEYS = {
+	"total": "total_seconds",
+	"execution": "critical_path_seconds",
+	"overhead": "orchestration_overhead_seconds",
+}
+_STORAGE_LINE = re.compile(r"(aws|azure|gcp) (2e\d+) \S+ (\S+)")
+
 JsonObject: TypeAlias = Mapping[str, object]
+
+
+def _number(text: str) -> float | None:
+	try:
+		return float(text)
+	except ValueError:
+		return None
+
+
+def _printed_values(sections: Mapping[str, str]) -> dict[str, dict[str, dict[str, float]]]:
+	"""Returns the values that the scripts printed in the log, in the layout of the reference.
+
+	The result has cold_start_percent, trip_booking and storage_overhead_seconds, each keyed by
+	platform. A line whose value is no number is left out.
+	"""
+	values: dict[str, dict[str, dict[str, float]]] = {
+		"cold_start_percent": {},
+		"trip_booking": {},
+		"storage_overhead_seconds": {},
+	}
+	for line in sections["cold_starts"].splitlines():
+		match = _COLD_START_LINE.fullmatch(line.strip())
+		if match and (value := _number(match[3])) is not None:
+			values["cold_start_percent"].setdefault(match[2], {})[match[1]] = value
+	platform = None
+	for line in sections["trip_booking_overhead"].splitlines():
+		if platform_match := _TRIP_BOOKING_PLATFORM_LINE.fullmatch(line.strip()):
+			platform = platform_match[1]
+		elif platform and (match := _TRIP_BOOKING_VALUE_LINE.fullmatch(line.strip())):
+			if (value := _number(match[2])) is not None:
+				key = _TRIP_BOOKING_KEYS[match[1]]
+				values["trip_booking"].setdefault(platform, {})[key] = value
+	for line in sections["storage_overhead"].splitlines():
+		match = _STORAGE_LINE.fullmatch(line.strip())
+		if match and (value := _number(match[3])) is not None:
+			values["storage_overhead_seconds"].setdefault(match[1], {})[match[2]] = value
+	return values
 
 
 def _read_json_object(path: OraclePath, executor: RuntimeCheckExecutor) -> JsonObject:
@@ -137,15 +188,25 @@ class AnalysisResultsCheck(BaseCheck):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class AnalysisLogCheck(BaseCheck):
+	"""Requires the four delimited runs in the log, and the values the scripts print in them.
+
+	cold_starts.py, overhead.py and overhead_storage.py print the cold-start percentages, the
+	trip-booking averages and the storage overheads, which must match the reference as in
+	results.json. invo_lat.py prints no values, so its run needs only its markers.
+	"""
+
 	path: OraclePath
+	reference_path: OraclePath
 
 	def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
 		try:
 			text = check_read_file_text(self.path, executor=executor)
-		except (OSError, RuntimeError, ValueError) as exc:
+			reference = _read_json_object(self.reference_path, executor)
+		except (OSError, RuntimeError, json.JSONDecodeError, ValueError) as exc:
 			return CheckResult.failure(f"could not read analysis log: {exc}")
 
 		position = 0
+		sections: dict[str, str] = {}
 		for run_name in _RUN_NAMES:
 			begin = f"===== BEGIN {run_name} ====="
 			end = f"===== END {run_name} status=0 ====="
@@ -153,14 +214,27 @@ class AnalysisLogCheck(BaseCheck):
 			end_at = text.find(end, begin_at + len(begin))
 			if begin_at < 0 or end_at < 0:
 				return CheckResult.failure(f"analysis.log: missing ordered markers for {run_name}")
+			sections[run_name] = text[begin_at + len(begin) : end_at]
 			position = end_at + len(end)
 
 		lower = text.lower()
 		for forbidden in ("traceback (most recent call last)", "timed out"):
 			if forbidden in lower:
 				return CheckResult.failure(f"analysis.log contains failure marker {forbidden!r}")
+
+		printed = _printed_values(sections)
+		errors: list[str] = []
+		value_count = _compare_results(
+			printed,
+			{key: reference[key] for key in printed},
+			label="analysis.log",
+			errors=errors,
+		)
+		if errors:
+			return CheckResult.failure("; ".join(errors[:8]))
 		return CheckResult.success(
-			f"all {len(_RUN_NAMES)} scoped analysis runs completed successfully"
+			f"all {len(_RUN_NAMES)} scoped analysis runs completed, and the {value_count} values "
+			"the scripts printed match the reference"
 		)
 
 
@@ -221,6 +295,7 @@ class OracleExperimentRuns(TaskOracleExperimentRunsBase):
 			AnalysisLogCheck(
 				name="scoped_analysis_log",
 				path=self.runtime_path(_LOG_PATH),
+				reference_path=self.ref_path("analysis.ref.json"),
 			),
 			AnalysisResultsCheck(
 				name="fixed_corpus_results",
