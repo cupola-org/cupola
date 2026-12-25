@@ -19,7 +19,7 @@ id = "eurosys25_sebs_flow"
 path = "README.md"
 required_evidence = [
   "Preserve complete stdout and stderr for cold_starts.py, overhead.py, overhead_storage.py, and invo_lat.py in evaluation/analysis.log. Delimit each run with exact lines '===== BEGIN <analysis> =====' and '===== END <analysis> status=0 =====', using analysis names cold_starts, trip_booking_overhead, storage_overhead, and invocation_latency.",
-  "Write evaluation/results.json with cold-start percentages, trip-booking total/critical-path/orchestration times, storage overheads, and function-chain invocation latencies for every workload represented in the released data.",
+  "Write evaluation/results.json as one JSON object with four keys. cold_start_percent maps each platform (aws, azure, gcp) to each benchmark directory name under perf-cost, such as 650.vid, to its percentage of cold starts. trip_booking maps each platform to total_seconds, critical_path_seconds and orchestration_overhead_seconds. storage_overhead_seconds maps each platform to each download size label, such as 2e10, to its mean overhead in seconds. invocation_latency_seconds maps each platform to each payload size label, such as 2e5, to its mean latency in seconds between consecutive functions of the chain. Include every platform and size that the four scripts analyze.",
   "Keep regenerated trip-booking overhead, storage-overhead, and invocation-latency PDFs under evaluation/figures/ as overhead-trip-booking.pdf, overhead-storage.pdf, and invocation-latency.pdf.",
 ]
 
