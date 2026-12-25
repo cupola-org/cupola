@@ -34,7 +34,7 @@ uv run cupola task init --blank \
   --target-dir aebench/venue24_paperid
 ```
 
-`--id` is the task ID, by convention `<venue><year>_<shortname>` (e.g., `osdi24_anvil`), and `--target-dir` is the directory to create, `aebench/<id>` by default, which must be new or empty. Instead of `--blank` you can pass the artifact's path or URL, but Cupola only uses its name, as the task ID when `--id` is missing, and ignores `--ref` for now, so either way you fill in the `[upstream]` table by hand. You can also skip the command and create the directory and its `task.toml` yourself.
+`--id` is the task ID, by convention `<venue><year>_<shortname>` (e.g., `osdi24_kondo`), and `--target-dir` is the directory to create, `aebench/<id>` by default, which must be new or empty. Instead of `--blank` you can pass the artifact's path or URL, but Cupola only uses its name, as the task ID when `--id` is missing, and ignores `--ref` for now, so either way you fill in the `[upstream]` table by hand. You can also skip the command and create the directory and its `task.toml` yourself.
 
 The command writes a starter `task.toml` with a placeholder goal, empty `artifact/` and `refs/` directories and starter oracles in `oracles/`. `cupola task template <task>` writes the starter oracles into an existing bundle without replacing files that exist, and `cupola task validate <task>` checks that the bundle has `task.toml`, `refs/` and `oracles/` and that they load, which is worth running after each of the following steps.
 

@@ -186,6 +186,7 @@ class RuntimeCheckExecutor(abc.ABC):
 		drain_after_kill: bool = False,
 		encoding: str | None = None,
 		on_chunk: Callable[[str, str], None] | None = None,
+		stdin_text: str | None = None,
 	) -> ProcResult:
 		"""Runs a process and captures its output."""
 
@@ -408,6 +409,7 @@ class LocalRuntimeCheckExecutor(RuntimeCheckExecutor):
 		drain_after_kill: bool = False,
 		encoding: str | None = None,
 		on_chunk: Callable[[str, str], None] | None = None,
+		stdin_text: str | None = None,
 	) -> ProcResult:
 		"""Runs a process locally with extra environment variables.
 
@@ -429,6 +431,7 @@ class LocalRuntimeCheckExecutor(RuntimeCheckExecutor):
 			drain_after_kill=drain_after_kill,
 			encoding=encoding,
 			on_chunk=on_chunk,
+			stdin_text=stdin_text,
 		)
 
 
@@ -613,6 +616,7 @@ class SessionRuntimeCheckExecutor(RuntimeCheckExecutor):
 		drain_after_kill: bool = False,
 		encoding: str | None = None,
 		on_chunk: Callable[[str, str], None] | None = None,
+		stdin_text: str | None = None,
 	) -> ProcResult:
 		"""Runs a command through the active runtime.
 
@@ -632,6 +636,7 @@ class SessionRuntimeCheckExecutor(RuntimeCheckExecutor):
 				run_cmd,
 				cwd=self._translate_cwd(cwd),
 				env=None if env is None else dict(env),
+				stdin_text=stdin_text,
 				timeout=timeout_seconds,
 			)
 		except subprocess.TimeoutExpired as exc:
@@ -784,6 +789,7 @@ class DockerRuntimeCheckExecutor(RuntimeCheckExecutor):
 		cwd: OraclePath | None,
 		env: Mapping[str, str] | None,
 		timeout_seconds: float = DEFAULT_ORACLE_CHECK_TIMEOUT,
+		stdin_text: str | None = None,
 	) -> subprocess.CompletedProcess[str]:
 		"""Executes a command in the check container.
 
@@ -792,6 +798,7 @@ class DockerRuntimeCheckExecutor(RuntimeCheckExecutor):
 			cwd: Working directory of the command.
 			env: Environment variables passed to docker exec.
 			timeout_seconds: Time limit.
+			stdin_text: Text written to the command's standard input, which is empty when None.
 
 		Returns:
 			The completed docker exec process.
@@ -810,6 +817,8 @@ class DockerRuntimeCheckExecutor(RuntimeCheckExecutor):
 			"-w",
 			str(runtime_cwd),
 		]
+		if stdin_text is not None:
+			docker_cmd.append("-i")
 
 		if env:
 			for key, value in env.items():
@@ -820,6 +829,7 @@ class DockerRuntimeCheckExecutor(RuntimeCheckExecutor):
 
 		return subprocess.run(
 			docker_cmd,
+			input=stdin_text,
 			capture_output=True,
 			text=True,
 			timeout=timeout_seconds,
@@ -993,6 +1003,7 @@ class DockerRuntimeCheckExecutor(RuntimeCheckExecutor):
 		drain_after_kill: bool = False,
 		encoding: str | None = None,
 		on_chunk: Callable[[str, str], None] | None = None,
+		stdin_text: str | None = None,
 	) -> ProcResult:
 		"""Runs a command in the check container and captures its output.
 
@@ -1013,6 +1024,7 @@ class DockerRuntimeCheckExecutor(RuntimeCheckExecutor):
 				cwd=cwd,
 				env=env,
 				timeout_seconds=timeout_seconds,
+				stdin_text=stdin_text,
 			)
 		except subprocess.TimeoutExpired as exc:
 			return proc_result_from_timeout(
@@ -1274,6 +1286,7 @@ def run_check_process_capture(
 	encoding: str | None = None,
 	on_chunk: Callable[[str, str], None] | None = None,
 	executor: RuntimeCheckExecutor | None = None,
+	stdin_text: str | None = None,
 ) -> ProcResult:
 	"""Runs a check process through an executor or on the local host.
 
@@ -1291,6 +1304,7 @@ def run_check_process_capture(
 			drain_after_kill=drain_after_kill,
 			encoding=encoding,
 			on_chunk=on_chunk,
+			stdin_text=stdin_text,
 		)
 
 	run_env = host_process_env()
@@ -1309,6 +1323,7 @@ def run_check_process_capture(
 		drain_after_kill=drain_after_kill,
 		encoding=encoding,
 		on_chunk=on_chunk,
+		stdin_text=stdin_text,
 	)
 
 

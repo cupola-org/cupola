@@ -32,14 +32,14 @@ that the account behind the credential can use, e.g., `gpt-5.5` or
 ## DeepSeek and GLM
 
 `--agent deepseek --model deepseek-flash` runs DeepSeek through its DSH CLI with
-a key for the official DeepSeek API, and `--agent zcode --model glm-5.3-flash`
+a key for the official DeepSeek API, and `--agent zcode --model glm-5.4`
 runs GLM through ZCode with a Z.AI Personal Coding Plan key. Both run with high
 reasoning effort and a fresh CLI state for every run, without changing the
 artifact's `HOME`. Both also keep their CLI's native JSON log, which the trace
 viewer reads like the logs of the other agents. The runtime image installs DSH
-0.2.1-rc.5 from npm. It builds ZCode from a fixed commit of its source on
-GitHub, with a private Node 24.14.0 that leaves the image's own Node 22 alone,
-so building the image needs access to GitHub and the npm registry.
+0.3.0-rc.4 from npm. It builds ZCode CLI 0.18.4 from a fixed commit of its source on
+GitHub. Both use the image's Node.js 24.22.3. Building the image requires
+access to GitHub and the npm registry.
 
 ## Codex subscription
 
@@ -189,6 +189,7 @@ is the agent's exit code (0 means success).
 | `AGENT_STATE_DIR` | where the CLI keeps its config, sessions and caches, deleted after the run |
 | `AGENT_TOOL_HOOK_SETTINGS` | the tool hook settings file, when `tool_hooks` hooks are installed |
 | `HOME` | `/home/agent` in Docker, your own home directory for `mode = "local"` tasks |
+| `PATH` | the image's `PATH` in Docker, with `/home/agent/.local/bin` first, your own `PATH` for `mode = "local"` tasks |
 | declared secrets | each `[[secrets]]` entry, as an ordinary environment variable |
 
 The `AGENT_*` variables are shell variables, not exported ones: `agent.sh` can
@@ -263,7 +264,7 @@ The `Dockerfile` runs every `agents/*/install.sh` as root while it builds the
 runtime image, with `AGENT_PREFIX=/opt/agents/<name>`, and the script should
 install an exact version of the CLI. When the CLI brings its own runtime,
 install it into the prefix and link the binary into `/usr/local/bin`, so the
-tools that artifacts see (Node.js 22, Python) stay unchanged. Several agents can
+tools that artifacts see (Node.js, Python) stay unchanged. Several agents can
 share one CLI, in which case only one of them needs the install script
 (`claude_non_api` uses the CLI that `claude`'s script installs).
 

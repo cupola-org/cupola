@@ -46,6 +46,7 @@ class FakeExecutor:
 		drain_after_kill=False,
 		encoding=None,
 		on_chunk=None,
+		stdin_text=None,
 	):
 		return ProcResult(
 			returncode=self.returncode, stdout=self.stdout, stderr=self.stderr, timed_out=False

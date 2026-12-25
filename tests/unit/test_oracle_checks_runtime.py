@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
@@ -11,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from evaluator.oracles.checks import MinMatchingEntryCountCheck
+from evaluator.oracles.checks import CommandCheck, MinMatchingEntryCountCheck
 from evaluator.oracles.oracle_checks_runtime import (
 	DockerRuntimeCheckExecutor,
 	LocalRuntimeCheckExecutor,
@@ -35,6 +36,7 @@ class _FakeRuntimeBackend:
 
 	def __init__(self) -> None:
 		self.calls: list[dict[str, Any]] = []
+		self.stdin_texts: list[str | None] = []
 		self.exception: Exception | None = None
 		self.returncode = 0
 		self.stdout = "runtime stdout"
@@ -47,7 +49,9 @@ class _FakeRuntimeBackend:
 		cwd: str,
 		env: Mapping[str, str] | None,
 		timeout: float,
+		stdin_text: str | None = None,
 	) -> subprocess.CompletedProcess[str]:
+		self.stdin_texts.append(stdin_text)
 		self.calls.append(
 			{
 				"cmd": list(cmd),
@@ -445,6 +449,57 @@ def test_local_executor_merges_environment_overrides(
 	assert result.timed_out is False
 
 
+def test_local_executor_writes_stdin_text_while_reading_output(tmp_path: Path) -> None:
+	# More than a pipe holds, so writing all of it before reading the output would block.
+	text = "x" * 300_000 + "\nend\n"
+	executor = LocalRuntimeCheckExecutor(default_cwd=tmp_path)
+
+	result = executor.run_process_capture(
+		cmd=(
+			sys.executable,
+			"-c",
+			"import shutil, sys; shutil.copyfileobj(sys.stdin.buffer, sys.stdout.buffer)",
+		),
+		cwd=None,
+		env=None,
+		timeout_seconds=10.0,
+		capture_limit_chars=len(text),
+		stdin_text=text,
+	)
+
+	assert result.returncode == 0
+	assert result.stdout == text
+	assert result.timed_out is False
+
+
+def test_command_check_reads_stdin_text(tmp_path: Path) -> None:
+	check = CommandCheck(
+		name="stdin",
+		cmd=(sys.executable, "-c", "import sys; print(sys.stdin.read().upper())"),
+		stdin_text="(exit)\n",
+		signature="(EXIT)",
+		timeout_seconds=10.0,
+	)
+
+	executor = LocalRuntimeCheckExecutor(default_cwd=tmp_path)
+
+	assert check.check(executor).ok
+	assert not dataclasses.replace(check, stdin_text=None).check(executor).ok
+
+
+def test_session_executor_passes_stdin_text_to_the_runtime(tmp_path: Path) -> None:
+	context = _oracle_context(tmp_path)
+	backend = _FakeRuntimeBackend()
+	executor = _session_executor(context, backend)
+
+	executor.run_process_capture(
+		cmd=("racket", "server.rkt"), cwd=None, env=None, timeout_seconds=3.0, stdin_text="(exit)\n"
+	)
+	executor.run_process_capture(cmd=("true",), cwd=None, env=None, timeout_seconds=3.0)
+
+	assert backend.stdin_texts == ["(exit)\n", None]
+
+
 def test_session_executor_translates_cwd_and_shell_command(
 	tmp_path: Path,
 ) -> None:
@@ -610,6 +665,41 @@ def test_docker_executor_starts_container_lazily_and_reuses_it(
 	executor.close()
 	container_removals = [command for command in calls if command[:3] == ["docker", "rm", "-f"]]
 	assert container_removals == [["docker", "rm", "-f", "container-id"]]
+
+
+def test_docker_executor_passes_stdin_text_to_docker_exec(
+	tmp_path: Path,
+	monkeypatch: pytest.MonkeyPatch,
+) -> None:
+	context = _oracle_context(tmp_path)
+	execs: list[tuple[list[str], str | None]] = []
+
+	def fake_run(cmd: Sequence[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+		command = list(cmd)
+		if command[:2] == ["docker", "exec"]:
+			execs.append((command, kwargs.get("input")))
+		stdout = "container-id\n" if command[:2] == ["docker", "run"] else ""
+		return subprocess.CompletedProcess(args=command, returncode=0, stdout=stdout, stderr="")
+
+	monkeypatch.setattr(subprocess, "run", fake_run)
+	executor = DockerRuntimeCheckExecutor(
+		image="oracle-image:latest",
+		path_mounts=build_path_mounts(context),
+		default_cwd=context.workspace_dir,
+	)
+
+	executor.run_process_capture(
+		cmd=("racket", "server.rkt"), cwd=None, env=None, timeout_seconds=3.0, stdin_text="(exit)\n"
+	)
+	executor.run_process_capture(cmd=("true",), cwd=None, env=None, timeout_seconds=3.0)
+
+	assert execs == [
+		(
+			["docker", "exec", "-w", "/workspace", "-i", "container-id", "racket", "server.rkt"],
+			"(exit)\n",
+		),
+		(["docker", "exec", "-w", "/workspace", "container-id", "true"], None),
+	]
 
 
 def test_docker_executor_restores_recorded_user_and_home(

@@ -370,7 +370,8 @@ class CommandCheck(BaseCheck):
 	"""Runs a command and optionally requires an output signature.
 
 	Commands run through the configured runtime executor. Output streams while the process runs, so
-	a signature is found even when the saved output is truncated.
+	a signature is found even when the saved output is truncated. The command reads stdin_text as
+	its standard input, which is empty when stdin_text is None.
 	"""
 
 	cmd: str | Sequence[str]
@@ -379,6 +380,7 @@ class CommandCheck(BaseCheck):
 	env: Mapping[str, str] = dataclasses.field(default_factory=dict)
 	use_shell: bool = False
 	signature: str | None = None
+	stdin_text: str | None = None
 
 	def __post_init__(self) -> None:
 		if self.timeout_seconds <= 0:
@@ -466,6 +468,7 @@ class CommandCheck(BaseCheck):
 				drain_after_kill=False,
 				on_chunk=on_chunk,
 				executor=executor,
+				stdin_text=self.stdin_text,
 			)
 		except (OSError, RuntimeError) as exc:
 			return CheckResult.failure(

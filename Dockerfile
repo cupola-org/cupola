@@ -56,9 +56,9 @@ RUN arch="$(dpkg --print-architecture)" \
     -o /usr/local/lib/docker/cli-plugins/docker-compose \
  && chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
 
-# Node.js 22 is part of the base environment that agents and artifacts see.
-RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
- && apt-get install -y --no-install-recommends nodejs \
+# Shared by the agent harnesses and artifacts.
+RUN curl -fsSL https://deb.nodesource.com/setup_24.x | bash - \
+ && apt-get install -y --no-install-recommends nodejs=24.22.3-1nodesource1 \
  && rm -rf /var/lib/apt/lists/*
 
 # Agent harnesses: runs agents/<name>/install.sh for every agent that has one.
@@ -86,5 +86,14 @@ RUN groupadd --gid 1000 agent \
 ################# cush copy #################
 COPY --from=cush-builder /build/cush/target/release/cush /usr/lib/shell-wrapper/shell
 RUN chmod 0755 /usr/lib/shell-wrapper/shell
+
+################# agent user's tools #################
+# The base image sets UV_TOOL_BIN_DIR to /usr/local/bin, which the agent user
+# cannot write, so uv tool install, pip install --user and pipx all put their
+# commands in ~/.local/bin, first on PATH. The directory exists from the start,
+# owned by the agent, so the ~/.profile of a login shell adds it to PATH too.
+ENV UV_TOOL_BIN_DIR=/home/agent/.local/bin
+ENV PATH=/home/agent/.local/bin:$PATH
+RUN install -d -o agent -g agent -m 0755 /home/agent/.local /home/agent/.local/bin
 
 CMD ["bash"]

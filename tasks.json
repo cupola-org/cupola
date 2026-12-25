@@ -22,14 +22,17 @@
     "asplos25_einsum_ir": {
       "path": "aebench/asplos25_einsum_ir"
     },
+    "asplos25_chassis": {
+      "path": "aebench/asplos25_chassis"
+    },
     "asplos24_gaia": {
       "path": "aebench/asplos24_gaia"
     },
-    "asplos25_herbie": {
-      "path": "aebench/asplos25_herbie"
-    },
     "asplos25_icemu": {
       "path": "aebench/asplos25_icemu"
+    },
+    "asplos25_powermove": {
+      "path": "aebench/asplos25_powermove"
     },
     "atc24_calchas": {
       "path": "aebench/atc24_calchas"
@@ -39,6 +42,9 @@
     },
     "atc25_ppipe": {
       "path": "aebench/atc25_ppipe"
+    },
+    "atc25_sieve": {
+      "path": "aebench/atc25_sieve"
     },
     "eurosys24_decarbonization_potential": {
       "path": "aebench/eurosys24_decarbonization_potential"
@@ -58,8 +64,8 @@
     "eurosys25_wali": {
       "path": "aebench/eurosys25_wali"
     },
-    "osdi24_anvil": {
-      "path": "aebench/osdi24_anvil"
+    "eurosys25_visualinux": {
+      "path": "aebench/eurosys25_visualinux"
     },
     "osdi24_eet": {
       "path": "aebench/osdi24_eet"
@@ -70,14 +76,11 @@
     "osdi24_pcs": {
       "path": "aebench/osdi24_pcs"
     },
-    "osdi25_bpftime": {
-      "path": "aebench/osdi25_bpftime"
-    },
     "osdi25_basilisk": {
       "path": "aebench/osdi25_basilisk"
     },
-    "sosp23_acto": {
-      "path": "aebench/sosp23_acto"
+    "osdi25_verified_storage": {
+      "path": "aebench/osdi25_verified_storage"
     },
     "sosp24_wasabi": {
       "path": "aebench/sosp24_wasabi"
