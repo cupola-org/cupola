@@ -6,40 +6,32 @@ from evaluator.oracles import TaskOracleArtifactBuildBase
 from evaluator.oracles.reporting import BaseCheck
 from evaluator.oracles.tool_lookup import ToolFinder, python_probe, tool_command_check
 
-from .consts import PYTHON_MIN_VERSION, REQUIRED_PY_MODULES
-
-_ANALYSIS_SCRIPTS = (
-	"analysis/cold_starts.py",
-	"analysis/overhead.py",
-	"analysis/overhead_storage.py",
-	"analysis/invo_lat.py",
-)
+from .consts import ANALYSIS_DIR, ANALYSIS_SCRIPTS, PYTHON_MIN_VERSION, REQUIRED_PY_MODULES
 
 
 class OracleArtifactBuild(TaskOracleArtifactBuildBase):
 	def requirements(self) -> Sequence[BaseCheck]:
-		"""Returns the check that the scoped analysis scripts compile.
+		"""Returns one check per scoped analysis script that it loads and prints its usage.
 
-		It uses the python3 that env_setup picks, the first one in which the analysis modules
-		import.
+		The scripts are plain Python with nothing to compile, so loading them is their build. Each
+		script imports its modules and parses its arguments at the top, so --help loads every
+		module the script uses and exits before it reads data. The checks run in analysis/, as
+		analysis/README.md does, with the python3 that env_setup picks, the first one in which
+		the analysis modules import.
 		"""
 		python = ToolFinder(
 			"python3",
 			workspace=self.runtime_path(),
 			probe=python_probe(REQUIRED_PY_MODULES, min_version=PYTHON_MIN_VERSION[:2]),
 		)
-		return (
+		return tuple(
 			tool_command_check(
-				name="scoped_analysis_scripts_compile",
+				name=f"{script.removesuffix('.py')}_loads",
 				finder=python,
-				cmd=(
-					"python3",
-					"-B",
-					"-c",
-					"import sys; [compile(open(path, 'rb').read(), path, 'exec') for path in sys.argv[1:]]",
-					*_ANALYSIS_SCRIPTS,
-				),
-				cwd=self.runtime_path(),
+				cmd=("python3", "-B", script, "--help"),
+				cwd=self.runtime_path(ANALYSIS_DIR),
 				timeout_seconds=120.0,
-			),
+				signature="usage:",
+			)
+			for script in ANALYSIS_SCRIPTS
 		)
