@@ -1,13 +1,12 @@
-"""Claude Code PreToolUse hook that snapshots the workspace before the tool runs.
+"""PreToolUse hook that snapshots the workspace before the tool runs.
 
 Installed for runs that take workdir snapshots. It reads the hook input from stdin, sends the tool
 call's metadata, never its input, to the command broker as a workdir snapshot request, and returns
 once the snapshot is taken. So the snapshot shows the workspace exactly as the tool found it.
 
-When the broker cannot be reached or the snapshot fails, the hook denies the tool call and stops the
-agent, so no tool runs without a snapshot.
+When the broker cannot be reached or the snapshot fails, the hook denies the tool call.
 
-Run it as python3 workdir_snapshot_hook.py [socket-path] [timeout-seconds]
+Run it as python3 workdir_snapshot_hook.py [socket-path] [timeout-seconds] [--exit-code-2]
 """
 
 from __future__ import annotations
@@ -70,8 +69,11 @@ def _recv_exactly(client: socket.socket, size: int) -> bytes:
 
 
 def _stop(reason: str) -> int:
-	message = f"Tool call blocked: the workspace snapshot failed, so the run is stopped: {reason}"
+	message = f"Tool call blocked: the workspace snapshot failed: {reason}"
 	print(message, file=sys.stderr)
+	# Codex ignores the whole denial if it includes Claude's continue:false.
+	if "--exit-code-2" in sys.argv:
+		return 2
 	# Deny this call and end the session. No tool may run without its snapshot.
 	json.dump(
 		{
