@@ -31,6 +31,15 @@ _FIGURE_PATHS = (
 _RESULT_REL_TOL = 1e-5
 _RESULT_ABS_TOL = 1e-6
 
+# Prints three lines for the file given as the argument, its size, then pdf when it starts with
+# the PDF header, then eof when its last 1024 bytes hold the PDF end marker, and none for a part
+# that is missing. The output is ASCII for any file, so it decodes as UTF-8.
+_PDF_PARTS_SCRIPT = (
+	'stat -c %s -- "$1" && '
+	'{ head -c 5 -- "$1" | grep -a -q "^%PDF-" && echo pdf || echo none; } && '
+	'{ tail -c 1024 -- "$1" | grep -a -q "%%EOF" && echo eof || echo none; }'
+)
+
 JsonObject: TypeAlias = Mapping[str, object]
 
 
@@ -142,20 +151,34 @@ class AnalysisLogCheck(BaseCheck):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class PdfOutputCheck(BaseCheck):
+	"""Requires a PDF of at least 1024 bytes with the PDF header and end marker.
+
+	The Docker runtime decodes the files it reads as UTF-8, which a PDF is not, so the check reads
+	the size with stat and the header and end with head and tail.
+	"""
+
 	path: OraclePath
 
 	def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
-		try:
-			data = executor.read_file_text(self.path, encoding="latin-1")
-		except (OSError, RuntimeError, ValueError) as exc:
-			return CheckResult.failure(f"could not read PDF output: {exc}")
-		if len(data) < 1024:
-			return CheckResult.failure(f"PDF output is only {len(data)} bytes")
-		if not data.startswith("%PDF-"):
-			return CheckResult.failure("PDF output has no PDF header")
-		if "%%EOF" not in data[-1024:]:
-			return CheckResult.failure("PDF output has no EOF marker")
-		return CheckResult.success(f"valid PDF output ({len(data)} bytes)")
+		resolved = str(executor.resolve_path(self.path))
+		result = executor.run_process_capture(
+			cmd=("bash", "-c", _PDF_PARTS_SCRIPT, "bash", resolved),
+			cwd=None,
+			env=None,
+			timeout_seconds=30.0,
+		)
+		lines = result.stdout.splitlines()
+		if result.returncode != 0 or len(lines) != 3 or not lines[0].isdigit():
+			detail = result.stderr.strip() or f"rc={result.returncode}"
+			return CheckResult.failure(f"could not read PDF output {resolved}: {detail}")
+		size, header, end = int(lines[0]), lines[1], lines[2]
+		if size < 1024:
+			return CheckResult.failure(f"PDF output {resolved} is only {size} bytes")
+		if header != "pdf":
+			return CheckResult.failure(f"PDF output {resolved} has no PDF header")
+		if end != "eof":
+			return CheckResult.failure(f"PDF output {resolved} has no EOF marker")
+		return CheckResult.success(f"valid PDF output {resolved} ({size} bytes)")
 
 
 class OracleExperimentRuns(TaskOracleExperimentRunsBase):
