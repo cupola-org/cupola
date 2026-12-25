@@ -24,7 +24,7 @@ required_evidence = [
 ]
 
 [run.runtime]
-mode = "local"
+mode = "docker"
 timeout_ms = 3600000
 gpu = false
 interactive = false
@@ -38,6 +38,10 @@ network = true
 
 [run.prompt]
 profile = "artifact-eval-v1"
+append = """
+NO CLOUD ACCESS:
+- The container has no cloud credentials, so the measurements in the Measurement setup section of README.md cannot run.
+"""
 
 [oracle]
 expected_score = 4
