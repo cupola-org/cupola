@@ -213,8 +213,18 @@ def _build_parser() -> argparse.ArgumentParser:
 		agent_sub, "list", "List the agent harnesses found and check their agent.toml files."
 	)
 
-	trace_p = _add_command(sub, "trace", "Export and view agent traces.")
+	trace_p = _add_command(sub, "trace", "Export, view, and redact agent traces.")
 	trace_sub = trace_p.add_subparsers(dest="trace_command")
+	trace_redact = _add_command(trace_sub, "redact", "Create a redacted copy of saved trace files.")
+	trace_redact.add_argument(
+		"directory", help="Directory containing completed run or monitor files."
+	)
+	trace_redact.add_argument(
+		"--output-dir", required=True, help="New directory for the sharing copy."
+	)
+	trace_redact.add_argument(
+		"--secret-file", help="Private UTF-8 file with additional secret values, one per line."
+	)
 	trace_export = _add_command(trace_sub, "export", "Export a run as a trace website.")
 	trace_export.add_argument(
 		"run_dir", help="Run directory, the one cupola task run prints after Output."
@@ -530,6 +540,20 @@ def _agent_list() -> int:
 
 def _handle_trace(args: argparse.Namespace) -> int:
 	trace_command = getattr(args, "trace_command", None)
+	if trace_command == "redact":
+		from trace_viewer.redaction import redact_directory
+
+		try:
+			output = redact_directory(
+				Path(args.directory),
+				Path(args.output_dir),
+				secret_file=_optional_path(args.secret_file),
+			)
+		except (OSError, ValueError) as exc:
+			print(f"Could not redact traces: {exc}", file=sys.stderr)
+			return 1
+		print(f"Redacted copy: {output}")
+		return 0
 	if trace_command == "export":
 		from trace_viewer import export_trace_site
 
@@ -550,7 +574,7 @@ def _handle_trace(args: argparse.Namespace) -> int:
 		state = _build_context().project_state
 		follow_latest(state.config.resolve_task_runs_dir(state.root))
 		return 0
-	print("usage: cupola trace {export,serve,follow}", file=sys.stderr)
+	print("usage: cupola trace {redact,export,serve,follow}", file=sys.stderr)
 	return 1
 
 
