@@ -53,7 +53,10 @@ you should use it only on a disposable Chameleon instance.
 `DockerRuntime` starts a container from `agent-env:latest` with the artifact
 workspace mounted at `/repo` and the temporary support directory at
 `/run/agent`. The agent's home directory is `/home/agent`, so the dependencies
-it installs during the run are still there for the task's oracle. If the
+it installs during the run are still there for the task's oracle. The commands
+that `uv tool install`, `pip install --user` and `pipx` install go to
+`/home/agent/.local/bin`, which the image puts first on `PATH`, so the agent
+runs them by name in login and non-login shells. If the
 artifact itself uses Docker (`artifact_requirements.docker = true`), Cupola also
 mounts the host Docker socket and mounts the workspace at its absolute host
 path, so Docker can resolve the bind mounts that the artifact creates. The

@@ -189,6 +189,7 @@ is the agent's exit code (0 means success).
 | `AGENT_STATE_DIR` | where the CLI keeps its config, sessions and caches, deleted after the run |
 | `AGENT_TOOL_HOOK_SETTINGS` | the tool hook settings file, when `tool_hooks` hooks are installed |
 | `HOME` | `/home/agent` in Docker, your own home directory for `mode = "local"` tasks |
+| `PATH` | the image's `PATH` in Docker, with `/home/agent/.local/bin` first, your own `PATH` for `mode = "local"` tasks |
 | declared secrets | each `[[secrets]]` entry, as an ordinary environment variable |
 
 The `AGENT_*` variables are shell variables, not exported ones: `agent.sh` can
