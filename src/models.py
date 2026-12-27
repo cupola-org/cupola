@@ -197,9 +197,8 @@ class HardwareRequirements(_Model):
 class ArtifactRequirementsConfig(_Model):
 	docker: bool = False
 	compose: bool = False
-	# The host's Docker daemon instead of one of the run's own. Only for tasks an
-	# inner daemon cannot serve (kind needs privileged containers; wali measures
-	# Docker itself); the agent can then read the whole host.
+	# Mounts the host's Docker socket, for a task that the run's own Docker daemon cannot serve,
+	# such as one that measures Docker itself. The agent can then read the whole host.
 	host_docker: bool = False
 	hardware: HardwareRequirements | None = None
 

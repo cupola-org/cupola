@@ -508,7 +508,7 @@ def test_docker_artifact_workspace_mount_preserves_host_path(tmp_path: Path) -> 
 	)
 	support_dir = tmp_path / "agent-support"
 	support_dir.mkdir()
-	# The run's own Docker daemon, which start() runs before this command.
+	# start() starts the run's own Docker daemon before it builds this command.
 	runtime = DockerRuntime(
 		container_name="test-container",
 		resolved_image="agent-env:latest",

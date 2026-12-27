@@ -693,8 +693,8 @@ in the order of `cupola task list` (see
 A task that sets `host_docker = true` in `[run.artifact_requirements]` gives
 the agent the host Docker socket, so the containers it starts and the images it
 builds stay on the host daemon after its own container is removed. A task with
-only `docker = true` leaves there the images Cupola copies from the run's own
-daemon for its `docker_image` oracle targets. Cupola lists
+only `docker = true` leaves on the host daemon the images that Cupola copies
+from the run's own daemon for its `docker_image` oracle targets. Cupola lists
 the daemon's containers (`docker ps -a`) and images (`docker images`) right
 before the agent starts and again after the oracle, and this file holds the
 new ones. It leaves out Cupola's own, namely the run's container

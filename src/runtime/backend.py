@@ -129,7 +129,8 @@ def _env_flags(env: Mapping[str, str] | None) -> list[str]:
 	return flags
 
 
-# The run's own Docker daemon, for tasks that need Docker but not the host's.
+# The run's own Docker daemon runs in a container of this image, and the run waits this long
+# for it to answer.
 DOCKER_SIDECAR_IMAGE = "docker:27-dind"
 _DOCKER_SIDECAR_READY_SECONDS = 120
 
@@ -153,7 +154,7 @@ class DockerRuntime:
 	# what the agent left on the host daemon.
 	committed_images: list[str] = field(default_factory=list)
 	path_separator: str = ":"
-	# The run's own Docker daemon and the host folder holding its socket.
+	# The run's own Docker daemon and the host directory that holds its socket.
 	docker_sidecar: str | None = None
 	docker_socket_dir: str | None = None
 
@@ -498,8 +499,8 @@ class DockerRuntime:
 		# would hide a workspace under /tmp.
 		cmd += ["--tmpfs", "/tmp", "-e", "DOCKER_TLS_CERTDIR="]
 		cmd += ["-v", f"{self.docker_socket_dir}:/run/inner", "-v", f"{workspace}:{workspace}"]
-		# The host's docker group owns the socket, so this process can use it and the
-		# agent's user is added to it like to the host's (agent_runner).
+		# The socket gets the group of the host's socket, so this process can use it, and
+		# agent_runner adds the agent's user to that group, as it does for the host's socket.
 		group = os.stat("/var/run/docker.sock").st_gid
 		cmd += [DOCKER_SIDECAR_IMAGE, "--host=unix:///run/inner/docker.sock", f"--group={group}"]
 		result = subprocess.run(cmd, capture_output=True, text=True, check=False)
@@ -541,7 +542,8 @@ class DockerRuntime:
 			save.stdout.close()
 			if save.wait() != 0 or load.returncode != 0:
 				raise RuntimeError(f"failed to copy image {image} from the run's Docker daemon")
-			# Copying is the cheap option while images stay a few GB; this tracks it.
+			# Copying stays cheap while images are a few GB, and this line logs the size and time
+			# of each copy to track that.
 			logger.info(
 				"copied image %s (%s bytes) from the run's Docker daemon in %.0f s",
 				image,

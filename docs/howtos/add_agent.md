@@ -143,9 +143,8 @@ Chameleon instance that you can throw away.
 
 Some `task.toml` files set `[run.artifact_requirements] docker = true` because
 the artifact must build or run its own Docker image, and those runs get a
-Docker daemon of their own. A few also set `host_docker = true` because they
-need the host's daemon, and runs of these tasks, and only these, need
-`--allow-host-docker`:
+Docker daemon of their own. A task that also sets `host_docker = true` needs
+the host's daemon, and only runs of such tasks need `--allow-host-docker`:
 
 ```bash
 uv run cupola task run eurosys25_wali \

@@ -1114,7 +1114,7 @@ def _build_task_runtime_check_executor(
 def _oracle_docker_socket(context: OracleInput) -> str | None:
 	"""Returns the Docker socket the agent's container had, for the check container.
 
-	A rescore has no run's daemon, which is removed with the run, so it gets the host's.
+	The run's own daemon is removed with the run, so a rescore gets the host's socket.
 	"""
 	if not context.needs_docker:
 		return None

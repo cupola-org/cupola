@@ -65,10 +65,10 @@ containers, so Docker can resolve the bind mounts that the artifact creates.
 The oracle's check container, which starts from the run's saved image, gets the
 same socket, so the oracle can check what the agent did with the daemon. The
 images that `docker_image` oracle targets name are copied to the host's daemon
-for the oracle, and the sidecar is removed during cleanup. Tasks that set
-`host_docker = true` (kind needs privileged containers, and wali measures
-Docker itself) get the host Docker socket instead, which needs
-`--allow-host-docker` and, again, a disposable Chameleon instance.
+for the oracle, and the sidecar is removed during cleanup. Only
+`eurosys25_wali`, which measures Docker itself, sets `host_docker = true`, and
+its runs get the host Docker socket, which needs `--allow-host-docker` and,
+again, a disposable Chameleon instance.
 
 Nothing the agent can see names the benchmark or the task, including the mounts
 (`/run/agent`, `/run/cmd`, `/run/agent-hooks`), the variables `agent.sh` reads
