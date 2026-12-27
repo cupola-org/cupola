@@ -508,32 +508,32 @@ class DockerRuntime:
 				f"failed to start the run's Docker daemon: {(result.stderr or result.stdout).strip()}"
 			)
 		deadline = time.monotonic() + _DOCKER_SIDECAR_READY_SECONDS
-		while self._inner_docker(["version"]).returncode != 0:
+		version = self._inner_docker("version")
+		while subprocess.run(version, capture_output=True, check=False).returncode != 0:
 			if time.monotonic() > deadline:
 				raise RuntimeError("the run's Docker daemon did not start")
 			time.sleep(1)
 
-	def _inner_docker(self, args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[Any]:
-		"""Runs a docker command against the run's own daemon."""
-		host = f"unix://{self.docker_socket_dir}/docker.sock"
-		return subprocess.run(
-			["docker", "-H", host, *args], capture_output=True, check=False, **kwargs
-		)
+	def _inner_docker(self, *args: str) -> list[str]:
+		"""Returns a docker command that talks to the run's own daemon."""
+		return ["docker", "-H", f"unix://{self.docker_socket_dir}/docker.sock", *args]
 
 	def copy_docker_images(self, images: list[str]) -> None:
 		"""Copies images the agent built in the run's own daemon to the host's, for the oracle."""
 		if self.docker_sidecar is None:
 			return
 		for image in images:
-			if self._inner_docker(["image", "inspect", image]).returncode != 0:
+			size = subprocess.run(
+				self._inner_docker("image", "inspect", "--format", "{{.Size}}", image),
+				capture_output=True,
+				text=True,
+				check=False,
+			)
+			if size.returncode != 0:
 				logger.warning("the run's Docker daemon has no image %s for the oracle", image)
 				continue
-			size = self._inner_docker(
-				["image", "inspect", "--format", "{{.Size}}", image], text=True
-			)
 			started = time.monotonic()
-			host = f"unix://{self.docker_socket_dir}/docker.sock"
-			save = subprocess.Popen(["docker", "-H", host, "save", image], stdout=subprocess.PIPE)
+			save = subprocess.Popen(self._inner_docker("save", image), stdout=subprocess.PIPE)
 			assert save.stdout is not None
 			load = subprocess.run(
 				["docker", "load", "-q"], stdin=save.stdout, capture_output=True, check=False
@@ -545,7 +545,7 @@ class DockerRuntime:
 			logger.info(
 				"copied image %s (%s bytes) from the run's Docker daemon in %.0f s",
 				image,
-				size.stdout.strip() or "unknown",
+				size.stdout.strip(),
 				time.monotonic() - started,
 			)
 
