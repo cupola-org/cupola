@@ -181,7 +181,7 @@ Before running a task, users should check its `task.toml` for the settings below
 
 | Setting in `task.toml` | Option to add | Effect |
 | --- | --- | --- |
-| `[run.artifact_requirements] docker = true` | none | Gives the agent a Docker daemon of its own, in a sidecar container |
+| `[run.artifact_requirements] docker = true` | none | Gives the agent a Docker daemon of its own, in a helper container |
 | `[run.artifact_requirements] host_docker = true` | `--allow-host-docker` | Gives the agent control of the host's Docker daemon |
 | `[run.runtime] mode = "local"` | `--allow-unsafe-local` | Runs the agent directly on the host, without a container |
 

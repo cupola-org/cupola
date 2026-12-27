@@ -131,8 +131,8 @@ def _env_flags(env: Mapping[str, str] | None) -> list[str]:
 
 # The run's own Docker daemon runs in a container of this image, and the run waits this long
 # for it to answer.
-DOCKER_SIDECAR_IMAGE = "docker:27-dind"
-_DOCKER_SIDECAR_READY_SECONDS = 120
+DOCKER_HELPER_IMAGE = "docker:27-dind"
+_DOCKER_HELPER_READY_SECONDS = 120
 
 
 @dataclass(slots=True)
@@ -155,7 +155,7 @@ class DockerRuntime:
 	committed_images: list[str] = field(default_factory=list)
 	path_separator: str = ":"
 	# The run's own Docker daemon and the host directory that holds its socket.
-	docker_sidecar: str | None = None
+	docker_helper: str | None = None
 	docker_socket_dir: str | None = None
 
 	def _docker_run_command(self, session: RunSession) -> list[str]:
@@ -234,7 +234,7 @@ class DockerRuntime:
 
 		requirements = session.run_spec.artifact_requirements
 		if requirements.docker and not requirements.host_docker:
-			self._start_docker_sidecar(session)
+			self._start_docker_helper(session)
 		cmd = self._docker_run_command(session)
 
 		result = subprocess.run(cmd, capture_output=True, text=True, check=False)
@@ -486,15 +486,15 @@ class DockerRuntime:
 					image,
 					(result.stderr or result.stdout).strip(),
 				)
-		self._remove_docker_sidecar()
+		self._remove_docker_helper()
 
-	def _start_docker_sidecar(self, session: RunSession) -> None:
+	def _start_docker_helper(self, session: RunSession) -> None:
 		"""Starts the run's own Docker daemon, which sees the workspace at its host path."""
 		assert self.container_name is not None
 		self.docker_socket_dir = tempfile.mkdtemp(prefix="docker-")
-		self.docker_sidecar = f"{self.container_name}-docker"
+		self.docker_helper = f"{self.container_name}-docker"
 		workspace = str(session.host_workspace)
-		cmd = ["docker", "run", "-d", "--privileged", "--name", self.docker_sidecar]
+		cmd = ["docker", "run", "-d", "--privileged", "--name", self.docker_helper]
 		# dind mounts an empty tmpfs over /tmp unless /tmp is a mount already, which
 		# would hide a workspace under /tmp.
 		cmd += ["--tmpfs", "/tmp", "-e", "DOCKER_TLS_CERTDIR="]
@@ -502,13 +502,13 @@ class DockerRuntime:
 		# The socket gets the group of the host's socket, so this process can use it, and
 		# agent_runner adds the agent's user to that group, as it does for the host's socket.
 		group = os.stat("/var/run/docker.sock").st_gid
-		cmd += [DOCKER_SIDECAR_IMAGE, "--host=unix:///run/inner/docker.sock", f"--group={group}"]
+		cmd += [DOCKER_HELPER_IMAGE, "--host=unix:///run/inner/docker.sock", f"--group={group}"]
 		result = subprocess.run(cmd, capture_output=True, text=True, check=False)
 		if result.returncode != 0:
 			raise RuntimeError(
 				f"failed to start the run's Docker daemon: {(result.stderr or result.stdout).strip()}"
 			)
-		deadline = time.monotonic() + _DOCKER_SIDECAR_READY_SECONDS
+		deadline = time.monotonic() + _DOCKER_HELPER_READY_SECONDS
 		version = self._inner_docker("version")
 		while subprocess.run(version, capture_output=True, check=False).returncode != 0:
 			if time.monotonic() > deadline:
@@ -521,7 +521,7 @@ class DockerRuntime:
 
 	def copy_docker_images(self, images: list[str]) -> None:
 		"""Copies images the agent built in the run's own daemon to the host's, for the oracle."""
-		if self.docker_sidecar is None:
+		if self.docker_helper is None:
 			return
 		for image in images:
 			size = subprocess.run(
@@ -551,20 +551,20 @@ class DockerRuntime:
 				time.monotonic() - started,
 			)
 
-	def _remove_docker_sidecar(self) -> None:
-		if self.docker_sidecar is not None:
+	def _remove_docker_helper(self) -> None:
+		if self.docker_helper is not None:
 			result = subprocess.run(
-				["docker", "rm", "-fv", self.docker_sidecar],
+				["docker", "rm", "-fv", self.docker_helper],
 				capture_output=True,
 				text=True,
 				check=False,
 			)
 			if result.returncode != 0:
 				raise RuntimeError(
-					f"failed to remove the run's Docker daemon {self.docker_sidecar}: "
+					f"failed to remove the run's Docker daemon {self.docker_helper}: "
 					f"{(result.stderr or result.stdout).strip()}"
 				)
-			self.docker_sidecar = None
+			self.docker_helper = None
 		if self.docker_socket_dir is not None:
 			shutil.rmtree(self.docker_socket_dir, ignore_errors=True)
 			self.docker_socket_dir = None
