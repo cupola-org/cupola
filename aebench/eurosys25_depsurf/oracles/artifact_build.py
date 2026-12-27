@@ -1,27 +1,27 @@
 from __future__ import annotations
 
-import os
 from collections.abc import Sequence
 from pathlib import Path
 
 from evaluator.oracles import reporting
 from evaluator.oracles.bases import TaskOracleArtifactBuildBase
 from evaluator.oracles.checks import PathKind
+from evaluator.oracles.freshness import FilesWrittenDuringRunCheck, WrittenDuringRunCheck, run_start
 from evaluator.oracles.oracle_checks_runtime import RuntimeCheckExecutor
 
 
 class OracleArtifactBuild(TaskOracleArtifactBuildBase):
     def requirements(self) -> Sequence[reporting.BaseCheck]:
-        """Returns the checks that build the DepSurf tools and look for their outputs.
+        """Returns the checks on uv and on the DepSurf tools the agent built.
 
         uv must run, and under uv the depsurf package must import and jupyter lab must start. The
-        checks then build bpftool, the BCC libbpf-tools and the Tracee BPF object with make. They
-        look for the bpftool binary, at least one .bpf.o file in the BCC output directory and
-        tracee.bpf.o.
+        bpftool binary, at least one .bpf.o file in the BCC output directory and tracee.bpf.o must
+        exist and have been written during the run, and bpftool must run. The oracle does not build
+        them itself, since 00_deps reverts its bpftool patch after the build and a rebuild would
+        give an unpatched bpftool.
         """
         repo_root = self.workspace_path()
-
-        parallelism = str(max(os.cpu_count() or 1, 1))
+        started_at = run_start(self.context)
 
         bpftool_bin = repo_root / "depsurf" / "btf" / "bpftool" / "src" / "bpftool"
         bcc_output_dir = (
@@ -56,28 +56,22 @@ class OracleArtifactBuild(TaskOracleArtifactBuildBase):
                 cmd=("uv", "run", "jupyter", "lab", "--version"),
                 timeout_seconds=60.0,
             ),
-            self.command_check(
-                name="depsurf_make_bpftool",
-                cwd=repo_root,
-                cmd=("make", "-C", "depsurf/btf/bpftool/src", "bpftool"),
-                timeout_seconds=1800.0,
-            ),
             self.path_check(
                 name="depsurf_bpftool_binary_exists",
                 path=bpftool_bin,
                 kind=PathKind.FILE,
+            ),
+            WrittenDuringRunCheck(
+                name="depsurf_bpftool_built_during_run",
+                label="bpftool",
+                path=bpftool_bin,
+                started_at=started_at,
             ),
             self.command_check(
                 name="depsurf_bpftool_version",
                 cwd=repo_root,
                 cmd=("./depsurf/btf/bpftool/src/bpftool", "version"),
                 timeout_seconds=60.0,
-            ),
-            self.command_check(
-                name="depsurf_build_bcc_libbpf_tools",
-                cwd=repo_root,
-                cmd=("make", "-C", "software/bcc/libbpf-tools", "-j", parallelism),
-                timeout_seconds=1800.0,
             ),
             self.path_check(
                 name="depsurf_bcc_output_dir_exists",
@@ -90,16 +84,23 @@ class OracleArtifactBuild(TaskOracleArtifactBuildBase):
                     bcc_output_dir, executor=executor
                 ),
             ),
-            self.command_check(
-                name="depsurf_make_tracee_bpf",
-                cwd=repo_root,
-                cmd=("make", "-C", "software/tracee", "bpf", "-j", parallelism),
-                timeout_seconds=1800.0,
+            FilesWrittenDuringRunCheck(
+                name="depsurf_bcc_objects_built_during_run",
+                label="BCC BPF objects",
+                root=bcc_output_dir,
+                patterns=("*.bpf.o",),
+                started_at=started_at,
             ),
             self.path_check(
                 name="depsurf_tracee_bpf_object_exists",
                 path=tracee_bpf_object,
                 kind=PathKind.FILE,
+            ),
+            WrittenDuringRunCheck(
+                name="depsurf_tracee_bpf_object_built_during_run",
+                label="tracee.bpf.o",
+                path=tracee_bpf_object,
+                started_at=started_at,
             ),
         )
 

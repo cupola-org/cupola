@@ -33,6 +33,11 @@ def task_spec_to_toml(task: TaskManifest) -> str:
 			task.run.artifact_requirements.model_dump(mode="json", exclude_none=True),
 		),
 		("run.prompt", task.run.prompt.model_dump(mode="json", exclude_none=True)),
+		*(
+			[("run.prepare", task.run.prepare.model_dump(mode="json"))]
+			if task.run.prepare.remove
+			else []
+		),
 		("oracle", task.oracle.model_dump(mode="json", exclude_none=True)),
 		("upstream", task.upstream.model_dump(mode="json", exclude_none=True)),
 		("paper", task.paper.model_dump(mode="json", exclude_none=True)),

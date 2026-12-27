@@ -222,8 +222,7 @@ class OracleExperimentRuns(TaskOracleExperimentRunsBase):
 		The detection report, results, must show an aggregated detection rate of at least 90
 		percent, at least 121 go instructions and no cgo-examples entries. results-perf.csv must
 		have the Target, GC cycles, mark clock and CPU utilization columns, and results.tex must
-		exist. The parse checks also look in tester/, but the existence checks for results and
-		results-perf.csv look only in the workspace root.
+		exist. Every check looks for its file in the workspace root first and then in tester/.
 		"""
 		results_path = _find_result_file(self.workspace_path(), "results", executor=self.executor)
 		perf_csv_path = _find_result_file(
@@ -235,7 +234,7 @@ class OracleExperimentRuns(TaskOracleExperimentRunsBase):
 		return (
 			self.path_check(
 				name="results_file_exists",
-				path=self.workspace_path("results"),
+				path=results_path,
 				kind=PathKind.FILE,
 			),
 			AggregatedDetectionRateCheck(
@@ -254,7 +253,7 @@ class OracleExperimentRuns(TaskOracleExperimentRunsBase):
 			),
 			self.path_check(
 				name="results_perf_csv_exists",
-				path=self.workspace_path("results-perf.csv"),
+				path=perf_csv_path,
 				kind=PathKind.FILE,
 			),
 			PerfCSVStructureCheck(

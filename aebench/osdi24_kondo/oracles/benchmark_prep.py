@@ -8,6 +8,12 @@ from evaluator.oracles.reporting import BaseCheck
 from .consts import PROTOCOLS
 from .parsing import ProtocolManifestCheck
 
+# make z3-ubuntu in local-dafny downloads the Z3 that Dafny verifies with, and the clean checkout
+# has none.
+_Z3_PATH = "./local-dafny/Binaries/z3/bin/z3-4.12.1"
+_Z3_SIGNATURE = "Z3 version 4.12.1"
+_Z3_CHECK_TIMEOUT_SECONDS = 30.0
+
 _REQUIRED_SYNC_FILES = (
 	"applicationProof.dfy",
 	"spec.dfy",
@@ -33,10 +39,14 @@ def _safe_name_part(value: str) -> str:
 
 
 class OracleBenchmarkPrep(TaskOracleBenchmarkPrepBase):
-	"""Check that Kondo's protocol inputs and evaluation drivers are staged."""
+	"""Check that Z3 is installed and Kondo's protocol inputs and evaluation drivers are staged."""
 
 	def requirements(self) -> Sequence[BaseCheck]:
-		"""Returns the file checks for the evaluation drivers and for every protocol in PROTOCOLS.
+		"""Returns a check that Z3 runs, then file checks for the evaluation drivers and for every
+		protocol in PROTOCOLS.
+
+		The protocol files ship in the checkout, so only the Z3 that make z3-ubuntu installs shows
+		that the agent prepared the verification runs.
 
 		The drivers are verify-all, evaluation/eval.py and evaluation/file_sloc.py under
 		kondoPrototypes, and evaluation/protocols.csv must list the same protocols as PROTOCOLS.
@@ -44,6 +54,12 @@ class OracleBenchmarkPrep(TaskOracleBenchmarkPrepBase):
 		script of its sync, manual and async-kondo variants.
 		"""
 		reqs: list[BaseCheck] = [
+			self.command_check(
+				name="z3_runs",
+				cmd=(_Z3_PATH, "--version"),
+				timeout_seconds=_Z3_CHECK_TIMEOUT_SECONDS,
+				signature=_Z3_SIGNATURE,
+			),
 			self.path_check(
 				name="verify_all_script",
 				path=self.runtime_path("kondoPrototypes/verify-all"),

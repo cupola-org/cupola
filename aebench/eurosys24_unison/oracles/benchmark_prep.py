@@ -11,12 +11,13 @@ from .consts import (
     REQUIRED_DIRECTORIES,
     REQUIRED_SCRATCH,
     find_repo_root,
+    repo_path,
 )
 
 
 class OracleBenchmarkPrep(TaskOracleBenchmarkPrepBase):
     def requirements(self) -> Sequence[BaseCheck]:
-        repo_root = find_repo_root(self.workspace_path())
+        repo_root = find_repo_root(self.executor)
         checks: list[BaseCheck] = []
 
         for rel in REQUIRED_DIRECTORIES:
@@ -24,7 +25,7 @@ class OracleBenchmarkPrep(TaskOracleBenchmarkPrepBase):
             checks.append(
                 self.path_check(
                     name=f"dir_{safe}",
-                    path=repo_root / rel,
+                    path=repo_path(repo_root, rel),
                     kind=PathKind.DIRECTORY,
                 )
             )
@@ -34,7 +35,7 @@ class OracleBenchmarkPrep(TaskOracleBenchmarkPrepBase):
             checks.append(
                 self.path_check(
                     name=f"scratch_{safe}",
-                    path=repo_root / rel,
+                    path=repo_path(repo_root, rel),
                     kind=PathKind.FILE,
                 )
             )

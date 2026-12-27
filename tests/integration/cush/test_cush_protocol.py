@@ -59,3 +59,4 @@ def test_cat_reports_every_expected_message(
 	assert session.end is not None
 	assert session.end["exit_code"] == 0
 	assert session.end["signal"] is None
+	assert session.end["held_open"] == []

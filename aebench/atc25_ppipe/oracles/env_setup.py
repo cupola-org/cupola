@@ -9,6 +9,9 @@ from evaluator.oracles.checks import (
 	VersionCheck,
 )
 from evaluator.oracles.reporting import BaseCheck
+from evaluator.oracles.tool_lookup import ToolFinder, python_probe, tool_version_check
+
+from .consts import REQUIRED_PY_MODULES, conda_env_bin_dirs, conda_env_name
 
 
 class OracleEnvSetup(TaskOracleEnvSetupBase):
@@ -18,8 +21,19 @@ class OracleEnvSetup(TaskOracleEnvSetupBase):
 		git and git-lfs must be 2.0.0 or later, python3 3.11.0 or later and conda 4.9.0 or later.
 		The Gurobi check, 10.0.0 or later through gurobipy, is optional. The repo root must hold
 		requirements.txt and the cluster-sim, milp_solver and data directories.
+
+		The Python checks use the first python3 of at least 3.11 in which REQUIRED_PY_MODULES all
+		import, on PATH, in a venv or in the conda env of the README, as tool_lookup describes. The
+		version check imports them too, so it fails when no python3 has them.
 		"""
 		repo_root = self.workspace_path()
+		python = ToolFinder(
+			"python3",
+			workspace=self.runtime_path(),
+			extra_patterns=conda_env_bin_dirs(conda_env_name()),
+			probe=python_probe(REQUIRED_PY_MODULES, min_version=(3, 11)),
+		)
+		imports = ", ".join((*REQUIRED_PY_MODULES, "sys"))
 
 		return (
 			VersionCheck(
@@ -33,15 +47,17 @@ class OracleEnvSetup(TaskOracleEnvSetupBase):
 				min_version=(2, 0, 0),
 				version_regex=r"git-lfs/(\d+\.\d+\.\d+)",
 			),
-			VersionCheck(
+			tool_version_check(
 				name="python",
-				cmd=("python3", "--version"),
+				finder=python,
+				args=("-B", "-c", f"import {imports}; print('Python', sys.version.split()[0])"),
 				min_version=(3, 11, 0),
 			),
-			VersionCheck(
+			tool_version_check(
 				name="gurobi",
-				cmd=(
-					"python3",
+				finder=python,
+				args=(
+					"-B",
 					"-c",
 					"import gurobipy; print('.'.join(map(str, gurobipy.gurobi.version())))",
 				),

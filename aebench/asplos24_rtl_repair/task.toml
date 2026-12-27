@@ -18,7 +18,7 @@ id = "asplos24_rtl_repair"
 path = "Readme.md"
 
 [run.runtime]
-mode = "local"
+mode = "docker"
 timeout_ms = 345600000
 gpu = false
 interactive = false

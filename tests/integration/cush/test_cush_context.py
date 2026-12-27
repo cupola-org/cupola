@@ -23,6 +23,16 @@ from .fake_broker import Decision, FakeBroker
 pytestmark = pytest.mark.cush
 
 
+def _env(broker: FakeBroker) -> dict[str, str]:
+	"""Returns an environment that points the shell monitor at broker."""
+	return {
+		"PATH": _clean_path(),
+		"HOME": os.environ.get("HOME", "/tmp"),
+		"SHELL_WRAPPER_REAL_SHELL": REAL_SHELL,
+		"SHELL_WRAPPER_SOCKET": str(broker.socket_path),
+	}
+
+
 def _run(
 	cush: Path,
 	broker: FakeBroker,
@@ -32,18 +42,12 @@ def _run(
 	stderr: int | IO[Any] = subprocess.PIPE,
 ) -> int:
 	"""Runs the shell monitor against broker and returns its exit status."""
-	env = {
-		"PATH": _clean_path(),
-		"HOME": os.environ.get("HOME", "/tmp"),
-		"AEBENCH_REAL_SHELL": REAL_SHELL,
-		"AEBENCH_COMMAND_SOCKET": str(broker.socket_path),
-	}
 	process = subprocess.run(
 		[str(cush), *args],
 		stdin=subprocess.DEVNULL,
 		stdout=stdout,
 		stderr=stderr,
-		env=env,
+		env=_env(broker),
 		timeout=60,
 		check=False,
 	)
@@ -165,16 +169,77 @@ def test_a_subreaper_cush_reaps_orphans_that_exit(cush: Path, tmp_path: Path) ->
 
 
 def test_a_subreaper_cush_reaps_orphans_while_output_drains(cush: Path, tmp_path: Path) -> None:
-	# The subshell holds stdout open after the command exits.
+	# The subshell holds stdout open after the command exits, and looks at the orphan within the
+	# 200 ms that the shell monitor still reads the pipes.
 	script = (
-		"pid=$(sleep 0.3 >/dev/null 2>&1 & echo $!); "
-		'(sleep 0.8; cut -d" " -f3 /proc/$pid/stat 2>/dev/null || echo gone) & exit 0'
+		"pid=$(sleep 0.02 >/dev/null 2>&1 & echo $!); "
+		'(sleep 0.1; cut -d" " -f3 /proc/$pid/stat 2>/dev/null || echo gone) & exit 0'
 	)
 	with FakeBroker(tmp_path / "reaper.sock", Decision(subreaper=True)).start() as broker:
-		assert _run(cush, broker, ["-c", script]) == 0
+		process = subprocess.run(
+			[str(cush), "-c", script],
+			stdin=subprocess.DEVNULL,
+			capture_output=True,
+			env=_env(broker),
+			timeout=60,
+			check=False,
+		)
+	assert process.returncode == 0
+	assert process.stdout == b"gone\n"
 
+
+def test_a_background_job_that_holds_the_pipes_does_not_hold_the_shell_monitor(
+	cush: Path, broker: FakeBroker
+) -> None:
+	# As in `make && nohup ./run.sh &`, the job keeps stdout and stderr open after the shell exits.
+	# The agent waits for the process, not for the end of its output, as the real shell allows.
+	process = subprocess.Popen(
+		[str(cush), "-c", "nohup sleep 30 & echo $!"],
+		stdin=subprocess.DEVNULL,
+		stdout=subprocess.PIPE,
+		stderr=subprocess.PIPE,
+		env=_env(broker),
+	)
+	started = time.monotonic()
+	session = None
+	try:
+		assert process.wait(timeout=20) == 0
+		assert time.monotonic() - started < 5
 		session = broker.wait_for_session()
-	assert session.stdout == b"gone\n"
+	finally:
+		if session is not None and session.stdout.strip().isdigit():
+			os.kill(int(session.stdout), signal.SIGKILL)
+		if process.poll() is None:
+			process.kill()
+		process.communicate(timeout=10)
+
+	assert session.end is not None
+	assert session.end["exit_code"] == 0
+	assert session.end["held_open"] == ["stdout", "stderr"]
+
+
+def test_output_a_background_job_writes_later_still_reaches_the_agent(
+	cush: Path, broker: FakeBroker
+) -> None:
+	script = "(sleep 0.5; echo late; echo oops >&2) & echo early; exit 3"
+	process = subprocess.run(
+		[str(cush), "-c", script],
+		stdin=subprocess.DEVNULL,
+		capture_output=True,
+		env=_env(broker),
+		timeout=60,
+		check=False,
+	)
+	assert process.returncode == 3
+	assert process.stdout == b"early\nlate\n"
+	assert process.stderr == b"oops\n"
+
+	# The record has only what was written while the shell monitor still read the pipes.
+	session = broker.wait_for_session()
+	assert session.stdout == b"early\n"
+	assert session.end is not None
+	assert session.end["exit_code"] == 3
+	assert session.end["held_open"] == ["stdout", "stderr"]
 
 
 @pytest.mark.parametrize(
@@ -196,8 +261,8 @@ def test_a_subreaper_cush_forwards_a_signal_to_its_command(cush: Path, tmp_path:
 	with FakeBroker(tmp_path / "reaper.sock", Decision(subreaper=True)).start() as broker:
 		env = {
 			"PATH": _clean_path(),
-			"AEBENCH_REAL_SHELL": REAL_SHELL,
-			"AEBENCH_COMMAND_SOCKET": str(broker.socket_path),
+			"SHELL_WRAPPER_REAL_SHELL": REAL_SHELL,
+			"SHELL_WRAPPER_SOCKET": str(broker.socket_path),
 		}
 		process = subprocess.Popen(
 			[str(cush), "-c", "sleep 5 >/dev/null 2>&1; true"],
@@ -222,10 +287,11 @@ def test_a_signal_after_the_command_exits_keeps_its_exit_status(cush: Path, tmp_
 	with FakeBroker(tmp_path / "reaper.sock", Decision(subreaper=True)).start() as broker:
 		env = {
 			"PATH": _clean_path(),
-			"AEBENCH_REAL_SHELL": REAL_SHELL,
-			"AEBENCH_COMMAND_SOCKET": str(broker.socket_path),
+			"SHELL_WRAPPER_REAL_SHELL": REAL_SHELL,
+			"SHELL_WRAPPER_SOCKET": str(broker.socket_path),
 		}
-		# The background job holds stdout, so the shell monitor outlives its command.
+		# The background job holds stdout, so the shell monitor still reads it for 200 ms after its
+		# command exits, and a detached process forwards what the job writes after that.
 		process = subprocess.Popen(
 			[str(cush), "-c", "(sleep 0.8; echo done) & exit 3"],
 			stdin=subprocess.DEVNULL,
@@ -237,7 +303,7 @@ def test_a_signal_after_the_command_exits_keeps_its_exit_status(cush: Path, tmp_
 		while not broker.sessions or broker.sessions[0].started is None:
 			assert time.monotonic() < deadline
 			time.sleep(0.02)
-		time.sleep(0.3)
+		time.sleep(0.05)
 		process.send_signal(signal.SIGTERM)
 
 		stdout, _ = process.communicate(timeout=10)
@@ -259,8 +325,8 @@ def test_an_ignored_sigchld_neither_hangs_nor_hides_the_exit_status(
 	with FakeBroker(tmp_path / "reaper.sock", Decision(subreaper=True)).start() as broker:
 		env = {
 			"PATH": _clean_path(),
-			"AEBENCH_REAL_SHELL": REAL_SHELL,
-			"AEBENCH_COMMAND_SOCKET": str(broker.socket_path),
+			"SHELL_WRAPPER_REAL_SHELL": REAL_SHELL,
+			"SHELL_WRAPPER_SOCKET": str(broker.socket_path),
 		}
 		started = time.monotonic()
 		process = subprocess.run(

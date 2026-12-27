@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import base64
+import binascii
 import csv
 import json
 import math
 import re
+import shlex
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,18 +24,30 @@ from .consts import BENCHMARK_APPS
 
 _CSV_HEADER = ("wall", "utime", "stime", "maxrss", "benchmark", "mode")
 _NUMERIC_FIELDS = _CSV_HEADER[:4]
-_BEGIN_RE = re.compile(r"^===== BEGIN ([A-Za-z0-9_-]+) =====$")
-_END_RE = re.compile(r"^===== END ([A-Za-z0-9_-]+) status=([0-9]+) =====$")
+# Section labels match in any case, and benchmark.log sections may say "MODE <mode>".
+_BEGIN_RE = re.compile(r"^===== BEGIN (?:MODE\s+)?([A-Za-z0-9_-]+) =====$", re.IGNORECASE)
+_END_RE = re.compile(
+	r"^===== END (?:MODE\s+)?([A-Za-z0-9_-]+) status=([0-9]+) =====$", re.IGNORECASE
+)
+# Verbose WALI logging (-v=5) prints "WALI: SC | name".
 _SYSCALL_RE = re.compile(r"WALI:\s+SC\s+\|\s+([A-Za-z0-9_]+)")
+# The pinned iwasm's --strace flag prints "pid, tid: name(args) = ret".
+_STRACE_RE = re.compile(r"(?<![\w,])\d+,\s*\d+:\s+([A-Za-z_][A-Za-z0-9_]*)\(")
+# The README and the task name sqlite3 SQLite.
+_SECTION_ALIASES = {"sqlite": "sqlite3"}
 _CTEST_RE = re.compile(r"\bTest\s+#(\d+):.*\bPassed\b")
+_CTEST_NAME_RE = re.compile(r"\bTest\s+#(\d+):\s+(\S+)")
+# ctest -V and -VV print "N: Test command: <command>" before test N runs.
+_CTEST_COMMAND_RE = re.compile(r"^\s*(\d+):\s+Test command:\s*(.*)$", re.MULTILINE)
+_LIBUVWASI_TESTS = range(1, 23)
 _BENCHMARK_MODES = ("native", "docker", "wali", "qemu", "docker-inner")
 
-_PORTABILITY_SIGNATURES = {
-	"bash": "GNU bash",
-	"sqlite3": "3.45.0",
-	"vim": "Vi IMproved 9.0",
-	"memcached": "memcached",
-}
+# Large enough for the base64 text of each generated figure, which are 12 to 16 KB.
+_BINARY_CAPTURE_LIMIT_CHARS = 16 * 1024 * 1024
+
+# The task asks for each run's output and syscall trace, not for version banners, so a section
+# passes on its status and its traced syscalls.
+_PORTABILITY_APPS = ("bash", "sqlite3", "vim", "memcached")
 
 
 def _runtime_join(base: OraclePath, *parts: str) -> OraclePath:
@@ -49,13 +64,30 @@ def _read_runtime_text(path: OraclePath, executor: RuntimeCheckExecutor) -> str:
 
 
 def _read_runtime_bytes(path: OraclePath, executor: RuntimeCheckExecutor) -> bytes:
-	resolved = executor.resolve_path(path)
-	if not isinstance(resolved, Path):
-		raise ValueError(f"binary file inspection requires a local runtime: {path}")
+	"""Reads a binary file as base64 text through the executor, so it works in any runtime.
+
+	Raises:
+		ValueError: base64 failed, timed out or printed more than _BINARY_CAPTURE_LIMIT_CHARS.
+	"""
 	try:
-		return resolved.read_bytes()
-	except OSError as exc:
+		result = executor.run_process_capture(
+			cmd=("base64", "--", str(executor.resolve_path(path))),
+			cwd=None,
+			env=None,
+			timeout_seconds=60.0,
+			capture_limit_chars=_BINARY_CAPTURE_LIMIT_CHARS,
+		)
+	except (OSError, RuntimeError, ValueError) as exc:
 		raise ValueError(f"could not read {path}: {exc}") from exc
+	if result.returncode != 0:
+		detail = result.stderr.strip() or f"rc={result.returncode}"
+		raise ValueError(f"could not read {path}: {detail}")
+	if len(result.stdout) >= _BINARY_CAPTURE_LIMIT_CHARS:
+		raise ValueError(f"could not read {path}: file is too large")
+	try:
+		return base64.b64decode(result.stdout)
+	except binascii.Error as exc:
+		raise ValueError(f"could not decode {path}: {exc}") from exc
 
 
 def _load_reference(path: Path) -> dict[str, object]:
@@ -68,28 +100,40 @@ def _load_reference(path: Path) -> dict[str, object]:
 	return value
 
 
+def _section_name(label: str) -> str:
+	name = label.lower()
+	return _SECTION_ALIASES.get(name, name)
+
+
 def _parse_status_sections(text: str) -> dict[str, str]:
+	"""Parses BEGIN and END delimited sections into a dict from section name to body.
+
+	Names are lowercased and mapped through _SECTION_ALIASES. A section that appears again, as
+	after a rerun appended to the same log, replaces the earlier one, so the last run decides.
+
+	Raises:
+		ValueError: Sections nest or do not match, a section has no end marker, or the last run of
+			a section ended with a nonzero status.
+	"""
 	sections: dict[str, str] = {}
+	statuses: dict[str, str] = {}
 	current: str | None = None
 	body: list[str] = []
 
 	for line in text.splitlines():
 		if match := _BEGIN_RE.fullmatch(line.strip()):
-			name = match.group(1)
+			name = _section_name(match.group(1))
 			if current is not None:
 				raise ValueError(f"section {name!r} begins before {current!r} ends")
-			if name in sections:
-				raise ValueError(f"duplicate section {name!r}")
 			current, body = name, []
 			continue
 
 		if match := _END_RE.fullmatch(line.strip()):
-			name, status = match.groups()
+			name, status = _section_name(match.group(1)), match.group(2)
 			if current != name:
 				raise ValueError(f"section end {name!r} does not match {current!r}")
-			if status != "0":
-				raise ValueError(f"section {name!r} ended with status {status}")
 			sections[name] = "\n".join(body)
+			statuses[name] = status
 			current, body = None, []
 			continue
 
@@ -98,6 +142,9 @@ def _parse_status_sections(text: str) -> dict[str, str]:
 
 	if current is not None:
 		raise ValueError(f"section {current!r} has no end marker")
+	for name, status in statuses.items():
+		if status != "0":
+			raise ValueError(f"section {name!r} ended with status {status}")
 	return sections
 
 
@@ -125,24 +172,38 @@ class PortabilityLogCheck(BaseCheck):
 		except ValueError as exc:
 			return CheckResult.failure(f"portability log: {exc}")
 
-		missing = sorted(_PORTABILITY_SIGNATURES.keys() - sections.keys())
+		missing = sorted(set(_PORTABILITY_APPS) - sections.keys())
 		if missing:
 			return CheckResult.failure(
 				"portability log missing applications: " + ", ".join(missing)
 			)
 
 		failures: list[str] = []
-		for app, signature in _PORTABILITY_SIGNATURES.items():
+		for app in _PORTABILITY_APPS:
 			body = sections[app]
-			if signature not in body:
-				failures.append(f"{app}: missing output signature {signature!r}")
-			syscalls = frozenset(_SYSCALL_RE.findall(body))
+			syscalls = frozenset(_SYSCALL_RE.findall(body)) | frozenset(_STRACE_RE.findall(body))
 			if len(syscalls) < 5:
 				failures.append(f"{app}: only {len(syscalls)} distinct WALI syscalls traced")
 
 		if failures:
 			return CheckResult.failure("; ".join(failures))
 		return CheckResult.success("four ported applications completed with dynamic WALI traces")
+
+
+def _runs_under_iwasm(command: str, test_name: str) -> bool:
+	"""Tells whether a CTest command runs the test binary through iwasm or an iwasm wrapper.
+
+	Without binfmt_misc a WALI test binary only runs when iwasm loads it, so iwasm comes before the
+	binary in the command. A native build runs the binary itself.
+	"""
+	try:
+		words = shlex.split(command)
+	except ValueError:
+		words = command.split()
+	names = [Path(word).name for word in words]
+	runtime = next((i for i, name in enumerate(names) if name.startswith("iwasm")), None)
+	binaries = {test_name, f"{test_name}.wasm", f"{test_name}.aot"}
+	return runtime is not None and any(name in binaries for name in names[runtime + 1 :])
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -165,7 +226,25 @@ class WasiLayeringLogCheck(BaseCheck):
 			return CheckResult.failure("libuvwasi CTest log lacks the 22-test zero-failure summary")
 		if re.search(r"\*\*\*(?:Failed|Timeout)\b", text):
 			return CheckResult.failure("libuvwasi CTest log reports a failure or timeout")
-		return CheckResult.success("all 22 libuvwasi tests passed")
+
+		# A native build of uvwasi passes the same 22 tests, so each test command must show iwasm.
+		names = {int(number): name for number, name in _CTEST_NAME_RE.findall(text)}
+		commands: dict[int, list[str]] = {}
+		for number, command in _CTEST_COMMAND_RE.findall(text):
+			commands.setdefault(int(number), []).append(command)
+		not_wali = [
+			number
+			for number in _LIBUVWASI_TESTS
+			if not commands.get(number)
+			or not all(_runs_under_iwasm(cmd, names.get(number, "")) for cmd in commands[number])
+		]
+		if not_wali:
+			listed = "any test" if len(not_wali) == len(_LIBUVWASI_TESTS) else f"tests {not_wali}"
+			return CheckResult.failure(
+				f"libuvwasi CTest log does not show {listed} running through iwasm "
+				"(it needs the verbose output of ctest -V or -VV, which prints each test command)"
+			)
+		return CheckResult.success("all 22 libuvwasi tests passed through iwasm")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -336,12 +415,13 @@ class PdfOutputsCheck(BaseCheck):
 			name = Path(str(path)).name
 			try:
 				content = _read_runtime_bytes(path, executor)
-			except ValueError:
-				invalid.append(name)
+			except ValueError as exc:
+				invalid.append(f"{name} ({exc})")
 				continue
-			if len(content) < 1_000 or not content.startswith(b"%PDF-"):
-				invalid.append(name)
-				continue
+			if len(content) < 1_000:
+				invalid.append(f"{name} (only {len(content)} bytes)")
+			elif not content.startswith(b"%PDF-"):
+				invalid.append(f"{name} (no PDF header)")
 		if invalid:
 			return CheckResult.failure("missing or malformed generated PDFs: " + ", ".join(invalid))
 		return CheckResult.success(f"all {len(self.paths)} benchmark PDFs are valid")

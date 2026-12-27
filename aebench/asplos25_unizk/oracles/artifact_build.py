@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from evaluator.oracles.bases import TaskOracleArtifactBuildBase
 from evaluator.oracles.checks import PathKind
+from evaluator.oracles.oracle_checks_runtime import RuntimeCheckExecutor
 from evaluator.oracles.reporting import BaseCheck, CheckResult
 
 from .consts import (
@@ -21,7 +22,7 @@ from .consts import (
 class InvalidBuildModeCheck(BaseCheck):
 	mode: str
 
-	def check(self) -> CheckResult:
+	def check(self, _executor: RuntimeCheckExecutor) -> CheckResult:
 		return CheckResult.failure(
 			f"invalid {BUILD_MODE_ENV}={self.mode!r}; expected 'verify' or 'command'"
 		)

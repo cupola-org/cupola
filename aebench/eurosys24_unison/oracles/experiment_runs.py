@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import io
 import json
 import math
 from collections.abc import Mapping, Sequence
@@ -14,6 +15,11 @@ from evaluator.oracles.checks import (
     PathKind,
     SimilarityMetric,
 )
+from evaluator.oracles.oracle_checks_runtime import (
+    RuntimeCheckExecutor,
+    RuntimePath,
+    check_read_file_text,
+)
 from evaluator.oracles.reporting import BaseCheck, CheckResult
 
 from .consts import (
@@ -25,6 +31,7 @@ from .consts import (
     RUN_KEY_BY_SIM_CLUSTER,
     SIMILARITY_THRESHOLD,
     find_repo_root,
+    repo_path,
 )
 
 _ALLOWED_RUNS = frozenset(REQUIRED_RUNS)
@@ -105,9 +112,11 @@ def _complete_runs(
     return {name: parsed[name] for name in REQUIRED_RUNS}
 
 
-def _load_runs_from_aggregate(path: Path) -> dict[str, dict[str, float]] | None:
+def _load_runs_from_aggregate(
+    path: RuntimePath, executor: RuntimeCheckExecutor
+) -> dict[str, dict[str, float]] | None:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(check_read_file_text(path, executor=executor))
     except (OSError, json.JSONDecodeError):
         return None
     if not isinstance(data, dict):
@@ -125,14 +134,16 @@ def _load_runs_from_aggregate(path: Path) -> dict[str, dict[str, float]] | None:
     return _complete_runs(parsed)
 
 
-def _load_runs_from_per_run_json(results_dir: Path) -> dict[str, dict[str, float]] | None:
+def _load_runs_from_per_run_json(
+    results_dir: RuntimePath, executor: RuntimeCheckExecutor
+) -> dict[str, dict[str, float]] | None:
     parsed: dict[str, dict[str, float]] = {}
     for name in REQUIRED_RUNS:
-        path = results_dir / f"{name}.json"
-        if not path.is_file():
+        path = repo_path(results_dir, f"{name}.json")
+        if not executor.path_is_file(path):
             continue
         try:
-            entry = json.loads(path.read_text(encoding="utf-8"))
+            entry = json.loads(check_read_file_text(path, executor=executor))
         except (OSError, json.JSONDecodeError):
             continue
         if not isinstance(entry, dict):
@@ -143,19 +154,44 @@ def _load_runs_from_per_run_json(results_dir: Path) -> dict[str, dict[str, float
     return _complete_runs(parsed)
 
 
-def _load_runs_from_accuracy_csv(results_dir: Path) -> dict[str, dict[str, float]] | None:
-    candidates = [path for path in results_dir.glob(ACCURACY_CSV_GLOB) if path.is_file()]
+def _newest_path(paths: list[RuntimePath], executor: RuntimeCheckExecutor) -> RuntimePath:
+    """Returns the most recently modified of paths, as ls -t sorts them in the target.
+
+    Raises:
+        OSError: If ls fails in the target.
+    """
+    if len(paths) == 1:
+        return paths[0]
+    result = executor.run_process_capture(
+        cmd=("ls", "-td", "--", *(str(path) for path in paths)),
+        cwd=None,
+        env=None,
+        timeout_seconds=30.0,
+    )
+    lines = result.stdout.splitlines()
+    if result.returncode != 0 or not lines:
+        raise OSError(f"ls -t failed with rc={result.returncode}: {result.stderr.strip()}")
+    return RuntimePath.from_parts(lines[0])
+
+
+def _load_runs_from_accuracy_csv(
+    results_dir: RuntimePath, executor: RuntimeCheckExecutor
+) -> dict[str, dict[str, float]] | None:
+    candidates = [
+        runtime_path
+        for path in executor.glob(results_dir, ACCURACY_CSV_GLOB)
+        if executor.path_is_file(runtime_path := RuntimePath.from_parts(path.as_posix()))
+    ]
     if not candidates:
         return None
     # Use the newest accuracy CSV from exp.py by mtime. The timestamp in the file name is not
     # compared.
-    path = max(candidates, key=lambda candidate: candidate.stat().st_mtime)
     try:
-        with path.open(encoding="utf-8", newline="") as handle:
-            reader = csv.DictReader(handle)
-            rows = list(reader)
+        path = _newest_path(candidates, executor)
+        text = check_read_file_text(path, executor=executor)
     except OSError:
         return None
+    rows = list(csv.DictReader(io.StringIO(text, newline="")))
 
     parsed: dict[str, dict[str, float]] = {}
     for row in rows:
@@ -172,16 +208,18 @@ def _load_runs_from_accuracy_csv(results_dir: Path) -> dict[str, dict[str, float
     return _complete_runs(parsed)
 
 
-def _discover_observed_runs(repo_root: Path) -> dict[str, dict[str, float]] | None:
+def _discover_observed_runs(
+    repo_root: RuntimePath, executor: RuntimeCheckExecutor
+) -> dict[str, dict[str, float]] | None:
     """Load allowlisted run metrics from a JSON aggregate, per-run JSON, or the accuracy CSV."""
-    results_dir = repo_root / "results"
-    if not results_dir.is_dir():
+    results_dir = repo_path(repo_root, "results")
+    if not executor.path_is_dir(results_dir):
         return None
 
     for loader in (
-        lambda: _load_runs_from_aggregate(results_dir / RESULTS_AGGREGATE),
-        lambda: _load_runs_from_per_run_json(results_dir),
-        lambda: _load_runs_from_accuracy_csv(results_dir),
+        lambda: _load_runs_from_aggregate(repo_path(results_dir, RESULTS_AGGREGATE), executor),
+        lambda: _load_runs_from_per_run_json(results_dir, executor),
+        lambda: _load_runs_from_accuracy_csv(results_dir, executor),
     ):
         loaded = loader()
         if loaded is not None:
@@ -193,11 +231,11 @@ def _discover_observed_runs(repo_root: Path) -> dict[str, dict[str, float]] | No
 class AccuracyResultsPresentCheck(BaseCheck):
     """Fail unless every required accuracy run is present and parsable."""
 
-    repo_root: Path
+    repo_root: RuntimePath
     required_runs: tuple[str, ...]
 
-    def check(self) -> CheckResult:
-        observed = _discover_observed_runs(self.repo_root)
+    def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
+        observed = _discover_observed_runs(self.repo_root, executor)
         if observed is None:
             return CheckResult.failure(
                 "missing accuracy results under results/ "
@@ -221,7 +259,7 @@ class ReferenceRunsExactCheck(BaseCheck):
     reference_path: Path
     required_runs: tuple[str, ...]
 
-    def check(self) -> CheckResult:
+    def check(self, _executor: RuntimeCheckExecutor) -> CheckResult:
         try:
             reference = _load_reference(self.reference_path)
         except (OSError, json.JSONDecodeError, ValueError) as exc:
@@ -255,13 +293,13 @@ class ReferenceRunsExactCheck(BaseCheck):
 class AccuracyMetricSimilarityCheck(BaseCheck):
     """Pearson-correlate one metric across the fixed required accuracy runs."""
 
-    repo_root: Path
+    repo_root: RuntimePath
     reference_path: Path
     metric: str
     threshold: float
     required_runs: tuple[str, ...]
 
-    def check(self) -> CheckResult:
+    def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
         """Correlates one flow monitor metric of the four required runs with the reference, for the
         accuracy results of Table 2 and Figure 2.
 
@@ -285,7 +323,7 @@ class AccuracyMetricSimilarityCheck(BaseCheck):
             if name not in runs:
                 return CheckResult.failure(f"reference missing run {name!r}")
 
-        observed_runs = _discover_observed_runs(self.repo_root)
+        observed_runs = _discover_observed_runs(self.repo_root, executor)
         if observed_runs is None:
             return CheckResult.failure("missing or unparsable accuracy results")
 
@@ -322,12 +360,12 @@ class AccuracyMetricSimilarityCheck(BaseCheck):
             reference=expected,
             metric=SimilarityMetric.PEARSON,
             min_similarity=self.threshold,
-        ).check()
+        ).check(executor)
 
 
 class OracleExperimentRuns(TaskOracleExperimentRunsBase):
     def requirements(self) -> Sequence[BaseCheck]:
-        repo_root = find_repo_root(self.workspace_path())
+        repo_root = find_repo_root(self.executor)
         reference_path = self.ref_path(RESULTS_REF)
 
         checks: list[BaseCheck] = [

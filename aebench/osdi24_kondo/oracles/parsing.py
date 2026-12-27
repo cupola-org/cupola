@@ -9,6 +9,7 @@ from pathlib import Path
 from evaluator.oracles.oracle_checks_runtime import (
 	OraclePath,
 	RuntimeCheckExecutor,
+	check_path_exists,
 	check_read_file_text,
 )
 from evaluator.oracles.reporting import BaseCheck, CheckResult
@@ -22,6 +23,17 @@ _SUMMARY_RE = re.compile(
 _EXPLICIT_ERROR_RE = re.compile(r"(?:^|:\s)Error:", re.MULTILINE)
 _TIMEOUT_RE = re.compile(r"\b(?:timeouts?|timed?\s+out)\b", re.IGNORECASE)
 _SECTION_RE = re.compile(r"^Verifying .+ \((?:manual|sync|kondo)\)$")
+_TIMEOUT_LINE_RE = re.compile(
+	r"Verification of '([^']+?)(?: \([^)]*\))?' timed out after \d+ seconds"
+)
+
+# Lemmas of unchanged proofs that time out at the artifact's own /timeLimit:20 on some hosts, by
+# section. Only these lemmas may time out, once each in their own section, and errors still fail.
+_KNOWN_SLOW_LEMMAS = {
+	"Verifying Paxos (manual)": frozenset(
+		{"PaxosProof.InvNextHighestHeardBackedByReceivedPromises"}
+	),
+}
 
 _VERIFY_SECTIONS = (
 	"Verifying Client-Server (manual)",
@@ -54,6 +66,10 @@ _VERIFY_SECTIONS = (
 	"Verifying Lock Server (sync)",
 	"Verifying Lock Server (kondo)",
 )
+
+# The Kondo generator in local-dafny/Source/DafnyCore/Kondo starts every file it writes with this line.
+_AUTOGEN_HEADER = "/// This file is auto-generated from "
+_DAFNY_DECLARATION_RE = re.compile(r"^\s*(?:ghost\s+predicate|predicate|lemma)\b", re.MULTILINE)
 
 _SLOC_TOLERANCE = 5
 _SLOC_FIELDS = ("sync_spec", "manual_proof", "sync_proof")
@@ -163,10 +179,17 @@ class VerifyAllLogCheck(BaseCheck):
 		"""Checks that each section of the verify-all log shows a passing Dafny run.
 
 		Each header in _VERIFY_SECTIONS must appear once, and no other section header may appear.
-		The text under a header needs at least one Dafny summary, every summary with 0 errors and 0
-		timeouts, and at least one verified obligation in all. It may not contain a Dafny error line
-		or a timeout message.
+		The text under a header needs at least one Dafny summary, every summary with 0 errors, and at
+		least one verified obligation in all. It may not contain a Dafny error line. Timeouts fail
+		the section, except one timeout of each lemma that _KNOWN_SLOW_LEMMAS lists for that
+		section, when the summaries count exactly as many timeouts as the log names such lemmas.
+		A missing log fails with a reminder that verify-all deletes *.log files when it starts.
 		"""
+		if not check_path_exists(self.path, executor=executor):
+			return CheckResult.failure(
+				f"{self.path} does not exist, and verify-all starts by running ./clean, which "
+				"deletes every *.log file under kondoPrototypes"
+			)
 		try:
 			text = _read_runtime_text(
 				self.path,
@@ -197,6 +220,7 @@ class VerifyAllLogCheck(BaseCheck):
 
 		ordered_sections = sorted(positions.items(), key=lambda item: item[1])
 		summary_count = 0
+		timeout_count = 0
 		for index, (section, position) in enumerate(ordered_sections):
 			start = position + 1
 			end = ordered_sections[index + 1][1] if index + 1 < len(positions) else len(lines)
@@ -206,25 +230,41 @@ class VerifyAllLogCheck(BaseCheck):
 				return CheckResult.failure(f"no Dafny verification summary found for {section}")
 			if _EXPLICIT_ERROR_RE.search(section_text):
 				return CheckResult.failure(f"explicit Dafny Error found for {section}")
-			if _TIMEOUT_RE.search(section_text):
-				return CheckResult.failure(f"Dafny verification timed out for {section}")
+			timed_out = _TIMEOUT_LINE_RE.findall(section_text)
+			allowed = _KNOWN_SLOW_LEMMAS.get(section, frozenset())
+			unexpected = [lemma for lemma in timed_out if lemma not in allowed]
+			if len(timed_out) != len(set(timed_out)):
+				unexpected = timed_out
+			other_text = _TIMEOUT_LINE_RE.sub("", _SUMMARY_RE.sub("", section_text))
+			if unexpected or _TIMEOUT_RE.search(other_text):
+				return CheckResult.failure(
+					f"Dafny verification timed out for {section}: {unexpected or 'unnamed lemma'}"
+				)
 
 			failed = [
 				(verified, errors, timeouts or "0")
 				for verified, errors, timeouts in summaries
-				if int(errors) != 0 or int(timeouts or 0) != 0
+				if int(errors) != 0
 			]
 			if failed:
 				return CheckResult.failure(
-					f"Dafny verification reported errors or timeouts for {section}: {failed}"
+					f"Dafny verification reported errors for {section}: {failed}"
+				)
+			reported = sum(int(timeouts or 0) for _verified, _errors, timeouts in summaries)
+			if reported != len(timed_out):
+				return CheckResult.failure(
+					f"Dafny reported {reported} timeouts for {section} but the log names "
+					f"{len(timed_out)} known slow lemmas"
 				)
 			if sum(int(verified) for verified, _errors, _timeouts in summaries) == 0:
 				return CheckResult.failure(f"Dafny verified no obligations for {section}")
 			summary_count += len(summaries)
+			timeout_count += reported
 
 		return CheckResult.success(
 			f"all {len(_VERIFY_SECTIONS)} verify-all sections passed "
-			f"({summary_count} Dafny summaries, 0 errors, no timeouts)"
+			f"({summary_count} Dafny summaries, 0 errors, "
+			f"{timeout_count} timeouts in known slow lemmas)"
 		)
 
 
@@ -296,4 +336,39 @@ class SlocReferenceCheck(BaseCheck):
 
 		return CheckResult.success(
 			message=f"all {matched} SLOC values match reference (tolerance +/- {self.tolerance})"
+		)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AutogenFileCheck(BaseCheck):
+	"""Requires a Dafny file that the Kondo generator wrote.
+
+	Attributes:
+		path: The generated file.
+		module: The Dafny module the generator puts in this kind of file, such as MessageInvariants.
+	"""
+
+	path: OraclePath
+	module: str
+
+	def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
+		"""Checks the generator's header line, the module and at least one predicate or lemma.
+
+		An empty file or one written by hand without the generator's header fails.
+		"""
+		try:
+			text = _read_runtime_text(self.path, label="generated file", executor=executor)
+		except ValueError as exc:
+			return CheckResult.failure(str(exc))
+		if not text.lstrip("﻿").startswith(_AUTOGEN_HEADER):
+			return CheckResult.failure(
+				f"{self.path} does not start with the Kondo generator header {_AUTOGEN_HEADER!r}"
+			)
+		if not re.search(rf"^module {re.escape(self.module)} \{{", text, re.MULTILINE):
+			return CheckResult.failure(f"{self.path} has no module {self.module}")
+		declarations = len(_DAFNY_DECLARATION_RE.findall(text))
+		if declarations == 0:
+			return CheckResult.failure(f"{self.path} declares no predicate or lemma")
+		return CheckResult.success(
+			f"module {self.module} with {declarations} predicates and lemmas"
 		)

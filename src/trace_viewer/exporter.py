@@ -5,7 +5,7 @@ import json
 import os
 import re
 import shutil
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from importlib.resources import files
 from pathlib import Path
 from typing import Any
@@ -528,6 +528,45 @@ def trace_reader(trace_format: str, *, live: bool = False) -> TraceReader | None
 	return readers.get(trace_format)
 
 
+def turn_count(trace_format: str, events: Sequence[Mapping[str, Any]]) -> int | None:
+	"""Counts the agent's turns in the events a trace reader made.
+
+	Claude Code, DSH and ZCode report their turns in result events. A Codex trace counts its
+	agent_message items. A raw log, or a trace with no result event that reports turns, gives None.
+	"""
+	if trace_format == "codex":
+		return sum(1 for event in events if event.get("subtype") == "agent_message")
+	if trace_format not in _MESSAGE_BLOCK_FORMATS:
+		return None
+	reported = [event.get("num_turns") for event in events if event.get("type") == "result"]
+	turns = [value for value in reported if isinstance(value, int)]
+	return sum(turns) if turns else None
+
+
+def final_text(events: Sequence[Mapping[str, Any]]) -> str:
+	"""Returns the agent's last message in the events a trace reader made.
+
+	That is the text of the last result event that has some, or else the last text the agent wrote,
+	either a text block or a Codex agent_message item. It is empty when the agent wrote none.
+	"""
+	for event in reversed(events):
+		if event.get("type") == "result" and event.get("result_text"):
+			return str(event["result_text"])
+	for event in reversed(events):
+		item = _as_dict(event.get("item"))
+		if event.get("type") == "codex_item" and item.get("type") == "agent_message":
+			return str(item.get("text") or "")
+		blocks = event.get("blocks") if event.get("type") == "assistant" else None
+		texts = [
+			str(block.get("text") or "")
+			for block in (blocks if isinstance(blocks, list) else [])
+			if isinstance(block, dict) and block.get("type") == "text"
+		]
+		if texts:
+			return "\n".join(texts)
+	return ""
+
+
 def _parse_with(
 	reader: TraceReader, path: Path, secrets: Mapping[str, str] | None
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
@@ -583,11 +622,7 @@ def _build_record(
 	)
 	result_events = [event for event in events if event.get("type") == "result"]
 	result_event = result_events[-1] if result_events else {}
-	if trace_format in _MESSAGE_BLOCK_FORMATS:
-		reported_turns = [event.get("num_turns") for event in result_events]
-		turn_count = sum(turns for turns in reported_turns if isinstance(turns, int))
-	else:
-		turn_count = sum(event.get("subtype") == "agent_message" for event in events)
+	turns = turn_count(trace_format, events) or 0
 	total_cost = result_event.get("total_cost_usd")
 	total_cost = float(total_cost) if isinstance(total_cost, (int, float)) else None
 	sessions = _sessions(events, model)
@@ -626,7 +661,7 @@ def _build_record(
 		"score": score,
 		"expected_score": expected_score,
 		"duration_ms": run_result.get("duration_ms"),
-		"num_turns": turn_count,
+		"num_turns": turns,
 		"session_count": len(sessions),
 		"total_cost_usd": total_cost,
 		"started_at": started_at,
@@ -650,7 +685,7 @@ def _build_record(
 		"models": [model],
 		"session_count": len(sessions),
 		"session_ids": [session["session_id"] for session in sessions],
-		"num_turns": turn_count,
+		"num_turns": turns,
 	}
 	if trace_format in _MESSAGE_BLOCK_FORMATS:
 		init_raw = _claude_init(events)

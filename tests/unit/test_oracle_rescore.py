@@ -62,6 +62,7 @@ def _write_run(
 	task_id: str = "rescore_task",
 	mode: RuntimeMode = RuntimeMode.DOCKER,
 	saved_image: str | None = _IMAGE,
+	saved_image_deleted: bool = False,
 ) -> RunResult:
 	now = datetime.now(timezone.utc)
 	run_result = RunResult(
@@ -79,6 +80,7 @@ def _write_run(
 			image=None if mode == RuntimeMode.LOCAL else "agent-env:latest",
 			workspace_mount="/repo",
 			saved_image=saved_image,
+			saved_image_deleted=saved_image_deleted,
 		),
 		agent_kind="mock",
 		agent=AgentResult(model="test-model", exit_code=0),
@@ -247,6 +249,21 @@ def test_a_removed_saved_image_is_an_error(
 	)
 	assert oracle.calls == []
 	assert list(run_dir.glob(f"{RESCORE_PREFIX}*")) == []
+
+
+def test_a_saved_image_deleted_after_the_run_is_an_error(
+	project: Path, docker: _FakeDocker, oracle: _FakeOracle, capsys: pytest.CaptureFixture[str]
+) -> None:
+	run_dir = project / "run"
+	_write_run(run_dir, saved_image_deleted=True)
+
+	assert cli_main(["task", "oracle", "--run", str(run_dir)]) == 2
+
+	assert capsys.readouterr().err == (
+		f"error: the saved image {_IMAGE} of run {run_dir} was deleted after the run\n"
+	)
+	assert oracle.calls == []
+	assert docker.calls == []
 
 
 def test_a_docker_failure_is_not_reported_as_a_removed_image(

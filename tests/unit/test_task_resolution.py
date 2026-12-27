@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from cli import cli_main
+from constants import DEFAULT_EXPECTED_OUTPUT_PATH
 from evaluator.registry import TaskResolutionError, resolve_task_ref
 from project_config import ProjectState, load_project_config
 
@@ -170,6 +171,16 @@ def test_task_template_writes_into_the_referenced_task(workspace: Path) -> None:
 
 	assert (workspace / "aebench" / "unlisted" / "oracles").is_dir()
 	assert not (workspace / "aebench" / "aebench").exists()
+
+
+def test_task_init_and_template_expect_the_same_output(workspace: Path) -> None:
+	assert cli_main(["task", "init", "--blank", "--id", "fresh"]) == 0
+	assert cli_main(["task", "template", "aebench/unlisted"]) == 0
+
+	expected = f"EXPECTED_OUTPUT_PATH = {DEFAULT_EXPECTED_OUTPUT_PATH!r}\n"
+	for task in ("fresh", "unlisted"):
+		constants = workspace / "aebench" / task / "oracles" / "task_constants.py"
+		assert expected in constants.read_text(encoding="utf-8")
 
 
 def test_task_command_reports_an_unknown_ref(

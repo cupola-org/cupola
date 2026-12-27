@@ -4,10 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from constants import ORACLE_DIRNAME
+from constants import DEFAULT_EXPECTED_OUTPUT_PATH, ORACLE_DIRNAME
 
 _EXPECTED_RESULT = "expected_result.txt"
-_DEFAULT_OUTPUT = "demo-output/result.txt"
 _TEMPLATE_FILENAMES = (
 	"__init__.py",
 	"task_constants.py",
@@ -22,7 +21,7 @@ def write_oracle_templates(
 	task_dir: Path,
 	*,
 	instruction_path: str = "README.md",
-	expected_output_path: str = _DEFAULT_OUTPUT,
+	expected_output_path: str = DEFAULT_EXPECTED_OUTPUT_PATH,
 	overwrite: bool = False,
 ) -> list[Path]:
 	oracle_dir = task_dir / ORACLE_DIRNAME

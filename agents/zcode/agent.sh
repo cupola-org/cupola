@@ -1,8 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 
-if [[ "$AGENT_MODEL" != glm-5.3-flash ]]; then
-    printf 'Supported ZCode model: glm-5.3-flash\n' >&2
+if [[ "$AGENT_MODEL" != glm-5.4 ]]; then
+    printf 'Supported ZCode model: glm-5.4\n' >&2
     exit 2
 fi
 unset OPENAI_API_KEY CODEX_API_KEY ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN

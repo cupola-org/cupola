@@ -4,12 +4,17 @@ from collections.abc import Sequence
 
 from evaluator.oracles import TaskOracleEnvSetupBase, PathKind
 from evaluator.oracles.reporting import BaseCheck
+from evaluator.oracles.tool_lookup import (
+	ToolFinder,
+	python_probe,
+	tool_command_check,
+	tool_version_check,
+)
 
 from .consts import (
 	PYTHON_MIN_VERSION,
 	README_PATH,
 	REQUIRED_PY_MODULES,
-	resolve_python_shell,
 )
 
 
@@ -17,19 +22,24 @@ class OracleEnvSetup(TaskOracleEnvSetupBase):
 	"""Confirm the environment is ready.
 
 	It needs a usable python3, the fetched repo with its dependency manifest, and the third-party
-	dependencies installed and importable. The interpreter is the system python3 or a venv the agent
-	created. consts.resolve_python_shell picks it.
+	dependencies installed and importable. The interpreter is the first python3 of at least
+	PYTHON_MIN_VERSION in which all the dependencies import, on PATH or in a venv the agent created,
+	as tool_lookup describes.
 	"""
 
 	def requirements(self) -> Sequence[BaseCheck]:
+		python = ToolFinder(
+			"python3",
+			workspace=self.runtime_path(),
+			probe=python_probe(REQUIRED_PY_MODULES, min_version=PYTHON_MIN_VERSION[:2]),
+		)
 		checks: list[BaseCheck] = [
-			self.command_check(
+			tool_version_check(
 				name="python3_version",
-				cmd=resolve_python_shell()
-				+ '"$PY" -c "import sys; assert sys.version_info[:3] >= %r"' % (PYTHON_MIN_VERSION,),
-				cwd=self.runtime_path(),
+				finder=python,
+				args=("--version",),
+				min_version=PYTHON_MIN_VERSION,
 				timeout_seconds=120.0,
-				use_shell=True,
 			),
 			self.path_check(
 				name="readme_exists",
@@ -40,12 +50,12 @@ class OracleEnvSetup(TaskOracleEnvSetupBase):
 
 		for module in REQUIRED_PY_MODULES:
 			checks.append(
-				self.command_check(
+				tool_command_check(
 					name=f"dep_{module}_importable",
-					cmd=resolve_python_shell() + f'"$PY" -c "import {module}"',
+					finder=python,
+					cmd=("python3", "-B", "-c", f"import {module}"),
 					cwd=self.runtime_path(),
 					timeout_seconds=120.0,
-					use_shell=True,
 				)
 			)
 

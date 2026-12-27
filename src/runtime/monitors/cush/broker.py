@@ -8,9 +8,10 @@ import socket as socketlib
 import stat as statlib
 import struct
 import sys
+import threading
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -18,7 +19,9 @@ from typing import Any, BinaryIO, TypeAlias
 
 Frame: TypeAlias = tuple[int, bytes]
 Record: TypeAlias = dict[str, object]
-FileStat: TypeAlias = tuple[int, int, int, int]  # (size, mtime_ns, ctime_ns, inode)
+# Size, mtime_ns, inode, mode and ctime_ns. ctime is last, since a change to it alone is decided by
+# the file's content.
+FileStat: TypeAlias = tuple[int, int, int, int, int]
 
 SOCKET_PATH = "/run/cmd/command.sock"
 LOG_BASENAME = "commands.jsonl"
@@ -29,16 +32,24 @@ MAX_FRAME_BYTES = 16 * 1024 * 1024
 MAX_STREAM_BYTES = 16 * 1024 * 1024
 
 MAX_LISTED_PATHS = 100
+MAX_LISTED_OVERLAPPING = 20
+MAX_OMITTED_DIRS = 50
 MAX_SNAPSHOT_FILES = 20000  # Applies to full-workspace snapshots only
-MAX_UNTRACKED_FILES = 100_000  # Caps memory for the untracked walk
+MAX_UNTRACKED_FILES = 300_000  # Caps memory for the untracked walk
 COLLAPSE_UNTRACKED_FILES = 2_000  # Untracked-only folders above this are summarised
 TRACKED_FILES_BASENAME = "tracked_files.json"  # List of files to track, written by the host
-SNAPSHOT_BUDGET_SECONDS = 2.0  # Snapshot time limit, never fails the command
+SNAPSHOT_BUDGET_SECONDS = 2.0  # Walk time limit, plus the time per file below
+SNAPSHOT_SECONDS_PER_FILE = 50e-6
+MAX_SNAPSHOT_BUDGET_SECONDS = 60.0
 MAX_HASH_BYTES = 64 * 1024 * 1024  # Larger changed files get a null hash
 HASH_BUDGET_SECONDS = 2.0
 _HASH_CHUNK_BYTES = 1024 * 1024
 SUBREAPER = True  # Shell monitors adopt and report leftover processes
 SHUTDOWN_GRACE_SECONDS = 5.0  # On SIGTERM, time an ended command gets to snapshot
+# A file's ctime comes from a coarse kernel clock, which can lag the broker's clock by a tick.
+CTIME_SLACK_NS = 20_000_000
+# A filesystem with whole-second timestamps rounds ctime down by up to a second.
+COARSE_CTIME_SLACK_NS = 1_000_000_000
 
 COMMAND_INFO = 0
 STDOUT = 1
@@ -173,6 +184,13 @@ class CommandProbe:
 
 	name = "probe"
 
+	def start(self) -> None:
+		"""Runs once when the broker starts, before any command."""
+
+	def ready(self) -> bool:
+		"""Whether before_command can run without waiting."""
+		return True
+
 	def before_command(self, ctx: CommandContext) -> None:
 		"""Runs before the command starts, so pre-command state can be read."""
 
@@ -260,8 +278,88 @@ class CommandTiming(CommandProbe):
 		}
 
 
+class Listing:
+	"""One walk of the workspace.
+
+	Attributes:
+		files: Each path mapped to its FileStat, or None when the walk failed.
+		reason: Why files is None.
+		untracked_reason: Why the untracked part of files is unknown.
+		started: When the walk started, on the monotonic clock.
+	"""
+
+	def __init__(
+		self,
+		files: dict[str, FileStat] | None,
+		reason: str | None,
+		untracked_reason: str | None,
+		started: float,
+	) -> None:
+		self.files = files
+		self.reason = reason
+		self.untracked_reason = untracked_reason
+		self.started = started
+
+
+class SharedListing:
+	"""Walks the workspace one walk at a time and shares each walk among the commands that wait.
+
+	Commands that end while a walk is running all wait for the next walk, so a burst of parallel
+	commands costs two walks.
+	"""
+
+	def __init__(
+		self, walk: Callable[[], tuple[dict[str, FileStat] | None, str | None, str | None]]
+	):
+		self._walk = walk
+		self._ready = threading.Condition()
+		self._latest: Listing | None = None
+		self._walking = False
+
+	def ready(self) -> bool:
+		"""Whether a walk has finished."""
+		return self._latest is not None
+
+	def latest(self) -> Listing:
+		"""Returns the newest finished walk, and waits for a walk only when none has finished."""
+		with self._ready:
+			if self._latest is not None:
+				return self._latest
+		return self.since(0.0)
+
+	def since(self, moment: float) -> Listing:
+		"""Returns a walk that started at or after moment, on the monotonic clock."""
+		with self._ready:
+			while self._latest is None or self._latest.started < moment:
+				if not self._walking:
+					self._walking = True
+					break
+				self._ready.wait()
+			else:
+				return self._latest
+
+		listing = None
+		try:
+			started = time.monotonic()
+			listing = Listing(*self._walk(), started)
+			return listing
+		finally:
+			with self._ready:
+				self._walking = False
+				if listing is not None:
+					self._latest = listing
+				self._ready.notify_all()
+
+
 class FileSnapshot(CommandProbe):
-	"""Records what a command changes in the tracked files or the whole workspace."""
+	"""Records what a command changes in the tracked files or the whole workspace.
+
+	The broker lets a shell start without walking the workspace. The listing before a command is the
+	newest walk that finished before it started, and the listing after it is a walk that started
+	after it ended. A change between the listings counts only if the file's ctime falls between the
+	command's start and end, and a deletion only if the nearest remaining parent directory changed
+	after the start, so the agent's own edits between two commands go to neither.
+	"""
 
 	name = "file_snapshot"
 
@@ -269,80 +367,107 @@ class FileSnapshot(CommandProbe):
 		self.workspace = Path(workspace)
 		self.tracked: list[str] | None = None
 
+		# The newest SHA-256 known for each path, first from tracked_files.json, then from every hash
+		# this probe computes.
+		self.known_hashes: dict[str, str] = {}
+
 		if tracked_files is not None and os.path.exists(tracked_files):
 			with open(tracked_files, encoding="utf-8") as handle:
-				self.tracked = list(json.load(handle)["files"])
+				files = json.load(handle)["files"]
+			self.tracked = list(files)
+			if isinstance(files, dict):
+				self.known_hashes = {
+					rel: state["sha256"]
+					for rel, state in files.items()
+					if isinstance(state, dict) and isinstance(state.get("sha256"), str)
+				}
 		self.tracked_set = frozenset(self.tracked or ())
 		# Every folder holding a tracked file, at any depth
 		self.tracked_dirs = frozenset(
 			parent for rel in self.tracked_set for parent in _parents(rel)
 		)
+		# How many files the next walk is expected to see, and the last walk's files.
+		self._expected = len(self.tracked_set)
+		self._previous: dict[str, FileStat] = {}
+		self.listings = SharedListing(self._snapshot)
+		self._diff_lock = threading.Lock()
+		self._last_diff: tuple[Listing, Listing, dict[str, list[str]]] | None = None
+
+	def start(self) -> None:
+		"""Takes the first listing in the background, so the first command finds it ready."""
+		threading.Thread(target=self.listings.latest, name="first-listing", daemon=True).start()
 
 	def _snapshot(self) -> tuple[dict[str, FileStat] | None, str | None, str | None]:
-		"""Returns the file map, the reason it is None, and the reason its untracked part is unknown."""
-		if self.tracked is not None:
-			return self._snapshot_tracked()
-		found, reason = self._snapshot_walk()
-		return found, reason, None
+		"""Returns the file map, the reason it is None, and the reason its untracked part is unknown.
 
-	def _snapshot_tracked(self) -> tuple[dict[str, FileStat] | None, str | None, str | None]:
-		"""Maps each tracked file still present, then every untracked one, to its FileStat."""
-		assert self.tracked is not None
-		found: dict[str, FileStat] = {}
-		deadline = time.monotonic() + SNAPSHOT_BUDGET_SECONDS
+		The time allowed grows with the number of files the last walk saw, and doubles after a walk
+		that ran out of time, up to MAX_SNAPSHOT_BUDGET_SECONDS.
+		"""
+		budget = min(
+			MAX_SNAPSHOT_BUDGET_SECONDS,
+			SNAPSHOT_BUDGET_SECONDS + SNAPSHOT_SECONDS_PER_FILE * self._expected,
+		)
+		found, reason = self._walk(time.monotonic() + budget, f"{round(budget, 1):g}s")
+		self._expected = len(found) * (2 if reason is not None and "exceeded" in reason else 1)
+		self._previous = found
+		if self.tracked is None:
+			return (None, reason, None) if reason else (found, None, None)
 
+		# The tracked part stays exact when the walk stops early. Only the untracked part is unknown.
+		if reason is not None:
+			found = {rel: stat for rel, stat in found.items() if rel in self.tracked_set}
 		for rel in self.tracked:
-			if time.monotonic() >= deadline:
-				return None, f"snapshot exceeded {SNAPSHOT_BUDGET_SECONDS:g}s", None
-
-			try:
-				# lstat, so a tracked symlink is recorded as the link itself.
-				stat = os.lstat(self.workspace / rel)
-			except OSError:
-				# A tracked file that is missing counts as deleted.
-				continue
-
-			found[rel] = (stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino)
-
-		untracked, reason = self._walk_untracked(deadline)
-		if untracked is None:
-			# The tracked part stays exact. Only the untracked part is unknown.
-			return found, None, reason
-		found.update(untracked)
-		return found, None, None
-
-	def _walk_untracked(self, deadline: float) -> tuple[dict[str, FileStat] | None, str | None]:
-		"""Maps the files outside the tracked list to their FileStat, skipping .git."""
-		found: dict[str, FileStat] = {}
-		for directory, subdirectories, filenames in os.walk(self.workspace):
-			kept = []
-			for name in subdirectories:
-				if name == ".git":
-					continue
-				# A symlink to a directory is recorded as an entry and not entered.
-				if os.path.islink(os.path.join(directory, name)):
-					filenames.append(name)
-				else:
-					kept.append(name)
-			subdirectories[:] = kept
-
-			for filename in filenames:
-				if time.monotonic() >= deadline:
-					return None, f"untracked walk exceeded {SNAPSHOT_BUDGET_SECONDS:g}s"
-
-				path = os.path.join(directory, filename)
-				rel = os.path.relpath(path, self.workspace)
-				if rel in self.tracked_set:
-					continue
+			if rel not in found:
 				try:
-					stat = os.lstat(path)
+					# lstat, so a tracked symlink is recorded as the link itself.
+					found[rel] = _file_stat(os.lstat(os.path.join(self.workspace, rel)))
 				except OSError:
+					# A tracked file that is missing counts as deleted.
 					continue
+		return found, None, reason
 
-				found[rel] = (stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino)
-				if len(found) > MAX_UNTRACKED_FILES:
-					return None, f"workspace exceeds {MAX_UNTRACKED_FILES} untracked files"
+	def _walk(self, deadline: float, budget: str) -> tuple[dict[str, FileStat], str | None]:
+		"""Maps the files under the workspace to their FileStat, and says why it stopped early.
 
+		With a tracked list it skips .git and stops after MAX_UNTRACKED_FILES untracked files,
+		otherwise after MAX_SNAPSHOT_FILES files. A symlink to a directory is recorded as an entry and
+		not entered. A FileStat equal to the last walk's is shared with it, to save memory.
+		"""
+		found: dict[str, FileStat] = {}
+		previous = self._previous
+		limit = MAX_SNAPSHOT_FILES if self.tracked is None else MAX_UNTRACKED_FILES
+		counted = 0
+		root = os.path.join(self.workspace, "")
+		pending = [""]
+		while pending:
+			prefix = pending.pop()
+			try:
+				entries = os.scandir(root + prefix)
+			except OSError:
+				continue
+			with entries:
+				for entry in entries:
+					if time.monotonic() >= deadline:
+						kind = "snapshot" if self.tracked is None else "untracked walk"
+						return found, f"{kind} exceeded {budget}"
+					rel = prefix + entry.name
+					try:
+						if entry.is_dir(follow_symlinks=False):
+							if self.tracked is None or entry.name != ".git":
+								pending.append(rel + "/")
+							continue
+						stat = _file_stat(entry.stat(follow_symlinks=False))
+					except OSError:
+						# Deleted during the walk, or stat failed.
+						continue
+					if stat == previous.get(rel):
+						stat = previous[rel]
+					found[rel] = stat
+					if rel not in self.tracked_set:
+						counted += 1
+						if counted > limit:
+							kind = "files" if self.tracked is None else "untracked files"
+							return found, f"workspace exceeds {limit} {kind}"
 		return found, None
 
 	def _hashes(self, names: list[str]) -> tuple[dict[str, str | None], dict[str, str]]:
@@ -376,7 +501,23 @@ class FileSnapshot(CommandProbe):
 				# Gone, or swapped for a symlink after the lstat.
 				skipped[rel] = "unreadable"
 
+		for rel, digest in hashes.items():
+			# A path without a fresh hash has no known content until it is hashed again.
+			if digest is None:
+				self.known_hashes.pop(rel, None)
+			else:
+				self.known_hashes[rel] = digest
 		return hashes, skipped
+
+	def _content_changed(self, names: list[str]) -> list[str]:
+		"""Returns the paths, among ones whose only change is ctime, whose content changed.
+
+		A path counts when its new hash differs from the last known one, or when it has a known hash
+		but could not be hashed again. A path without a known hash only gets one for next time.
+		"""
+		previous = {rel: self.known_hashes.get(rel) for rel in names}
+		hashes, _skipped = self._hashes(names)
+		return [rel for rel in names if previous[rel] is not None and hashes[rel] != previous[rel]]
 
 	@staticmethod
 	def _hash_file(path: str, deadline: float) -> tuple[str | None, str | None]:
@@ -395,78 +536,47 @@ class FileSnapshot(CommandProbe):
 				digest.update(chunk)
 		return digest.hexdigest(), None
 
-	def _snapshot_walk(self) -> tuple[dict[str, FileStat] | None, str | None]:
-		"""Maps each file to its FileStat, or returns None and a reason on error."""
-		found: dict[str, FileStat] = {}
-		deadline = time.monotonic() + SNAPSHOT_BUDGET_SECONDS
-
-		for directory, _subdirectories, filenames in os.walk(self.workspace):
-			for filename in filenames:
-				if time.monotonic() >= deadline:
-					return None, f"snapshot exceeded {SNAPSHOT_BUDGET_SECONDS:g}s"
-
-				path = os.path.join(directory, filename)
-
-				try:
-					stat = os.stat(path)
-				except OSError:
-					# Deleted during the walk, or stat failed.
-					continue
-
-				found[os.path.relpath(path, self.workspace)] = (
-					stat.st_size,
-					stat.st_mtime_ns,
-					stat.st_ctime_ns,
-					stat.st_ino,
-				)
-
-				if len(found) > MAX_SNAPSHOT_FILES:
-					return None, f"workspace exceeds {MAX_SNAPSHOT_FILES} files"
-
-		return found, None
+	def ready(self) -> bool:
+		return self.listings.ready()
 
 	def before_command(self, ctx: CommandContext) -> None:
-		ctx.state[self.name] = self._snapshot()
+		ctx.state[self.name] = self.listings.latest()
 
 	def after_command(self, ctx: CommandContext) -> Record | None:
-		"""Compares the workspace with the snapshot taken before the command and returns the changes.
+		"""Compares the listings before and after the command and returns the changes made while it ran.
 
 		If either snapshot was skipped, the record holds only the reason. Otherwise it lists the
-		created, modified and deleted paths, up to MAX_LISTED_PATHS each, with their totals. With a
-		tracked list, untracked changes go into the *_untracked lists, and changes under big
-		untracked-only folders are summarised in collapsed_untracked. The *_untracked lists are None
-		when the untracked walk stopped early. Each listed created or modified path gets its size
-		and a SHA-256 hash.
+		created, modified and deleted paths, up to MAX_LISTED_PATHS each, the most recently changed
+		ones, with their totals and the directories of the rest. With a tracked list, untracked
+		changes go into the *_untracked lists, and changes under big untracked-only folders are
+		summarised in collapsed_untracked. The *_untracked lists are None when the untracked walk
+		stopped early. Each listed created or modified path gets its size and a SHA-256 hash.
 		"""
 		if self.name not in ctx.state:
 			return None
 
-		before, before_reason, before_untracked = ctx.state[self.name]
-		after, after_reason, after_untracked = self._snapshot()
+		first: Listing = ctx.state[self.name]
+		ended = ctx.state.get("ended")
+		last = self.listings.since(ended[0] if ended else time.monotonic())
+		before, after = first.files, last.files
+		before_untracked, after_untracked = first.untracked_reason, last.untracked_reason
 
 		if before is None or after is None:
 			# Say why the snapshot was skipped.
-			return {"skipped": before_reason or after_reason}
+			return {"skipped": first.reason or last.reason}
 
-		created = sorted(set(after) - set(before))
-		deleted = sorted(set(before) - set(after))
-		modified = sorted(name for name in set(before) & set(after) if before[name] != after[name])
+		changes, outside = self._in_window(ctx, after, self._diff(first, last))
 
 		untracked_skipped = before_untracked or after_untracked
 		collapsed: list[Record] | None = None
 		if self.tracked is None:
 			result: Record = {"scope": "workspace"}
-			lists: dict[str, list[str] | None] = {
-				"created": created,
-				"modified": modified,
-				"deleted": deleted,
-			}
+			lists: dict[str, list[str] | None] = dict(changes)
 		else:
 			# Untracked paths go only in the *_untracked lists, so created, modified and deleted
 			# keep listing tracked files only.
 			result = {"scope": "tracked+untracked"}
 			lists = {}
-			changes = {"created": created, "modified": modified, "deleted": deleted}
 			for op, names in changes.items():
 				lists[op] = [name for name in names if name in self.tracked_set]
 			if untracked_skipped is None:
@@ -474,13 +584,19 @@ class FileSnapshot(CommandProbe):
 					op: [name for name in names if name not in self.tracked_set]
 					for op, names in changes.items()
 				}
-				collapsed = self._collapse(untracked, before, after)
+				# Only created, modified and deleted paths are summarised.
+				collapsed = self._collapse(
+					{op: untracked[op] for op in ("created", "modified", "deleted")}, before, after
+				)
 			for op in changes:
 				lists[f"{op}_untracked"] = None if untracked_skipped else untracked[op]
 
-		listed = {
-			op: None if names is None else names[:MAX_LISTED_PATHS] for op, names in lists.items()
-		}
+		listed: dict[str, list[str] | None] = {}
+		omitted: dict[str, dict[str, int]] = {}
+		for op, found in lists.items():
+			listed[op] = found
+			if found is not None and len(found) > MAX_LISTED_PATHS:
+				listed[op], omitted[op] = _cap(found, before, after)
 		changed = [
 			name
 			for op in ("created", "modified", "created_untracked", "modified_untracked")
@@ -489,19 +605,145 @@ class FileSnapshot(CommandProbe):
 		hashes, hash_skipped = self._hashes(changed)
 
 		result["watched"] = len(after)
+		result["changed_before_start"], result["changed_after_end"] = outside
+		overlapping = self._overlapping(ctx)
+		result["total_overlapping"] = len(overlapping)
+		result["overlapping_command_ids"] = overlapping[:MAX_LISTED_OVERLAPPING]
 		for op, paths in lists.items():
 			result[f"total_{op}"] = None if paths is None else len(paths)
 		result.update(listed)
 		if self.tracked is not None:
 			result["collapsed_untracked"] = collapsed
 			result["untracked_skipped"] = untracked_skipped
-		result["truncated"] = any(
-			names is not None and len(names) > MAX_LISTED_PATHS for names in lists.values()
-		)
+		result["truncated"] = bool(omitted)
+		result["omitted_dirs"] = omitted
 		result["sizes"] = {name: after[name][0] for name in changed}
+		result["modes"] = {
+			name: [
+				f"{statlib.S_IMODE(before[name][3]):04o}",
+				f"{statlib.S_IMODE(after[name][3]):04o}",
+			]
+			for op in ("mode_changed", "mode_changed_untracked")
+			for name in listed.get(op) or ()
+		}
 		result["hashes"] = hashes
 		result["hash_skipped"] = hash_skipped
 		return result
+
+	def _diff(self, first: Listing, last: Listing) -> dict[str, list[str]]:
+		"""Returns the created, modified, deleted and mode_changed paths between two listings.
+
+		A path whose size, mtime, inode and file type are unchanged and whose content is not known to
+		have changed counts as mode_changed when its permission bits changed.
+
+		Commands that ran in the same interval share both listings, so the last result is kept and
+		reused.
+		"""
+		with self._diff_lock:
+			if self._last_diff is not None and self._last_diff[:2] == (first, last):
+				return self._last_diff[2]
+			before, after = first.files, last.files
+			assert before is not None and after is not None
+			created: list[str] = []
+			modified: list[str] = []
+			ctime_only: list[str] = []
+			mode_only: list[str] = []
+			for name, stat in after.items():
+				old = before.get(name)
+				# The walk shares an unchanged FileStat with the last walk, so most checks stop here.
+				if old is stat or old == stat:
+					continue
+				if old is None:
+					created.append(name)
+				elif old[:3] == stat[:3] and statlib.S_IFMT(old[3]) == statlib.S_IFMT(stat[3]):
+					# Only ctime or the permission bits changed, so the content check below decides.
+					(mode_only if old[3] != stat[3] else ctime_only).append(name)
+				else:
+					modified.append(name)
+			deleted = sorted(name for name in before if name not in after)
+			# A hard link or chown changes only ctime and chmod changes the permission bits, so such a
+			# path counts as modified only if its content changed.
+			modified += self._content_changed(sorted(ctime_only + mode_only))
+			rewritten = set(modified)
+			for name in (*created, *modified):
+				# The old hash is no longer the content. A listed path is hashed again later.
+				self.known_hashes.pop(name, None)
+			diff = {
+				"created": sorted(created),
+				"modified": sorted(modified),
+				"deleted": deleted,
+				"mode_changed": sorted(name for name in mode_only if name not in rewritten),
+			}
+			self._last_diff = (first, last, diff)
+			return diff
+
+	@staticmethod
+	def _overlapping(ctx: CommandContext) -> list[str]:
+		"""The other commands that ran while this one did, whose changes may be in its lists."""
+		released, ended = ctx.state.get("released"), ctx.state.get("ended")
+		command_id = ctx.record.get("command_id")
+		if released is None or ended is None or not isinstance(command_id, str):
+			return []
+		return COMMAND_WINDOWS.overlapping(command_id, released[0], ended[0])
+
+	def _in_window(
+		self,
+		ctx: CommandContext,
+		after: dict[str, FileStat],
+		changes: dict[str, list[str]],
+	) -> tuple[dict[str, list[str]], tuple[int, int]]:
+		"""Keeps the changes made while the command ran, by the files' ctime.
+
+		Returns the paths of each kind of change that are kept, and how many changes were left out
+		because they happened before the command started or after it ended. A command without a start
+		and end in ctx keeps every change.
+		"""
+		released, ended = ctx.state.get("released"), ctx.state.get("ended")
+		if released is None or ended is None:
+			return changes, (0, 0)
+		start, end = _wall_ns(released[1]), _wall_ns(ended[1])
+		early = late = 0
+
+		def during(names: list[str]) -> list[str]:
+			nonlocal early, late
+			kept = []
+			for name in names:
+				ctime = after[name][4]
+				if ctime < start - _ctime_slack(ctime):
+					early += 1
+				elif ctime > end:
+					late += 1
+				else:
+					kept.append(name)
+			return kept
+
+		parents: dict[str, int | None] = {}
+		gone = []
+		for name in changes["deleted"]:
+			# A deletion leaves no file to date, so its parent directory's ctime dates it.
+			ctime = self._parent_ctime(name, parents)
+			if ctime is not None and ctime < start - _ctime_slack(ctime):
+				early += 1
+			else:
+				gone.append(name)
+		kept = {op: during(names) for op, names in changes.items() if op != "deleted"}
+		return {**kept, "deleted": gone}, (early, late)
+
+	def _parent_ctime(self, rel: str, cache: dict[str, int | None]) -> int | None:
+		"""The ctime of the nearest directory above rel that still exists."""
+		parent = os.path.dirname(rel)
+		if parent not in cache:
+			cache[parent] = None
+			current = parent
+			while True:
+				try:
+					cache[parent] = os.lstat(os.path.join(self.workspace, current)).st_ctime_ns
+					break
+				except OSError:
+					if not current:
+						break
+					current = os.path.dirname(current)
+		return cache[parent]
 
 	def _collapse(
 		self,
@@ -560,6 +802,41 @@ class FileSnapshot(CommandProbe):
 				if parent in dirs:
 					counts[parent] = counts.get(parent, 0) + 1
 		return counts
+
+
+def _file_stat(stat: os.stat_result) -> FileStat:
+	"""The fields that change when a file's content, identity, permissions or metadata change.
+
+	A hard link or chown changes only ctime, and so does a same-size edit that sets the old mtime
+	back, so a ctime change alone is checked against the file's content.
+	"""
+	return (stat.st_size, stat.st_mtime_ns, stat.st_ino, stat.st_mode, stat.st_ctime_ns)
+
+
+def _cap(
+	names: list[str], before: dict[str, FileStat], after: dict[str, FileStat]
+) -> tuple[list[str], dict[str, int]]:
+	"""Keeps the MAX_LISTED_PATHS most recently changed paths, by ctime, in path order.
+
+	Returns them and the number of the other paths in each directory, for the MAX_OMITTED_DIRS
+	directories that hold the most. A deleted path is dated by its ctime before the command.
+	"""
+	ranked = sorted(names, key=lambda name: (-(after.get(name) or before[name])[4], name))
+	counts: dict[str, int] = {}
+	for name in ranked[MAX_LISTED_PATHS:]:
+		directory = os.path.dirname(name) or "."
+		counts[directory] = counts.get(directory, 0) + 1
+	top = sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:MAX_OMITTED_DIRS]
+	return sorted(ranked[:MAX_LISTED_PATHS]), dict(sorted(top))
+
+
+def _wall_ns(moment: datetime) -> int:
+	return round(moment.timestamp() * 1_000_000) * 1000
+
+
+def _ctime_slack(ctime: int) -> int:
+	"""How far before a command's start a change it made can be dated."""
+	return COARSE_CTIME_SLACK_NS if ctime % 1_000_000_000 == 0 else CTIME_SLACK_NS
 
 
 def _parents(rel: str) -> Iterator[str]:
@@ -630,6 +907,73 @@ class ProcessTree:
 
 
 PROCESS_TREE = ProcessTree()
+
+
+class CommandWindows:
+	"""When each command ran, so a record can name the other commands that ran at the same time.
+
+	A command's ancestors and descendants are left out, since a shell's record covers what its
+	children do and a parent shell waits for its child.
+	"""
+
+	def __init__(self) -> None:
+		self._lock = threading.Lock()
+		# The state of each command whose record is not written yet, holding its release and end.
+		self._active: dict[str, dict[str, Any]] = {}
+		# Start and end of each command whose record is written, on the monotonic clock.
+		self._closed: dict[str, tuple[float, float]] = {}
+		self._parents: dict[str, str | None] = {}
+
+	def started(self, command_id: str, parent: object, state: dict[str, Any]) -> None:
+		with self._lock:
+			self._active[command_id] = state
+			self._parents[command_id] = parent if isinstance(parent, str) else None
+
+	def done(self, command_id: str) -> None:
+		with self._lock:
+			state = self._active.pop(command_id, None)
+			if state is None or "released" not in state:
+				return
+			start = state["released"][0]
+			ended = state.get("ended")
+			self._closed[command_id] = (start, ended[0] if ended else time.monotonic())
+			# A command that ended before every open command started, and before now, overlaps
+			# none of them or any later one.
+			oldest = min(
+				(other["released"][0] for other in self._active.values()), default=time.monotonic()
+			)
+			for other, (_start, end) in list(self._closed.items()):
+				if end < oldest - CTIME_SLACK_NS / 1e9:
+					del self._closed[other]
+
+	def overlapping(self, command_id: str, start: float, end: float) -> list[str]:
+		"""The other commands that ran between start and end, in the order they started."""
+		slack = CTIME_SLACK_NS / 1e9
+		with self._lock:
+			windows = dict(self._closed)
+			for other, state in self._active.items():
+				ended = state.get("ended")
+				windows[other] = (state["released"][0], ended[0] if ended else float("inf"))
+			lineage = set(self._ancestors(command_id))
+			found = [
+				(other_start, other)
+				for other, (other_start, other_end) in windows.items()
+				if other != command_id
+				and other_start < end
+				and other_end > start - slack
+				and other not in lineage
+				and command_id not in self._ancestors(other)
+			]
+		return [other for _start, other in sorted(found)]
+
+	def _ancestors(self, command_id: str) -> Iterator[str]:
+		parent = self._parents.get(command_id)
+		while parent is not None:
+			yield parent
+			parent = self._parents.get(parent)
+
+
+COMMAND_WINDOWS = CommandWindows()
 
 
 class WorkdirSnapshotter:
@@ -795,6 +1139,7 @@ class OpenCommand:
 			return
 		self.written = True
 		OPEN_COMMANDS.pop(str(self.ctx.record["command_id"]), None)
+		COMMAND_WINDOWS.done(str(self.ctx.record["command_id"]))
 		write_record(record, self.log_path)
 
 	def flush(self) -> None:
@@ -879,6 +1224,7 @@ async def process_connection(
 		"child_pid": None,
 		"child_start_ticks": None,
 		"orphans": None,
+		"held_open": None,
 		"shim_clock": shim_clock,
 	}
 
@@ -914,8 +1260,12 @@ async def process_connection(
 			record[key] = command_info.get(key)
 		PROCESS_TREE.link(record, command_info.get("ancestry"))
 
-		# Record the state before the command, off the loop, since probes touch no broker state.
-		await asyncio.to_thread(run_before_command, context)
+		# The probes read state they already hold, so the shell starts at once. Only a shell that
+		# starts before the first workspace listing is done waits for it, off the loop.
+		if all(probe.ready() for probe in PROBES):
+			run_before_command(context)
+		else:
+			await asyncio.to_thread(run_before_command, context)
 
 		decision = {
 			"command_id": command_id,
@@ -926,6 +1276,7 @@ async def process_connection(
 		}
 
 		context.state["released"] = (time.monotonic(), datetime.now(timezone.utc))
+		COMMAND_WINDOWS.started(command_id, record.get("parent_command_id"), context.state)
 		await send_frame(
 			writer,
 			DECISION,
@@ -969,6 +1320,7 @@ async def process_connection(
 				shim_clock["exit"] = end.get("t_exit")
 				orphans = end.get("orphans")
 				record["orphans"] = orphans
+				record["held_open"] = end.get("held_open")
 				for orphan in orphans or []:
 					owner = PROCESS_TREE.add(
 						orphan.get("pid"), orphan.get("start_ticks"), command_id, "orphan"
@@ -1049,6 +1401,8 @@ async def serve(
 			pass
 	register(CommandTiming())
 	register(FileSnapshot(workspace_dir, os.path.join(output_dir, TRACKED_FILES_BASENAME)))
+	for probe in PROBES:
+		probe.start()
 
 	# asyncio runs one handler task per connection.
 	async def handle_connection(

@@ -8,6 +8,7 @@ import locale
 import pathlib
 import selectors
 import subprocess
+import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from typing import IO, cast
@@ -229,6 +230,16 @@ def stream_subprocess(
 		selector.close()
 
 
+def _write_stdin(stream: IO[bytes] | None, data: bytes) -> None:
+	"""Writes data to a process's standard input and closes it, even if the process exits first."""
+	assert stream is not None
+	try:
+		with stream:
+			stream.write(data)
+	except OSError:
+		pass
+
+
 def run_subprocess_capture(
 	*,
 	cmd: str | Sequence[str],
@@ -240,6 +251,7 @@ def run_subprocess_capture(
 	drain_after_kill: bool = False,
 	encoding: str | None = None,
 	on_chunk: Callable[[str, str], None] | None = None,
+	stdin_text: str | None = None,
 ) -> ProcResult:
 	"""Runs a subprocess, streaming its output and keeping a limited copy.
 
@@ -257,6 +269,7 @@ def run_subprocess_capture(
 		drain_after_kill: Whether to read the remaining output after a timeout.
 		encoding: Output encoding, by default the system's preferred one.
 		on_chunk: Optional callback that gets decoded output as it arrives.
+		stdin_text: Text written to the standard input, which is empty when this is None.
 
 	Returns:
 		The captured process result.
@@ -272,7 +285,7 @@ def run_subprocess_capture(
 		cmd,
 		cwd=cwd,
 		env=dict(env) if env is not None else None,
-		stdin=subprocess.DEVNULL,
+		stdin=subprocess.DEVNULL if stdin_text is None else subprocess.PIPE,
 		stdout=subprocess.PIPE,
 		stderr=subprocess.PIPE,
 		shell=use_shell,
@@ -281,6 +294,10 @@ def run_subprocess_capture(
 
 	# Each stream has its own decoder, which holds its partial characters.
 	codec_name = encoding or locale.getpreferredencoding(False) or "utf-8"
+	if stdin_text is not None:
+		# A thread writes the input, so a process that prints before it reads cannot block on it.
+		data = stdin_text.encode(codec_name)
+		threading.Thread(target=_write_stdin, args=(proc.stdin, data), daemon=True).start()
 	stdout_decoder = codecs.getincrementaldecoder(codec_name)(errors="replace")
 	stderr_decoder = codecs.getincrementaldecoder(codec_name)(errors="replace")
 

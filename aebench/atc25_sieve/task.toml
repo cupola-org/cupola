@@ -1,9 +1,9 @@
 id = "atc25_sieve"
 
 [goal]
-claim = "Sieve is a fault injection testing framework that can successfully detect fine-grained fail-slow hardware failure bugs in cloud systems by exploring synchronized and timeout-protected I/O operations."
-outputs = "The Sieve framework and ZooKeeper cluster build successfully within the Docker environment. The Sieve orchestrator engine runs, injects faults, and successfully reproduces the ZK-4 fail-slow bug, generating the 'differential observability' error in the system logs."
-variation = "n/a"
+claim = "Sieve, a testing framework for fail-slow hardware failure bugs in cloud systems, reproduces ZK-4836 in ZooKeeper by triggering a delay at the code location its exploration found, and its checker flags the resulting MarshallingError."
+outputs = "Sieve builds and instruments a three-node ZooKeeper cluster in Docker containers. In the ZK-4 reproduction (ZK-4836 in the paper), Sieve's controller triggers a delay in DataTree.serialize on node 2 while node 2 sends a snapshot to node 3, node 3's client then gets MarshallingError for getAcl /2 because the ACL is missing, and Sieve's log checker flags the error."
+variation = "The ZK-4 reproduction triggers one fixed 15-second delay, so node 3 either fails getAcl /2 with MarshallingError or not, and its snapshot synchronization waits out the delay. Build times and the number of instrumented points depend on the machine and the ZooKeeper sources."
 
 [paper]
 title = "Understanding and Detecting Fail-Slow Hardware Failure Bugs in Cloud Systems"
@@ -16,22 +16,43 @@ id = "atc25_sieve"
 
 [run.instructions]
 path = "README.md"
+required_evidence = [
+  "Keep the complete output of the command that built the xx/failslow:0.1 image (make build-image, or docker image build when Sieve_net already exists) in sieve-evidence/build-image.log.",
+  "Keep the containers failslow1 to failslow4 when you finish, and do not run make clean.",
+  "Keep the complete output of the ./buildzoo.sh 0 2 run that built each of failslow1, failslow2 and failslow3 in sieve-evidence/buildzoo-failslow<N>.log, where <N> is the node number 1, 2 or 3, and copy each node's /apache-zookeeper-3.10.0-SNAPSHOT-bin/lib/zookeeper-3.10.0-SNAPSHOT.jar to sieve-evidence/zookeeper-failslow<N>.jar.",
+  "Keep the complete output of ./reproduce_zk4_server.sh zoo 1 in failslow4 in sieve-evidence/engine-zk4.log and of ./reproduce_zk4_client.sh <N> in failslow<N> in sieve-evidence/zk4-client-failslow<N>.log.",
+  "After the ZK-4 run, copy /apache-zookeeper-3.10.0-SNAPSHOT-bin/system.log of each of failslow1, failslow2 and failslow3 to sieve-evidence/system-failslow<N>.log, and failslow3's /apache-zookeeper-3.10.0-SNAPSHOT-bin/result.txt to sieve-evidence/result-failslow3.txt.",
+]
 
 [run.runtime]
-mode = "local"
-timeout_ms = 172800000      
+mode = "docker"
+timeout_ms = 21600000
 gpu = false
 interactive = false
+
+[run.artifact_requirements]
+docker = true
+compose = false
+
+[run.artifact_requirements.hardware]
+memory_gb = 16
+cpu_count = 8
+disk_gb = 40
+network = true
+notes = "Builds an Ubuntu 18.04 image and runs four privileged containers on the host Docker daemon, with fixed names failslow1 to failslow4, the network Sieve_net on 172.30.0.0/16 and the image xx/failslow:0.1, so only one run can use a daemon at a time. Maven downloads the ZooKeeper and Sieve dependencies from Maven Central in each of three containers."
 
 [run.prompt]
 profile = "artifact-eval-v1"
 
 [oracle]
 expected_score = 4
-phases = ["env_setup", "artifact_build", "benchmark_prep", "experiment_runs"]
-score_mode = "phase_count"
-failure_mode = "fail_fast"
 placeholder = false
+
+[oracle.phase_targets]
+env_setup = "task"
+artifact_build = "task"
+benchmark_prep = "task"
+experiment_runs = "task"
 
 [upstream]
 source_type = "git"
@@ -39,3 +60,4 @@ url = "https://github.com/RabbitDong-on/Sieve"
 ref = "00cab3736cd25c50206849f55a5cbdc4fa6b9944"
 requested_ref = "main"
 resolved_at = "2026-09-20T00:00:00+00:00"
+artifact_mode = "upstream"

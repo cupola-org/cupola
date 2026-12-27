@@ -4,6 +4,14 @@ from collections.abc import Sequence
 
 from evaluator.oracles import TaskOracleEnvSetupBase, PathKind
 from evaluator.oracles.reporting import BaseCheck
+from evaluator.oracles.tool_lookup import (
+	ToolFinder,
+	python_probe,
+	tool_command_check,
+	tool_version_check,
+)
+
+_ANALYSIS_PY_MODULES = ("matplotlib", "numpy", "pandas", "scipy", "tqdm")
 
 
 class OracleEnvSetup(TaskOracleEnvSetupBase):
@@ -11,18 +19,25 @@ class OracleEnvSetup(TaskOracleEnvSetupBase):
 		"""Checks that README.md is in the WALI source tree and that the build tools are installed.
 
 		The minimum versions are python3 3.6.0, cmake 3.14.0, make 4.0.0, ninja 1.10.0, and 9.0.0
-		for gcc, g++ and ld.lld. python3 must import matplotlib, numpy, pandas, scipy and tqdm, and
-		docker version must get an answer from a running Docker daemon.
+		for gcc, g++ and ld.lld. A python3 must import matplotlib, numpy, pandas, scipy and tqdm,
+		and the version and import checks use the first python3 where they all import, on PATH or in a venv, as
+		tool_lookup describes. docker version must get an answer from a running Docker daemon.
 		"""
+		analysis_python = ToolFinder(
+			"python3",
+			workspace=self.runtime_path(),
+			probe=python_probe(_ANALYSIS_PY_MODULES),
+		)
 		return (
 			self.path_check(
 				name="wali_source_tree",
 				path=self.runtime_path("README.md"),
 				kind=PathKind.FILE,
 			),
-			self.version_check(
+			tool_version_check(
 				name="python3",
-				cmd=("python3", "--version"),
+				finder=analysis_python,
+				args=("--version",),
 				min_version=(3, 6, 0),
 			),
 			self.version_check(
@@ -55,13 +70,10 @@ class OracleEnvSetup(TaskOracleEnvSetupBase):
 				cmd=("ld.lld", "--version"),
 				min_version=(9, 0, 0),
 			),
-			self.command_check(
+			tool_command_check(
 				name="python_analysis_stack",
-				cmd=(
-					"python3",
-					"-c",
-					"import matplotlib, numpy, pandas, scipy, tqdm",
-				),
+				finder=analysis_python,
+				cmd=("python3", "-c", f"import {', '.join(_ANALYSIS_PY_MODULES)}"),
 				timeout_seconds=30.0,
 			),
 			self.command_check(

@@ -4,6 +4,8 @@ from __future__ import annotations
 # import. requirements.txt pins pandas==2.0.0 and numpy==1.24.2, which have wheels for CPython 3.8
 # to 3.11.
 PYTHON_MIN_VERSION = (3, 8, 0)
+# The newest Python with those wheels. The lookup of python3 skips an interpreter above it.
+PYTHON_MAX_MINOR_VERSION = (3, 11)
 README_PATH = "readme.md"
 REQUIRED_PY_MODULES = ("pandas", "numpy", "scipy", "matplotlib", "seaborn", "statsmodels")
 

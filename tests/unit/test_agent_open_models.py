@@ -34,7 +34,7 @@ def test_open_model_credentials(
 	("name", "model", "cli", "key"),
 	[
 		("deepseek", "deepseek-flash", "dsh", "DEEPSEEK_API_KEY"),
-		("zcode", "glm-5.3-flash", "zcode", "ZAI_CODING_PLAN_KEY"),
+		("zcode", "glm-5.4", "zcode", "ZAI_CODING_PLAN_KEY"),
 	],
 )
 def test_open_model_launch(tmp_path: Path, name: str, model: str, cli: str, key: str) -> None:

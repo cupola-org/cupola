@@ -23,6 +23,24 @@ _SMOKE_ENV = {
 }
 
 
+def find_drivers(cwd: OraclePath, executor: RuntimeCheckExecutor) -> list[RuntimePath]:
+	"""Returns each bench_expression file under cwd and the one on PATH, sorted by path.
+
+	Raises:
+		OSError: The search failed.
+		RuntimeError: The search failed.
+		ValueError: The search failed.
+	"""
+	candidates = {
+		RuntimePath.from_parts(str(path))
+		for path in glob(cwd, "**/bench_expression", executor=executor)
+	}
+	candidates = {path for path in candidates if check_path_is_file(path, executor=executor)}
+	if on_path := resolve_check_executable("bench_expression", executor=executor):
+		candidates.add(RuntimePath.from_parts(on_path))
+	return sorted(candidates, key=str)
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class BenchmarkSmokeCheck(BaseCheck):
 	cwd: OraclePath
@@ -35,20 +53,12 @@ class BenchmarkSmokeCheck(BaseCheck):
 		executable's error or exit code.
 		"""
 		try:
-			candidates = {
-				RuntimePath.from_parts(str(path))
-				for path in glob(self.cwd, "**/bench_expression", executor=executor)
-			}
-			candidates = {
-				path for path in candidates if check_path_is_file(path, executor=executor)
-			}
-			if on_path := resolve_check_executable("bench_expression", executor=executor):
-				candidates.add(RuntimePath.from_parts(on_path))
+			candidates = find_drivers(self.cwd, executor)
 		except (OSError, RuntimeError, ValueError) as exc:
 			return CheckResult.failure(f"could not locate bench_expression: {exc}")
 
 		failures: list[str] = []
-		for executable in sorted(candidates, key=str):
+		for executable in candidates:
 			try:
 				result = run_check_process_capture(
 					cmd=(str(executable), *_SMOKE_ARGS),

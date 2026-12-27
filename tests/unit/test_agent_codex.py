@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from runtime.agent_runner import _prompt_for_agent, prepare_agent_support_dir
+from runtime.agent_runner import prepare_agent_support_dir, prompt_for_agent
 from runtime.agents import AgentConfigError, discover_agents, load_agent
 
 
@@ -36,7 +36,7 @@ def test_codex_api_key_is_passed_to_the_cli() -> None:
 
 
 def test_codex_prompt_is_unchanged() -> None:
-	assert _prompt_for_agent(load_agent("codex"), "do the task") == "do the task"
+	assert prompt_for_agent(load_agent("codex"), "do the task") == "do the task"
 
 
 @pytest.mark.parametrize("variable", ["OPENAI_API_KEY", "CODEX_API_KEY"])

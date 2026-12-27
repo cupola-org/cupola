@@ -22,11 +22,27 @@ gpu = false
 interactive = false
 
 [run.artifact_requirements]
-docker = true
+docker = false
 compose = false
 
 [run.prompt]
 profile = "artifact-eval-v1"
+
+# The repository commits the result CSVs the oracle compares with refs/, byte for byte equal to
+# them. Cupola deletes them before the agent starts, so the oracle sees the files the run wrote.
+[run.prepare]
+remove = [
+"sim_trace_analysis/mean_and_cv/data_output/mean_and_cv_2020.csv",
+"sim_trace_analysis/mean_and_cv/data_output/mean_and_cv_2021.csv",
+"sim_trace_analysis/mean_and_cv/data_output/mean_and_cv_2022.csv",
+"sim_trace_analysis/change_over_time/data_output/mean_and_cv_2020.csv",
+"sim_trace_analysis/change_over_time/data_output/mean_and_cv_2021.csv",
+"sim_trace_analysis/change_over_time/data_output/mean_and_cv_2022.csv",
+"sim_spatial/geo_grouping_capacity/data_output/emissions.csv",
+"sim_spatial/global_idle_capacity/data_output/emissions.csv",
+"sim_spatial/capacity_latency/data_output/emissions.csv",
+"sim_spatial/one_and_inf/data_output/savings_mean.csv",
+]
 
 [oracle]
 expected_score = 4

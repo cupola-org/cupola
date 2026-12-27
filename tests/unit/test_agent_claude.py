@@ -7,9 +7,9 @@ from pathlib import Path
 import pytest
 
 from runtime.agent_runner import (
-	_prompt_for_agent,
 	check_agent_requirements,
 	prepare_agent_support_dir,
+	prompt_for_agent,
 )
 from runtime.agents import AgentConfigError, discover_agents, load_agent
 
@@ -65,7 +65,7 @@ def test_reasoning_effort_is_set_only_for_the_subscription_agent() -> None:
 
 @pytest.mark.parametrize("name", ["claude", "claude_non_api"])
 def test_claude_prompt_includes_noninteractive_guidance(name: str) -> None:
-	prompt = _prompt_for_agent(load_agent(name), "do the task\n")
+	prompt = prompt_for_agent(load_agent(name), "do the task\n")
 	assert prompt == (
 		"do the task\n\nYou cannot receive interactive input. Wait for every process that "
 		"you start to finish before you write your final response."

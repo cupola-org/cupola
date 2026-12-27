@@ -9,8 +9,8 @@ from evaluator.oracles.checks import CommandCheck, PathCheck, PathKind, VersionC
 from evaluator.oracles.oracle_checks_runtime import RuntimeCheckExecutor
 from evaluator.oracles.reporting import BaseCheck, CheckResult
 
-_CONDA_ENV_NAME_ENV = "AE_PPIPE_CONDA_ENV"
-_DEFAULT_CONDA_ENV_NAME = "ppipe"
+from .consts import REQUIRED_PY_MODULES, conda_env_name
+
 _BUILD_MODE_ENV = "AE_PPIPE_BUILD_MODE"
 
 
@@ -21,7 +21,7 @@ _LICENSE_PROBE_TIMEOUT_SECONDS = 15.0
 
 _SIMULATOR_BINARY = "cluster-sim/build/install/cluster-sim/bin/cluster-sim"
 
-_REQUIRED_IMPORTS = "gurobipy, pandas, numpy, matplotlib, fire"
+_REQUIRED_IMPORTS = ", ".join(REQUIRED_PY_MODULES)
 
 
 
@@ -40,10 +40,6 @@ class OracleArtifactBuild(TaskOracleArtifactBuildBase):
 	def _build_mode() -> str:
 		raw = os.environ.get(_BUILD_MODE_ENV, "verify").strip().lower()
 		return raw or "verify"
-	@staticmethod
-	def _conda_env_name() -> str:
-		raw = os.environ.get(_CONDA_ENV_NAME_ENV, _DEFAULT_CONDA_ENV_NAME).strip()
-		return raw or _DEFAULT_CONDA_ENV_NAME
 
 	def requirements(self) -> Sequence[BaseCheck]:
 		"""Returns the build checks for the mode in AE_PPIPE_BUILD_MODE, which is verify by default.
@@ -58,7 +54,7 @@ class OracleArtifactBuild(TaskOracleArtifactBuildBase):
 		repo_root = self.workspace_path()
 		simulator_binary = repo_root / _SIMULATOR_BINARY
 
-		env_name = self._conda_env_name()
+		env_name = conda_env_name()
 		mode = self._build_mode()
 
 		if mode == "command":

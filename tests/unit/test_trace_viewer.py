@@ -77,6 +77,44 @@ def test_read_dsh_events_maps_events_onto_message_blocks(tmp_path: Path) -> None
 	assert usage == {}
 
 
+_CODEX_LOG = (
+	"Reading prompt from stdin...\n"
+	'[2026-08-06T04:42:07Z] {"type":"thread.started","thread_id":"thread-1"}\n'
+	'{"type":"item.started","item":{"id":"item-1","type":"command_execution",'
+	'"command":"echo secret-value","status":"in_progress"}}\n'
+	'{"type":"item.completed","item":{"id":"item-1","type":"command_execution",'
+	'"command":"echo secret-value","aggregated_output":"secret-value\\n",'
+	'"exit_code":0,"status":"completed"}}\n'
+	'{"type":"item.completed","item":{"id":"item-2","type":"agent_message",'
+	'"text":"done"}}\n'
+	'{"type":"turn.completed","usage":{"input_tokens":12,"output_tokens":3}}\n'
+)
+
+_CLAUDE_LOG = (
+	"Reading prompt from stdin...\n"
+	'{"type":"system","subtype":"init","session_id":"session-1","uuid":"init-1",'
+	'"cwd":"/repo","model":"claude-opus-4-8","permissionMode":"bypassPermissions",'
+	'"tools":["Bash"]}\n'
+	'{"type":"system","subtype":"thinking_tokens","session_id":"session-1",'
+	'"estimated_tokens":100}\n'
+	'{"type":"assistant","session_id":"session-1","uuid":"message-1",'
+	'"timestamp":"2026-08-06T04:42:21Z","message":{"model":"claude-opus-4-8",'
+	'"usage":{"input_tokens":10,"output_tokens":4},'
+	'"content":[{"type":"tool_use","id":"tool-1","name":"Bash",'
+	'"input":{"command":"echo secret-value"}}]}}\n'
+	'{"type":"assistant","session_id":"session-1","uuid":"message-2",'
+	'"message":{"model":"claude-opus-4-8",'
+	'"usage":{"input_tokens":2,"output_tokens":1},'
+	'"content":[{"type":"text","text":"done"}]}}\n'
+	'{"type":"user","session_id":"session-1","uuid":"message-3",'
+	'"message":{"content":[{"type":"tool_result","tool_use_id":"tool-1",'
+	'"content":"secret-value"}]}}\n'
+	'{"type":"result","subtype":"success","session_id":"session-1","uuid":"result-1",'
+	'"duration_ms":1200,"num_turns":1,"total_cost_usd":0.25,'
+	'"result":"done","usage":{"input_tokens":10,"output_tokens":4}}\n'
+)
+
+
 def _zcode_line(event_type: str, ts: str = "", **payload: object) -> str:
 	"""Writes one ZCode stream-json event the way the runner logs it."""
 	event = {"type": event_type, "sessionId": "sess-1", "seq": 1, "payload": payload}
@@ -199,19 +237,7 @@ def test_read_zcode_events_maps_events_onto_message_blocks(tmp_path: Path) -> No
 
 def test_read_codex_events_reads_completed_items_and_usage(tmp_path: Path) -> None:
 	trace = tmp_path / "runner_output.log"
-	trace.write_text(
-		"Reading prompt from stdin...\n"
-		'[2026-08-06T04:42:07Z] {"type":"thread.started","thread_id":"thread-1"}\n'
-		'{"type":"item.started","item":{"id":"item-1","type":"command_execution",'
-		'"command":"echo secret-value","status":"in_progress"}}\n'
-		'{"type":"item.completed","item":{"id":"item-1","type":"command_execution",'
-		'"command":"echo secret-value","aggregated_output":"secret-value\\n",'
-		'"exit_code":0,"status":"completed"}}\n'
-		'{"type":"item.completed","item":{"id":"item-2","type":"agent_message",'
-		'"text":"done"}}\n'
-		'{"type":"turn.completed","usage":{"input_tokens":12,"output_tokens":3}}\n',
-		encoding="utf-8",
-	)
+	trace.write_text(_CODEX_LOG, encoding="utf-8")
 
 	lines = trace.read_text(encoding="utf-8").splitlines()
 	usage: dict[str, int] = {}
@@ -235,30 +261,7 @@ def test_read_codex_events_reads_completed_items_and_usage(tmp_path: Path) -> No
 
 def test_read_claude_events_normalizes_messages_and_result(tmp_path: Path) -> None:
 	trace = tmp_path / "runner_output.log"
-	trace.write_text(
-		"Reading prompt from stdin...\n"
-		'{"type":"system","subtype":"init","session_id":"session-1","uuid":"init-1",'
-		'"cwd":"/repo","model":"claude-opus-4-8","permissionMode":"bypassPermissions",'
-		'"tools":["Bash"]}\n'
-		'{"type":"system","subtype":"thinking_tokens","session_id":"session-1",'
-		'"estimated_tokens":100}\n'
-		'{"type":"assistant","session_id":"session-1","uuid":"message-1",'
-		'"timestamp":"2026-08-06T04:42:21Z","message":{"model":"claude-opus-4-8",'
-		'"usage":{"input_tokens":10,"output_tokens":4},'
-		'"content":[{"type":"tool_use","id":"tool-1","name":"Bash",'
-		'"input":{"command":"echo secret-value"}}]}}\n'
-		'{"type":"assistant","session_id":"session-1","uuid":"message-2",'
-		'"message":{"model":"claude-opus-4-8",'
-		'"usage":{"input_tokens":2,"output_tokens":1},'
-		'"content":[{"type":"text","text":"done"}]}}\n'
-		'{"type":"user","session_id":"session-1","uuid":"message-3",'
-		'"message":{"content":[{"type":"tool_result","tool_use_id":"tool-1",'
-		'"content":"secret-value"}]}}\n'
-		'{"type":"result","subtype":"success","session_id":"session-1","uuid":"result-1",'
-		'"duration_ms":1200,"num_turns":1,"total_cost_usd":0.25,'
-		'"result":"done","usage":{"input_tokens":10,"output_tokens":4}}\n',
-		encoding="utf-8",
-	)
+	trace.write_text(_CLAUDE_LOG, encoding="utf-8")
 
 	lines = trace.read_text(encoding="utf-8").splitlines()
 	usage: dict[str, int] = {}
