@@ -12,12 +12,11 @@ id = "asplos24_morphqpv"
 path = "README.md"
 required_evidence = [
     "Output files should be successfully generated and stored in their respective output directories under `examples/`.",
-    "Keep the raw MNIST images and labels used by the optimization-strategy experiment in `data/minist/MNIST/raw/`.",
     "The README contains typos regarding the output directories. The actual directories generated will be named `fig7-quantumlock`, `fig12(b)-solvers_compare`, and `fig12-confidence`.",
     "Do NOT use the `--earlystop` flag for the evaluation scripts (EXPECT for table4-compare.py), as we require the full CSV datasets.",
     "`examples/fig7-quantumlock/quantumlock.csv` and its accompanying `.svg`.",
     "`examples/table4-compare/overhead.csv`.",
-    "`examples/fig11a-theorem1/fig9(a).svg`.",
+    "`examples/fig11a-theorem1/fig9(a).svg` and the accompanying `time.csv` with all 18 timing rows.",
     "`examples/fig11b-theorem2/fig9(b)-theorem2.svg`.",
     "`examples/fig12-confidence/confidence.svg` and `distribution_samples64.csv`.",
     "`examples/fig11-opt_strategy/optimize.pdf` (Note: Requires internet for MNIST dataset).",

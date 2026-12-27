@@ -4,6 +4,7 @@ import csv
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
+from math import isclose, isfinite
 from pathlib import Path
 
 from evaluator.oracles.bases import TaskOracleExperimentRunsBase
@@ -22,6 +23,18 @@ _NAME_SAFE_TRANSLATION = str.maketrans({"/": "_", ".": "_", "-": "_", "(": "", "
 # Minimum Pearson correlation for the sampled quantities. Repeat trials of the same configuration
 # differ, so they are compared by their trend.
 _SAMPLED_CORRELATION = 0.70
+_FIG11A_TIMINGS = "fig11a-theorem1/time.csv"
+_FIG11A_GROUPS = Counter(
+    {(name, qubits): 2 for name in ("grover", "rb", "qnn") for qubits in (6, 8, 10)}
+)
+_FIG11A_NUMERIC_COLUMNS = (
+    "simulate_time",
+    "infer_time",
+    "total_state_tomography_time",
+    "total_process_tomography_time",
+    "shots",
+    "one_shot_time",
+)
 
 
 def _safe_name(rel_path: str) -> str:
@@ -116,6 +129,48 @@ class NonEmptyFileCheck(BaseCheck):
             return CheckResult.failure(f"file is empty: {self.path}")
 
         return CheckResult.success()
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Figure11aTimingsCheck(BaseCheck):
+    """Check the timing grid and the deterministic state tomography calculation."""
+
+    path: Path
+
+    def check(self, _executor: RuntimeCheckExecutor) -> CheckResult:
+        groups: Counter[tuple[str, int]] = Counter()
+        try:
+            with self.path.open(encoding="utf-8", newline="") as stream:
+                for line, row in enumerate(csv.DictReader(stream, strict=True), start=2):
+                    groups[row["name"], int(row["qubits"])] += 1
+                    values = {column: float(row[column]) for column in _FIG11A_NUMERIC_COLUMNS}
+                    if any(not isfinite(value) or value < 0 for value in values.values()):
+                        return CheckResult.failure(
+                            f"Figure 11a time.csv row {line}: invalid timing or shot count"
+                        )
+                    # The artifact estimates state tomography as latency times shots times ten.
+                    expected_time = values["one_shot_time"] * values["shots"] * 10
+                    if expected_time <= 0 or not isclose(
+                        values["total_state_tomography_time"], expected_time
+                    ):
+                        return CheckResult.failure(
+                            f"Figure 11a time.csv row {line}: "
+                            "state tomography time does not match shots and latency"
+                        )
+        except (OSError, UnicodeError, csv.Error, KeyError, TypeError, ValueError) as exc:
+            return CheckResult.failure(f"Cannot read Figure 11a time.csv: {exc}")
+
+        if groups != _FIG11A_GROUPS:
+            differences = [
+                f"{name}/{qubits} qubits: found {groups[name, qubits]}, "
+                f"expected {_FIG11A_GROUPS[name, qubits]}"
+                for name, qubits in sorted(groups.keys() | _FIG11A_GROUPS.keys())
+                if groups[name, qubits] != _FIG11A_GROUPS[name, qubits]
+            ]
+            return CheckResult.failure("Figure 11a timing rows differ: " + ", ".join(differences))
+        return CheckResult.success(
+            "Found all 18 Figure 11a rows with consistent state tomography times"
+        )
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -224,7 +279,7 @@ class OracleExperimentRuns(TaskOracleExperimentRunsBase):
             "fig12-confidence/distribution_samples64.csv": ("algo", "samples"),
         }
 
-        expected_outputs = (*visual_artifacts, *identity_columns)
+        expected_outputs = (*visual_artifacts, *identity_columns, _FIG11A_TIMINGS)
         reqs.append(
             FilesWrittenDuringRunCheck(
                 name="outputs_written_during_run",
@@ -233,6 +288,12 @@ class OracleExperimentRuns(TaskOracleExperimentRunsBase):
                 patterns=expected_outputs,
                 started_at=run_start(self.context),
                 min_count=len(expected_outputs),
+            )
+        )
+        reqs.append(
+            Figure11aTimingsCheck(
+                name="figure11a_timing_rows",
+                path=examples_dir / _FIG11A_TIMINGS,
             )
         )
 
