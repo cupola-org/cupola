@@ -148,7 +148,7 @@ need the host's daemon, and runs of these tasks, and only these, need
 `--allow-host-docker`:
 
 ```bash
-uv run cupola task run sosp23_acto \
+uv run cupola task run eurosys25_wali \
   --agent codex_non_api \
   --model gpt-5.5 \
   --allow-host-docker
