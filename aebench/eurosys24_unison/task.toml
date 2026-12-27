@@ -2,8 +2,8 @@ id = "eurosys24_unison"
 
 [goal]
 claim = "Build the Unison and sequential ns-3 fat-tree simulators and reproduce the flow-monitor measurements for the five-second EuroSys'24 accuracy experiment."
-outputs = "The MTP-enabled ns-3 fat-tree binary, the staged inputs and drivers, and flow-monitor metrics for Unison and sequential ns-3 at both cluster sizes."
-variation = "Wall-clock time varies by host. Compare counts exactly and compare the other metrics at the simulator's reported precision."
+outputs = "Build evidence for the MTP-enabled and sequential ns-3 fat-tree simulators, staged inputs and drivers, and flow-monitor metrics for both simulators at both cluster sizes."
+variation = "Wall-clock time varies by host. With the same seed and network size, the simulator reports the same network statistics across runs."
 
 [paper]
 title = "Unison: A Parallel-Efficient and User-Transparent Network Simulation Kernel"
