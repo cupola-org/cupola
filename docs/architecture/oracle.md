@@ -49,7 +49,7 @@ Each phase class is instantiated with an `OracleInput` (in `src/models.py`) that
 - `output_dir`: where the run's outputs go
 - `artifact_mode`: the task's `artifact_mode` from the `[upstream]` table of `task.toml`, `upstream` when left out, as in `task.toml`
 - `oracle_targets`, `oracle_phase_targets`: the targets that checks can run in and each phase's default target, from the `[oracle]` table of `task.toml`
-- `host_docker`: the task's `artifact_requirements.docker`, which mounts in the container of the `task` target the Docker socket the agent's container had, the run's own daemon's, or the host's for a task with `host_docker = true` and for a rescore
+- `needs_docker`: the task's `artifact_requirements.docker`, which mounts in the container of the `task` target the socket of the run's own Docker daemon, or of the host's daemon for a task with `host_docker = true` and for a rescore
 - `runtime_result`: the result of the agent run (`None` when the oracle runs on its own)
 
 `_TaskOracleBase` resolves these paths once and has helpers that build paths under them:

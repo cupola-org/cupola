@@ -822,9 +822,9 @@ class OracleInput(BaseModel):
 
 	oracle_targets: dict[str, OracleTargetConfig]
 	oracle_phase_targets: OraclePhaseTargetsConfig
-	# The task sets artifact_requirements.docker, so its check container gets the Docker socket
-	# the agent's container had, the run's own daemon's or the host's.
-	host_docker: bool = False
+	# The task sets artifact_requirements.docker, so its check container gets the socket of the
+	# run's own Docker daemon, or of the host's daemon for a host_docker task and for a rescore.
+	needs_docker: bool = False
 
 	runtime_result: RunResult | None = None
 	runtime_registry: object | None = None

@@ -520,7 +520,7 @@ class DockerRuntime:
 			["docker", "-H", host, *args], capture_output=True, check=False, **kwargs
 		)
 
-	def export_docker_images(self, images: list[str]) -> None:
+	def copy_docker_images(self, images: list[str]) -> None:
 		"""Copies images the agent built in the run's own daemon to the host's, for the oracle."""
 		if self.docker_sidecar is None:
 			return

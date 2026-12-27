@@ -411,7 +411,7 @@ class _TaskRunner:
 			self._capture_monitors()
 			# The oracle runs images the agent built, which live in the run's own daemon.
 			if isinstance(runtime, DockerRuntime):
-				runtime.export_docker_images(
+				runtime.copy_docker_images(
 					[
 						target.image
 						for target in self.task.oracle.targets.values()

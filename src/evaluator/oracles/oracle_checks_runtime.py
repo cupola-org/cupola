@@ -1116,7 +1116,7 @@ def _oracle_docker_socket(context: OracleInput) -> str | None:
 
 	A rescore has no run's daemon, which is removed with the run, so it gets the host's.
 	"""
-	if not context.host_docker:
+	if not context.needs_docker:
 		return None
 	socket_dir = getattr(context.runtime_backend, "docker_socket_dir", None)
 	return f"{socket_dir}/docker.sock" if socket_dir else "/var/run/docker.sock"
