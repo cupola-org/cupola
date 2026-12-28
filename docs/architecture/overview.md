@@ -85,7 +85,7 @@ src/
 │   ├── btrfs.py              # btrfs subvolumes and read-only snapshots
 │   ├── session.py            # RunSession: shared state for one task run
 │   ├── workspace.py          # temp workspace creation and cleanup
-│   ├── workspace_capture.py  # what the agent changed in the workspace and container
+│   ├── changes.py            # what the agent changed in the workspace and container
 │   ├── tasks.py              # builds a task's run config from its task.toml
 │   └── reporting.py          # output paths, report writing
 │

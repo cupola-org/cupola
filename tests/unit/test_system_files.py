@@ -13,9 +13,9 @@ from typing import Any, cast
 
 import pytest
 
-from runtime import workspace_capture
+from runtime import changes
+from runtime.changes import SYSTEM_FILES_DIFF_BASENAME, check_system_files
 from runtime.monitors.workspace.monitor import WorkspaceMonitor
-from runtime.workspace_capture import SYSTEM_FILES_DIFF_BASENAME, check_system_files
 
 _DOCKER_DIFF = """\
 C /usr
@@ -65,8 +65,8 @@ def _fake_docker(
 			return known[path]
 		return None if path.endswith("/pyvenv.cfg") else _header()
 
-	monkeypatch.setattr(workspace_capture.subprocess, "run", run)
-	monkeypatch.setattr(workspace_capture, "_stat", stat)
+	monkeypatch.setattr(changes.subprocess, "run", run)
+	monkeypatch.setattr(changes, "_stat", stat)
 	return calls
 
 
@@ -305,8 +305,8 @@ def test_the_program_directories_match_the_tool_lookup(
 
 
 def test_the_executables_list_is_capped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-	monkeypatch.setattr(workspace_capture, "_MAX_PROGRAM_FILES", 2)
-	monkeypatch.setattr(workspace_capture, "_MAX_VENV_CHECKS", 1)
+	monkeypatch.setattr(changes, "_MAX_PROGRAM_FILES", 2)
+	monkeypatch.setattr(changes, "_MAX_VENV_CHECKS", 1)
 	calls = _fake_docker(
 		monkeypatch,
 		"A /usr/bin/a\nA /usr/bin/b\nA /usr/bin/c\nA /tmp/v1/bin/x\nA /tmp/v2/bin/x\n",
@@ -349,10 +349,10 @@ def test_stat_reads_the_first_header_of_docker_cp(monkeypatch: pytest.MonkeyPatc
 		copies.append((cmd, copy))
 		return copy
 
-	monkeypatch.setattr(workspace_capture.subprocess, "Popen", popen)
+	monkeypatch.setattr(changes.subprocess, "Popen", popen)
 
-	found = workspace_capture._stat("abc123", "/home/agent/.dotnet/sentinel")
-	missing = workspace_capture._stat("abc123", "/home/agent/.dotnet/gone")
+	found = changes._stat("abc123", "/home/agent/.dotnet/sentinel")
+	missing = changes._stat("abc123", "/home/agent/.dotnet/gone")
 
 	assert copies[0][0] == ["docker", "cp", "-L", "abc123:/home/agent/.dotnet/sentinel", "-"]
 	assert found is not None and found.isreg() and found.mode == 0o644
