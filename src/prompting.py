@@ -132,6 +132,11 @@ def build_prompt_bundle(context: PromptArgs) -> PromptBundle:
 	)
 
 
+def joined_prompt(bundle: PromptBundle) -> str:
+	"""Returns the system prompt and the initial prompt as one text, the way the agent gets them."""
+	return f"{bundle.system_prompt}\n\n{bundle.initial_prompt}".strip()
+
+
 def build_container_interactive_prompt() -> str:
 	return _render(DOCKER_INTERACTIVE_PROMPT_TEMPLATE, {"workspace_path": "/repo"})
 

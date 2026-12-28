@@ -1,9 +1,9 @@
 // UI adapted from the PostTrainBench trace viewer:
 // https://github.com/aisa-group/posttrainbench-website/tree/main/traces
 
-const DATA_BASE = (typeof window !== 'undefined' && window.AEBENCH_TRACE_DATA_BASE) || './data/';
-const CATALOG = window.AEBENCH_TraceCatalog;
-const { prettyAgent, prettyAgentForRun, prettyCase, prettyHarness, prettyModel } = CATALOG;
+const DATA_BASE = (typeof window !== 'undefined' && window.CUPOLA_TRACE_DATA_BASE) || './data/';
+const CATALOG = window.CUPOLA_TraceCatalog;
+const { prettyAgent, prettyAgentForRun, prettyTask, prettyHarness, prettyModel } = CATALOG;
 const legacyRunId = new URLSearchParams(window.location.search).get('run');
 if (legacyRunId) {
   const destination = new URL('run.html', window.location.href);
@@ -14,7 +14,7 @@ if (legacyRunId) {
 const els = {
   q: document.getElementById('q'),
   promptProfileFilter: document.getElementById('prompt-profile-filter'),
-  caseFilter: document.getElementById('case-filter'),
+  taskFilter: document.getElementById('task-filter'),
   modelFilter: document.getElementById('model-filter'),
   agentFilter: document.getElementById('agent-filter'),
   groupBy: document.getElementById('group-by'),
@@ -36,7 +36,7 @@ const TABLE_PAGE_SIZE = 50;
 let OPEN_GROUP_KEY = '';
 let APPLYING_URL_STATE = false;
 
-const CASE_ORDER = CATALOG.CASE_ORDER;
+const TASK_ORDER = CATALOG.TASK_ORDER;
 const MODEL_ORDER = CATALOG.MODEL_ORDER;
 
 async function load() {
@@ -110,14 +110,14 @@ function showFatal(message) {
 
 function renderHeroStats() {
   const nRuns = DATA.runs.length;
-  const cases = new Set(DATA.runs.map(r => r.case_id).filter(Boolean));
+  const tasks = new Set(DATA.runs.map(r => r.case_id).filter(Boolean));
   const models = new Set(DATA.runs.map(r => r.model).filter(Boolean));
   const agents = new Set(DATA.runs.map(r => r.agent_kind).filter(Boolean));
   const updated = relTime(DATA.build_ts);
 
   const tiles = [
     { n: nRuns.toLocaleString(), label: `run${nRuns === 1 ? '' : 's'}`, primary: true },
-    { n: cases.size,             label: `case${cases.size === 1 ? '' : 's'}` },
+    { n: tasks.size,             label: `task${tasks.size === 1 ? '' : 's'}` },
     { n: models.size,            label: `model${models.size === 1 ? '' : 's'}` },
     { n: agents.size,            label: `harness${agents.size === 1 ? '' : 'es'}` },
   ];
@@ -147,7 +147,7 @@ function relTime(ts) {
 
 
 function renderMatrix() {
-  const rows = uniqValuesOrdered(DATA.runs, 'case_id', CASE_ORDER);
+  const rows = uniqValuesOrdered(DATA.runs, 'case_id', TASK_ORDER);
   const cols = uniqValuesOrdered(DATA.runs, 'model', MODEL_ORDER);
   if (!rows.length || !cols.length) {
     els.matrix.innerHTML = '';
@@ -196,9 +196,9 @@ function renderMatrix() {
   for (const b of rows) {
     const rh = document.createElement('div');
     rh.className = 'matrix-rowhead';
-    const caseLabel = prettyCase(b);
-    rh.textContent = caseLabel;
-    rh.title = caseLabel;
+    const taskLabel = prettyTask(b);
+    rh.textContent = taskLabel;
+    rh.title = taskLabel;
     grid.appendChild(rh);
 
     const max = rowMax.get(b) || 0;
@@ -211,7 +211,7 @@ function renderMatrix() {
         cellEl.classList.add('matrix-cell-empty');
         cellEl.innerHTML = `<span class="matrix-empty">-</span>`;
         cellEl.disabled = true;
-        cellEl.setAttribute('aria-label', `${prettyCase(b)} · ${prettyModel(tm)}: no runs`);
+        cellEl.setAttribute('aria-label', `${prettyTask(b)} · ${prettyModel(tm)}: no runs`);
       } else {
         const intensity = max > 0 && c.bestScoreRatio != null ? c.bestScoreRatio / max : 0;
         cellEl.style.setProperty('--cell-intensity', intensity.toFixed(3));
@@ -224,7 +224,7 @@ function renderMatrix() {
           : 'no oracle score';
         cellEl.setAttribute('data-tip', tip);
         cellEl.setAttribute('aria-label',
-          `${prettyCase(b)} · ${prettyModel(tm)}: ${tip}`);
+          `${prettyTask(b)} · ${prettyModel(tm)}: ${tip}`);
         cellEl.addEventListener('click', () => filterToCell(b, tm));
       }
       grid.appendChild(cellEl);
@@ -235,7 +235,7 @@ function renderMatrix() {
   els.matrix.appendChild(grid);
 
   els.matrixLegend.innerHTML = `
-    <span class="legend-label">Darker = higher score within case</span>
+    <span class="legend-label">Darker = higher score within task</span>
     <span class="legend-scale" aria-hidden="true">
       <span class="legend-step" style="--cell-intensity:0.15"></span>
       <span class="legend-step" style="--cell-intensity:0.40"></span>
@@ -246,15 +246,15 @@ function renderMatrix() {
     <span class="legend-label legend-label-right">low → high</span>`;
 }
 
-function filterToCell(caseId, model) {
+function filterToCell(taskId, model) {
   APPLYING_URL_STATE = true;
-  els.caseFilter.value = caseId;
+  els.taskFilter.value = taskId;
   els.modelFilter.value = model;
-  els.caseFilter.dispatchEvent(new Event('change', { bubbles: true }));
+  els.taskFilter.dispatchEvent(new Event('change', { bubbles: true }));
   els.modelFilter.dispatchEvent(new Event('change', { bubbles: true }));
   APPLYING_URL_STATE = false;
-  if (els.groupBy.value === 'case-model') OPEN_GROUP_KEY = `${caseId}|${model}`;
-  else if (els.groupBy.value === 'case') OPEN_GROUP_KEY = caseId;
+  if (els.groupBy.value === 'task-model') OPEN_GROUP_KEY = `${taskId}|${model}`;
+  else if (els.groupBy.value === 'task') OPEN_GROUP_KEY = taskId;
   else OPEN_GROUP_KEY = '';
   syncUrlState();
   render();
@@ -292,8 +292,8 @@ function populateFilters() {
   for (const profile of (DATA.prompt_profiles || [])) {
     addOpt(els.promptProfileFilter, profile, profile);
   }
-  for (const caseId of (DATA.cases || [])) {
-    addOpt(els.caseFilter, caseId, prettyCase(caseId));
+  for (const taskId of (DATA.cases || [])) {
+    addOpt(els.taskFilter, taskId, prettyTask(taskId));
   }
   const agents = [...new Set(DATA.runs.map(r => r.agent_kind).filter(Boolean))].sort();
   for (const a of agents) addOpt(els.agentFilter, a, prettyAgent(a));
@@ -310,7 +310,7 @@ function addOpt(select, value, label) {
 
 function stateFromControls() {
   return {
-    case: els.caseFilter.value,
+    task: els.taskFilter.value,
     model: els.modelFilter.value,
     agent: els.agentFilter.value,
     prompt_profile: els.promptProfileFilter.value,
@@ -324,7 +324,7 @@ function stateFromControls() {
 function applyUrlState() {
   const state = CATALOG.readState(window.location.search);
   APPLYING_URL_STATE = true;
-  els.caseFilter.value = state.case;
+  els.taskFilter.value = state.task;
   els.modelFilter.value = state.model;
   els.agentFilter.value = state.agent;
   els.promptProfileFilter.value = state.prompt_profile;
@@ -332,7 +332,7 @@ function applyUrlState() {
   els.groupBy.value = state.group;
   els.sort.value = state.sort;
   OPEN_GROUP_KEY = state.open;
-  [els.caseFilter, els.modelFilter, els.agentFilter, els.promptProfileFilter, els.groupBy, els.sort]
+  [els.taskFilter, els.modelFilter, els.agentFilter, els.promptProfileFilter, els.groupBy, els.sort]
     .forEach(select => select.dispatchEvent(new Event('change', { bubbles: true })));
   APPLYING_URL_STATE = false;
 }
@@ -357,7 +357,7 @@ function render() {
   let rows = filterRows();
   const total = DATA.runs.length;
   const filtered = rows.length;
-  const anyFilter = els.q.value || els.promptProfileFilter.value || els.caseFilter.value
+  const anyFilter = els.q.value || els.promptProfileFilter.value || els.taskFilter.value
                     || els.modelFilter.value || els.agentFilter.value;
   els.resultCount.textContent = anyFilter
     ? `${filtered.toLocaleString()} of ${total.toLocaleString()} runs`
@@ -455,13 +455,13 @@ function buildGroupHeader(g, mode) {
   head.className = 'run-group-head';
 
   let title = '';
-  if (mode === 'case-model') {
+  if (mode === 'task-model') {
     const [b, m] = g.key.split('|');
-    title = `<span class="run-group-name">${escapeHtml(prettyCase(b))}</span>
+    title = `<span class="run-group-name">${escapeHtml(prettyTask(b))}</span>
              <span class="run-group-name-separator">·</span>
              <span class="run-group-name run-group-model">${escapeHtml(prettyModel(m))}</span>`;
-  } else if (mode === 'case') {
-    title = `<span class="run-group-name">${escapeHtml(prettyCase(g.key))}</span>`;
+  } else if (mode === 'task') {
+    title = `<span class="run-group-name">${escapeHtml(prettyTask(g.key))}</span>`;
   } else {
     title = `<span class="run-group-name">${escapeHtml(g.key)}</span>`;
   }
@@ -475,7 +475,7 @@ function buildGroupHeader(g, mode) {
     if (r.score_ratio != null && (!bestRun || r.score_ratio > bestRun.score_ratio)) bestRun = r;
   }
   const parts = [];
-  if (mode === 'case') {
+  if (mode === 'task') {
     parts.push(`${models.size} model${models.size === 1 ? '' : 's'}`);
   }
   parts.push(`${g.rows.length} run${g.rows.length === 1 ? '' : 's'}`);
@@ -497,12 +497,12 @@ function buildGroupHeader(g, mode) {
 function buildTable(rows, scoreRatioMax, mode, groupKey) {
   const t = document.createElement('table');
   t.className = 'runtable';
-  const firstHeader = mode === 'case-model'
+  const firstHeader = mode === 'task-model'
     ? 'run'
-    : mode === 'case' ? 'model' : 'case';
+    : mode === 'task' ? 'model' : 'task';
   t.innerHTML = `
     <thead><tr>
-      <th class="col-case">${firstHeader}</th>
+      <th class="col-task">${firstHeader}</th>
       <th class="col-agent">harness</th>
       <th class="col-score">oracle</th>
       <th class="col-num">duration</th>
@@ -525,7 +525,7 @@ function buildTable(rows, scoreRatioMax, mode, groupKey) {
       if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); navigateRun(href); }
     });
     tr.innerHTML = `
-      <td class="col-case">${runIdentityCell(r, mode, href)}</td>
+      <td class="col-task">${runIdentityCell(r, mode, href)}</td>
       <td class="col-agent">${agentCell(r)}</td>
       <td class="col-score">${scoreCell(r, scoreRatioMax)}</td>
       <td class="col-num">${durationCell(r)}</td>
@@ -559,20 +559,20 @@ function navigateRun(href) {
 
 
 function runIdentityCell(r, mode, href) {
-  const caseId = prettyCase(r.case_id) || '?';
+  const taskId = prettyTask(r.case_id) || '?';
   const model = prettyModel(r.model) || '?';
-  let primary = caseId;
+  let primary = taskId;
   let secondary = model;
-  if (mode === 'case-model') {
+  if (mode === 'task-model') {
     primary = 'open run';
     secondary = '';
-  } else if (mode === 'case') {
+  } else if (mode === 'task') {
     primary = model;
     secondary = '';
   }
-  return `<div class="case-cell">
-    <div class="case-primary"><a class="run-primary-link" href="${escapeHtml(href)}">${escapeHtml(primary)}</a></div>
-    ${secondary ? `<div class="case-secondary">${escapeHtml(secondary)}</div>` : ''}
+  return `<div class="task-cell">
+    <div class="task-primary"><a class="run-primary-link" href="${escapeHtml(href)}">${escapeHtml(primary)}</a></div>
+    ${secondary ? `<div class="task-secondary">${escapeHtml(secondary)}</div>` : ''}
   </div>`;
 }
 
@@ -649,10 +649,10 @@ function clearFilters() {
   APPLYING_URL_STATE = true;
   els.q.value = '';
   els.promptProfileFilter.value = '';
-  els.caseFilter.value = '';
+  els.taskFilter.value = '';
   els.modelFilter.value = '';
   els.agentFilter.value = '';
-  [els.promptProfileFilter, els.caseFilter, els.modelFilter, els.agentFilter]
+  [els.promptProfileFilter, els.taskFilter, els.modelFilter, els.agentFilter]
     .forEach(s => s.dispatchEvent(new Event('change', { bubbles: true })));
   APPLYING_URL_STATE = false;
   OPEN_GROUP_KEY = '';
@@ -660,7 +660,7 @@ function clearFilters() {
   render();
 }
 
-[els.q, els.promptProfileFilter, els.caseFilter, els.modelFilter,
+[els.q, els.promptProfileFilter, els.taskFilter, els.modelFilter,
  els.agentFilter, els.groupBy, els.sort]
   .forEach(el => el.addEventListener('input', handleControlInput));
 els.resetFilters.addEventListener('click', clearFilters);
@@ -785,7 +785,7 @@ function makeCustomSelect(selectEl) {
   syncTrigger();
 }
 
-[els.caseFilter, els.modelFilter, els.agentFilter, els.promptProfileFilter,
+[els.taskFilter, els.modelFilter, els.agentFilter, els.promptProfileFilter,
  els.groupBy, els.sort].forEach(makeCustomSelect);
 
 load();

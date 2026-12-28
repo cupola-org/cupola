@@ -7,9 +7,9 @@ from pathlib import Path
 import pytest
 
 from runtime.agent_runner import (
-	_prompt_for_agent,
 	check_agent_requirements,
 	prepare_agent_support_dir,
+	prompt_for_agent,
 )
 from runtime.agents import AgentConfigError, discover_agents, load_agent
 
@@ -65,7 +65,7 @@ def test_reasoning_effort_is_set_only_for_the_subscription_agent() -> None:
 
 @pytest.mark.parametrize("name", ["claude", "claude_non_api"])
 def test_claude_prompt_includes_noninteractive_guidance(name: str) -> None:
-	prompt = _prompt_for_agent(load_agent(name), "do the task\n")
+	prompt = prompt_for_agent(load_agent(name), "do the task\n")
 	assert prompt == (
 		"do the task\n\nYou cannot receive interactive input. Wait for every process that "
 		"you start to finish before you write your final response."
@@ -99,7 +99,7 @@ def test_subscription_token_is_delivered_as_a_secret(tmp_path: Path, source: str
 	environ = (
 		{"CLAUDE_CODE_OAUTH_TOKEN": "oauth-secret"}
 		if source == "env"
-		else {"AEBENCH_CLAUDE_OAUTH_TOKEN_FILE": str(token_file)}
+		else {"CUPOLA_CLAUDE_OAUTH_TOKEN_FILE": str(token_file)}
 	)
 	support_dir = prepare_agent_support_dir(
 		load_agent("claude_non_api"), tmp_path / "run", environ=environ
@@ -111,7 +111,7 @@ def test_subscription_token_is_delivered_as_a_secret(tmp_path: Path, source: str
 
 
 def test_subscription_agent_does_not_read_the_token_file_itself() -> None:
-	assert "AEBENCH_CLAUDE_OAUTH_TOKEN_FILE" not in _script("claude_non_api")
+	assert "CUPOLA_CLAUDE_OAUTH_TOKEN_FILE" not in _script("claude_non_api")
 
 
 def test_missing_subscription_token_is_reported(tmp_path: Path) -> None:

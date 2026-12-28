@@ -1,5 +1,5 @@
 #!/bin/bash
-# One-time setup, as root, of the btrfs filesystem that `aebench case monitor
+# One-time setup, as root, of the btrfs filesystem that `cupola task monitor
 # --workdir-snapshots` keeps its workspaces and snapshots on.
 #
 # Creates a sparse image file, formats it as btrfs, and loop-mounts it with
@@ -10,10 +10,10 @@
 #   sudo scripts/setup_btrfs_workspace_root.sh <image> <size> <mount-point> [owner]
 #   sudo scripts/setup_btrfs_workspace_root.sh /data/btrfs-workspaces.img 100G /mnt/btrfs ark
 #
-# Then point AEBench at it:
-#   export AEBENCH_BTRFS_WORKSPACE_ROOT=<mount-point>/workspaces
+# Then point Cupola at it:
+#   export CUPOLA_BTRFS_WORKSPACE_ROOT=<mount-point>/workspaces
 #
-# Needs btrfs-progs for mkfs.btrfs (apt install btrfs-progs); AEBench itself
+# Needs btrfs-progs for mkfs.btrfs (apt install btrfs-progs); Cupola itself
 # does not. The mount does not survive a reboot; the script prints an fstab line.
 set -euo pipefail
 
@@ -58,6 +58,6 @@ mkdir -p "$mount_point/workspaces"
 chown "$owner:" "$mount_point" "$mount_point/workspaces"
 
 echo "mounted $image at $mount_point ($options)"
-echo "export AEBENCH_BTRFS_WORKSPACE_ROOT=$mount_point/workspaces"
+echo "export CUPOLA_BTRFS_WORKSPACE_ROOT=$mount_point/workspaces"
 echo "to mount at boot, add to /etc/fstab:"
 echo "$image $mount_point btrfs $options 0 0"

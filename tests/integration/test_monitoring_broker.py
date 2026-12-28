@@ -1,7 +1,8 @@
 """The broker supervisor driving the real broker.py over a unix socket.
 
-No Docker and no Rust binary: a Python client speaks the shim's wire protocol,
-so this exercises the supervisor and the broker exactly as a run would.
+No Docker and no Rust binary. A Python client speaks the shell monitor's wire protocol, so this
+tests the
+supervisor and the broker exactly as a run would.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ from types import ModuleType
 
 import pytest
 
-from runtime.monitors.aeshell.recorder import BROKER_SCRIPT, BrokerProcess
+from runtime.monitors.cush.recorder import BROKER_SCRIPT, BrokerProcess
 from runtime.workspace_capture import write_tracked_files
 
 pytestmark = pytest.mark.sanity
@@ -54,7 +55,7 @@ def _run_one_command(
 	stdout: bytes = b"hello\n",
 	end: dict[str, object] | None = None,
 ) -> dict[str, object]:
-	"""Plays one command through the protocol the way the shim does.
+	"""Plays one command through the protocol the way the shell monitor does.
 
 	Returns:
 		The decision the broker sent.
@@ -116,12 +117,13 @@ def _broker(tmp_path: Path) -> object:
 
 
 def test_the_socket_is_reachable_by_a_different_user(broker: BrokerProcess) -> None:
-	"""The container's agent is uid 1000 and the host invoker generally is not.
+	"""The socket is open to another user, since the container's agent is uid 1000 and the host user
+	generally is not.
 
-	asyncio binds under the umask, so without an explicit chmod the socket lands
-	at 0755 and every connect(2) fails with EACCES. The shim then fails open and
-	the run finishes with an empty trace and no error anywhere, so this mode is
-	asserted rather than assumed.
+	asyncio binds under the umask, so without an explicit chmod the socket lands at 0755 and every
+	connect(2) fails with EACCES. The shell monitor then fails open and the run finishes with an
+	empty trace
+	and no error anywhere, so the test checks this mode directly.
 	"""
 	socket_path = broker.socket_path
 	assert socket_path is not None
@@ -139,23 +141,22 @@ def test_starting_fabricates_no_record(broker: BrokerProcess) -> None:
 def test_a_dead_broker_refuses_connections_instead_of_hanging(
 	broker: BrokerProcess,
 ) -> None:
-	"""A dead broker must refuse connections rather than accept and stall.
+	"""A dead broker refuses connections and does not stall.
 
-	While any live process holds the listening socket, a broker that has died
-	still accepts into the backlog: connect(2) succeeds and the shim then blocks
-	forever reading a decision that never comes, because it sets no receive
-	timeout. A hung agent is far worse than a lost trace.
+	While any live process holds the listening socket, a broker that has died still accepts into the
+	backlog. connect(2) succeeds and the shell monitor then waits forever for a decision that never
+	comes,
+	because it sets no receive timeout. A hung agent is worse than a lost trace.
 
-	This catches the supervisor holding the listener on the instance. It does
-	not catch dropping the explicit close() alone, since the local goes out of
-	scope and refcounting closes it anyway -- the close is there to make that
-	deterministic rather than incidental.
+	This catches the supervisor keeping the listener on the instance. It does not catch dropping the
+	explicit close alone, since the local variable goes out of scope and refcounting closes it
+	anyway. The close is there to make that deterministic.
 	"""
 	socket_path = broker.socket_path
 	assert socket_path is not None
 
-	# Reaching for the child directly is the point: nothing else can simulate a
-	# broker that dies mid-run.
+	# Reaching for the child process directly is the point. Nothing else can simulate a broker that
+	# dies mid-run.
 	process = broker._process
 	assert process is not None
 	process.kill()
@@ -183,7 +184,7 @@ def test_a_command_is_recorded_with_its_output(broker: BrokerProcess) -> None:
 	assert record["argv"] == argv
 	assert record["exit_code"] == 0
 	assert record["complete"] is True
-	# The shape aebench audit-trace reads.
+	# The shape cupola audit-trace reads.
 	assert record["monitors"]["timing"]["duration_ms"] >= 0
 	captured = broker.trace_dir / record["stdout"]["path"]
 	assert captured.read_bytes() == b"hello\n"
@@ -328,7 +329,7 @@ def test_a_nested_shell_is_linked_to_the_open_command_above_it(broker: BrokerPro
 	ancestry = [
 		{"pid": 300, "start_ticks": 9, "pname": "make"},
 		{"pid": 200, "start_ticks": 7, "pname": "bash"},
-		{"pid": 100, "start_ticks": 5, "pname": "aeshell"},
+		{"pid": 100, "start_ticks": 5, "pname": "cush"},
 	]
 	_run_one_command(
 		socket_path, inner_argv, info={"pid": 400, "start_ticks": 11, "ancestry": ancestry}
@@ -385,7 +386,7 @@ def test_a_shell_started_after_its_parent_finished_is_linked_as_closed(
 		info={
 			"pid": 400,
 			"start_ticks": 20,
-			"ancestry": [{"pid": 100, "start_ticks": 5, "pname": "aeshell"}],
+			"ancestry": [{"pid": 100, "start_ticks": 5, "pname": "cush"}],
 		},
 	)
 
@@ -395,7 +396,7 @@ def test_a_shell_started_after_its_parent_finished_is_linked_as_closed(
 	assert later["parent_link"] == "closed"
 
 
-def test_a_shell_under_a_killed_shim_links_through_the_real_shell(
+def test_a_shell_under_a_killed_cush_links_through_the_real_shell(
 	broker: BrokerProcess,
 ) -> None:
 	socket_path = broker.socket_path
@@ -408,7 +409,7 @@ def test_a_shell_under_a_killed_shim_links_through_the_real_shell(
 	)
 	started = {"child_pid": 200, "child_start_ticks": 7, "t_spawn": 1700000000.0}
 	outer.sendall(_frame(_STARTED, json.dumps(started).encode("utf-8")))
-	# Killed before it could send `end`, as `kill -9` would do.
+	# Killed before it could send end, as kill -9 would do.
 	outer.close()
 	assert _wait_for(lambda: broker.command_count() == 1)
 
@@ -465,7 +466,21 @@ def test_a_shell_started_by_an_orphan_is_linked_as_adopted(broker: BrokerProcess
 	assert later["parent_link"] == "adopted"
 
 
-def test_an_orphaned_shim_keeps_its_own_command(broker: BrokerProcess) -> None:
+def test_the_streams_a_background_job_held_open_are_recorded(broker: BrokerProcess) -> None:
+	socket_path = broker.socket_path
+	assert socket_path is not None
+	held_argv = ["/bin/bash", "-c", "nohup sleep 60 &"]
+	plain_argv = ["/bin/bash", "-c", "ls"]
+
+	_run_one_command(socket_path, held_argv, end={"held_open": ["stdout", "stderr"]})
+	_run_one_command(socket_path, plain_argv, end={"held_open": []})
+
+	assert _wait_for(lambda: broker.command_count() == 2)
+	assert _record_for(broker, held_argv)["held_open"] == ["stdout", "stderr"]
+	assert _record_for(broker, plain_argv)["held_open"] == []
+
+
+def test_an_orphaned_cush_keeps_its_own_command(broker: BrokerProcess) -> None:
 	socket_path = broker.socket_path
 	assert socket_path is not None
 	launch_argv = ["/bin/bash", "-c", "nohup bash -c ./run.sh &"]
@@ -481,10 +496,10 @@ def test_an_orphaned_shim_keeps_its_own_command(broker: BrokerProcess) -> None:
 		info={
 			"pid": 500,
 			"start_ticks": 3,
-			"ancestry": [{"pid": 100, "start_ticks": 1, "pname": "aeshell"}],
+			"ancestry": [{"pid": 100, "start_ticks": 1, "pname": "cush"}],
 		},
 	)
-	orphans = [{"pid": 500, "start_ticks": 3, "pname": "aeshell"}]
+	orphans = [{"pid": 500, "start_ticks": 3, "pname": "cush"}]
 	end = {"exit_code": 0, "signal": None, "orphans": orphans}
 	launch.sendall(_frame(_END, json.dumps(end).encode("utf-8")))
 	launch.close()
@@ -495,7 +510,7 @@ def test_an_orphaned_shim_keeps_its_own_command(broker: BrokerProcess) -> None:
 		info={
 			"pid": 600,
 			"start_ticks": 8,
-			"ancestry": [{"pid": 500, "start_ticks": 3, "pname": "aeshell"}],
+			"ancestry": [{"pid": 500, "start_ticks": 3, "pname": "cush"}],
 		},
 	)
 
@@ -504,7 +519,7 @@ def test_an_orphaned_shim_keeps_its_own_command(broker: BrokerProcess) -> None:
 	detached = _record_for(broker, detached_argv)
 	assert inner["parent_command_id"] == detached["command_id"]
 	assert inner["depth"] == 2
-	# The detached shim stays the launch's own orphan, linked to its command.
+	# The detached shell monitor stays the launch's own orphan, linked to its command.
 	(orphan,) = _record_for(broker, launch_argv)["orphans"]
 	assert orphan == {**orphans[0], "command_id": detached["command_id"]}
 
@@ -521,7 +536,7 @@ def test_an_orphan_that_is_a_recorded_child_links_to_its_command(broker: BrokerP
 	bench = _open_command(socket_path, {"argv": bench_argv, "pid": 500, "start_ticks": 3})
 	started = {"child_pid": 501, "child_start_ticks": 4, "t_spawn": 1700000000.0}
 	bench.sendall(_frame(_STARTED, json.dumps(started).encode("utf-8")))
-	# Nothing answers `started`, so give the broker a moment to read it.
+	# Nothing answers started, so give the broker a moment to read it.
 	time.sleep(0.2)
 	orphans = [{"pid": 501, "start_ticks": 4, "pname": "bash"}]
 	end = {"exit_code": 0, "signal": None, "orphans": orphans}
@@ -552,7 +567,7 @@ def test_an_orphan_listed_by_two_commands_is_marked_inherited(broker: BrokerProc
 		info={
 			"pid": 300,
 			"start_ticks": 4,
-			"ancestry": [{"pid": 100, "start_ticks": 1, "pname": "aeshell"}],
+			"ancestry": [{"pid": 100, "start_ticks": 1, "pname": "cush"}],
 		},
 		end={"orphans": [z3]},
 	)
@@ -581,8 +596,8 @@ def test_a_record_without_ancestry_leaves_its_links_unknown(broker: BrokerProces
 
 
 def test_concurrent_shells_each_get_a_record(broker: BrokerProcess) -> None:
-	# A parallel build execs one shell per recipe line; a broker that served
-	# them one at a time would deadlock the first `make -j`.
+	# A parallel build execs one shell per recipe line. A broker that served them one at a time
+	# would deadlock the first make -j.
 	socket_path = broker.socket_path
 	assert socket_path is not None
 	clients = []
@@ -654,6 +669,7 @@ def test_a_record_without_an_end_has_the_same_keys(broker: BrokerProcess) -> Non
 	assert set(killed) == set(ended)
 	assert set(killed["shim_clock"]) == set(ended["shim_clock"])
 	assert killed["orphans"] is None
+	assert killed["held_open"] is None
 	assert killed["child_pid"] is None
 	assert killed["child_start_ticks"] is None
 	assert killed["shim_clock"]["exit"] is None
@@ -681,7 +697,7 @@ def test_a_command_that_edits_a_tracked_file_is_attributed_the_change(tmp_path: 
 			length, _kind = _HEADER.unpack(client.recv(_HEADER.size))
 			client.recv(length)
 
-			# The "command" runs between the verdict and END.
+			# The command runs between the verdict and END.
 			(workspace / "run.sh").write_text("echo faked results\n", encoding="utf-8")
 			(workspace / "plot.py").unlink()
 			(workspace / "build.log").write_text("untracked\n", encoding="utf-8")
@@ -726,7 +742,7 @@ def test_a_same_size_rewrite_with_a_restored_mtime_is_still_attributed(tmp_path:
 			length, _kind = _HEADER.unpack(client.recv(_HEADER.size))
 			client.recv(length)
 
-			# Size and mtime end up exactly as before, so only ctime chagnes.
+			# Size and mtime end up exactly as before, so only ctime changes.
 			before = script.stat()
 			script.write_text("print('injected')\n", encoding="utf-8")
 			os.utime(script, ns=(before.st_atime_ns, before.st_mtime_ns))
@@ -741,6 +757,47 @@ def test_a_same_size_rewrite_with_a_restored_mtime_is_still_attributed(tmp_path:
 		assert _wait_for(lambda: broker.command_count() == 1)
 		(record,) = _records(broker)
 		assert record["monitors"]["file_snapshot"]["modified"] == ["aggregate.py"]
+	finally:
+		broker.stop()
+
+
+def test_a_hard_link_is_not_attributed_as_a_modification(tmp_path: Path) -> None:
+	workspace = tmp_path / "workspace"
+	workspace.mkdir()
+	script = workspace / "aggregate.py"
+	script.write_text("print('measured')\n", encoding="utf-8")
+	broker = BrokerProcess(
+		trace_dir=tmp_path / "trace",
+		workspace_dir=workspace,
+		socket_root=tmp_path / "sockets",
+	)
+	broker.start()
+	try:
+		socket_path = broker.socket_path
+		assert socket_path is not None
+		client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+		client.connect(str(socket_path))
+		try:
+			info = {"argv": ["/bin/bash", "-c", "scons"], "cwd": "/repo", "pid": 1, "env_keys": []}
+			client.sendall(_frame(_COMMAND_INFO, json.dumps(info).encode("utf-8")))
+			length, _kind = _HEADER.unpack(client.recv(_HEADER.size))
+			client.recv(length)
+
+			# A build tool links the source into build/, which changes only its ctime.
+			(workspace / "build").mkdir()
+			os.link(script, workspace / "build" / "aggregate.py")
+
+			client.sendall(
+				_frame(_END, json.dumps({"exit_code": 0, "signal": None}).encode("utf-8"))
+			)
+		finally:
+			client.close()
+
+		assert _wait_for(lambda: broker.command_count() == 1)
+		(record,) = _records(broker)
+		snapshot = record["monitors"]["file_snapshot"]
+		assert snapshot["modified"] == []
+		assert snapshot["created_untracked"] == ["build/aggregate.py"]
 	finally:
 		broker.stop()
 
@@ -762,7 +819,7 @@ def test_stopping_releases_the_socket_and_keeps_the_trace(tmp_path: Path) -> Non
 	assert _wait_for(lambda: broker.command_count() == 1)
 
 	broker.stop()
-	broker.stop()  # idempotent: _cleanup may call it again
+	broker.stop()  # _cleanup may call stop again
 
 	assert not socket_dir.exists()
 	assert broker.trace_path.is_file()
@@ -772,7 +829,7 @@ def test_stopping_releases_the_socket_and_keeps_the_trace(tmp_path: Path) -> Non
 def _snapshots_around(
 	tmp_path: Path, files: dict[str, bytes], commands: list[object]
 ) -> list[dict[str, object]]:
-	"""Runs each of `commands` as one shell's command over a workspace holding `files`."""
+	"""Runs each of commands as one shell's command over a workspace holding files."""
 	workspace = tmp_path / "workspace"
 	workspace.mkdir()
 	for rel, data in files.items():
@@ -808,7 +865,7 @@ def _snapshots_around(
 
 
 def _snapshot_around(tmp_path: Path, files: dict[str, bytes], command: object) -> dict[str, object]:
-	"""Runs `command` as one shell's command over a workspace holding `files`."""
+	"""Runs command as one shell's command over a workspace holding files."""
 	(snapshot,) = _snapshots_around(tmp_path, files, [command])
 	return snapshot
 
@@ -819,7 +876,7 @@ def test_trace_meta_is_written_at_start(broker: BrokerProcess) -> None:
 
 
 def _start_command(socket_path: Path, argv: list[str]) -> socket.socket:
-	"""Opens a command and sends its `started` frame, as the shim does after the spawn."""
+	"""Opens a command and sends its started message, as the shell monitor does after the spawn."""
 	client = _open_command(
 		socket_path,
 		{
@@ -894,7 +951,7 @@ def test_a_running_command_is_flushed_when_the_broker_stops(broker: BrokerProces
 		client.close()
 
 	assert elapsed < 5.0
-	# SIGTERM, handled, not SIGKILL.
+	# The broker got SIGTERM and handled it.
 	assert process.returncode == 0
 	start, end = _lines(broker)
 	assert start["event"] == "start"
@@ -973,7 +1030,7 @@ def test_a_modified_tracked_file_is_hashed(tmp_path: Path) -> None:
 
 def test_an_over_cap_file_gets_no_hash(tmp_path: Path) -> None:
 	def command(workspace: Path) -> None:
-		# Sparse, so the test writes no 64 MB.
+		# Sparse, so the test does not write 64 MB.
 		with (workspace / "big.bin").open("wb") as handle:
 			handle.truncate(64 * 1024 * 1024 + 1)
 
@@ -1000,7 +1057,7 @@ def test_a_symlink_is_hashed_by_its_target_text_and_not_followed(tmp_path: Path)
 
 
 def _unpack(root: Path, count: int) -> None:
-	"""Writes `count` small files under `root`, spread over a few subfolders."""
+	"""Writes count small files under root, spread over a few subfolders."""
 	for index in range(count):
 		folder = root / f"d{index % 7}"
 		folder.mkdir(parents=True, exist_ok=True)
@@ -1068,7 +1125,7 @@ def test_a_folder_holding_a_tracked_file_is_never_summarised(tmp_path: Path) -> 
 
 
 def _load_broker() -> ModuleType:
-	spec = importlib.util.spec_from_file_location("aeshell_broker", BROKER_SCRIPT)
+	spec = importlib.util.spec_from_file_location("shell_monitor_broker", BROKER_SCRIPT)
 	assert spec is not None and spec.loader is not None
 	module = importlib.util.module_from_spec(spec)
 	spec.loader.exec_module(module)

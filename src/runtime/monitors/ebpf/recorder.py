@@ -1,15 +1,15 @@
 """Records the file, exec and fork events of a run's container with eBPF.
 
-The recorder is bpftrace running file_events.bt in its own
-privileged container next to the agent's (never inside it), filtered to the
-agent container's cgroup. Its raw lines are the run's record; linking them to
-the commands of commands.jsonl is left to the trajectory analysis.
+The recorder is bpftrace running file_events.bt in its own privileged container next to the agent's,
+filtered to the agent container's cgroup. Its raw lines are the run's record. The trajectory
+analysis links them to the commands of commands.jsonl.
 """
 
 from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import signal
 import subprocess
 import threading
@@ -34,11 +34,16 @@ ATTACH_TIMEOUT_SECONDS = 60.0
 STOP_TIMEOUT_SECONDS = 30.0
 BUILD_TIMEOUT_SECONDS = 1800.0
 DOCKER_TIMEOUT_SECONDS = 60.0
-# Distinct (process, file, mode) keys the filtered recorder remembers; beyond it,
-# repeats are printed again. Below the script's max_map_keys.
+# How many distinct process, file and mode keys the filtered recorder remembers. Past this, repeats
+# are printed again. Kept below the script's max_map_keys.
 MAP_CAP = 500_000
 
-# Raw line kinds of a file open or a program run; the other kinds are fork and clock.
+# The ring buffer between the probes and bpftrace. bpftrace 0.25 sizes it from free memory, at
+# most 16 MiB, which dropped events in bursts. Four times that holds longer bursts and stays small
+# next to a host that runs agent containers. bpftrace drops and counts events that do not fit.
+RING_BUFFER_BYTES = 64 * 1024 * 1024
+
+# Raw line kinds of a file open or a program run. The other kinds are fork and clock.
 FILE_KINDS = ("open_write", "open_read", "open_exec")
 
 
@@ -90,8 +95,8 @@ def container_id(name: str) -> str:
 
 
 def cgroup_id(full_id: str, root: Path = CGROUP_ROOT) -> int:
-	"""The cgroup v2 id of a container: the inode of its scope directory."""
-	# Docker with the systemd cgroup driver; the cgroupfs driver uses docker/<id>.
+	"""The cgroup v2 id of a container, which is the inode of its scope directory."""
+	# Docker with the systemd cgroup driver. The cgroupfs driver uses docker/<id>.
 	for scope in (root / "system.slice" / f"docker-{full_id}.scope", root / "docker" / full_id):
 		if scope.is_dir():
 			return scope.stat().st_ino
@@ -99,12 +104,15 @@ def cgroup_id(full_id: str, root: Path = CGROUP_ROOT) -> int:
 
 
 def header_lines(mode: str, map_cap: int) -> str:
-	"""The raw record's first lines: wall and monotonic ns at start, then how it filters."""
+	"""Returns the raw record's first lines.
+
+	They hold the wall and monotonic ns at start, then how the recorder filters.
+	"""
 	return f"clock\t{time.time_ns()}\t{time.monotonic_ns()}\nmode\t{mode}\t{map_cap}\n"
 
 
 def lost_line(log_path: Path) -> str:
-	"""The raw record's last line: the events bpftrace reported lost on stderr."""
+	"""Returns the raw record's last line, the events bpftrace reported lost on stderr."""
 	try:
 		lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
 	except OSError:
@@ -117,18 +125,32 @@ def recorder_name(cgroup: int) -> str:
 	return f"trace-{cgroup}"
 
 
+def ring_buffer_pages(page_size: int | None = None) -> int:
+	"""The ring buffer size in pages, a power of two as the kernel requires.
+
+	The recorder shares the host kernel, so the host's page size is the one bpftrace uses.
+	"""
+	size = page_size or os.sysconf("SC_PAGE_SIZE")
+	return max(1, RING_BUFFER_BYTES // size)
+
+
 def recorder_command(cgroup: int, image: str, mode: str, map_cap: int) -> list[str]:
-	"""docker run of the recorder; tracefs is mounted for the tracepoints."""
+	"""The docker run command for the recorder. tracefs is mounted for the tracepoints.
+
+	BPFTRACE_PERF_RB_PAGES sets the ring buffer size in pages, which bpftrace 0.25 reads from the
+	environment as the perf_rb_pages config.
+	"""
 	return [
 		*("docker", "run", "--rm", "--name", recorder_name(cgroup)),
 		*("--privileged", "--pid=host"),
 		*("-v", "/sys/kernel/tracing:/sys/kernel/tracing"),
+		*("-e", f"BPFTRACE_PERF_RB_PAGES={ring_buffer_pages()}"),
 		*(image, str(cgroup), mode, str(map_cap)),
 	]
 
 
 class FileEventsRecorder:
-	"""One recorder container: start, wait until its probes attach, stop."""
+	"""One recorder container. It starts, waits until its probes attach, and stops."""
 
 	def __init__(
 		self,
@@ -141,7 +163,7 @@ class FileEventsRecorder:
 		map_cap: int = MAP_CAP,
 	) -> None:
 		self.raw_path = raw_path
-		# "filtered" or "all", passed to the bpftrace script; "off" never starts a recorder.
+		# The mode passed to the bpftrace script, filtered or all. With off, no recorder starts.
 		self.mode = mode
 		self.map_cap = map_cap
 		self.log_path = log_path or raw_path.with_name(LOG_BASENAME)
@@ -154,7 +176,7 @@ class FileEventsRecorder:
 		self._attached = threading.Event()
 
 	def start(self, container: str, *, timeout: float = ATTACH_TIMEOUT_SECONDS) -> None:
-		"""Starts recording `container`; raises unless the probes attach in time."""
+		"""Starts recording container. Raises unless the probes attach in time."""
 		tag = image_tag(self.assets_dir)
 		ensure_image(tag, log=self.build_log, assets_dir=self.assets_dir)
 		cgroup = cgroup_id(container_id(container))
@@ -189,7 +211,7 @@ class FileEventsRecorder:
 				)
 
 	def _read_log(self, stream: IO[str] | None) -> None:
-		# bpftrace prints "Attached N probes" (older: "Attaching N probes...") on stderr.
+		# bpftrace prints Attached N probes on stderr, or Attaching N probes... in older versions.
 		if stream is None:
 			return
 		with self.log_path.open("a", encoding="utf-8") as log:
@@ -223,7 +245,9 @@ class FileEventsRecorder:
 			time.sleep(0.1)
 
 	def stop(self, *, timeout: float = STOP_TIMEOUT_SECONDS) -> None:
-		"""SIGINT (bpftrace flushes and reports lost events), then kill and remove."""
+		"""Sends SIGINT so bpftrace flushes and reports lost events, then kills and removes the
+		container.
+		"""
 		process = self._process
 		try:
 			if process is not None:
@@ -251,10 +275,11 @@ class FileEventsRecorder:
 				self._reader.join(timeout=5)
 			if self._raw is not None:
 				self._raw.close()
-				with self.raw_path.open("a", encoding="utf-8") as raw:
-					raw.write(lost_line(self.log_path))
 			self._process = None
 			self.name = None
+		if process is not None and self._raw is not None:
+			with self.raw_path.open("a", encoding="utf-8") as raw:
+				raw.write(lost_line(self.log_path))
 
 	def summary(self) -> FileEventsInfo:
 		"""What the stopped recorder wrote, counted from its raw file and log."""
@@ -270,13 +295,13 @@ def summarize(raw_path: Path) -> FileEventsInfo:
 
 
 def parse(lines: Iterable[str]) -> tuple[tuple[int, int] | None, list[list[str]], int]:
-	"""(wall and monotonic ns at start, event fields, lost events) of a raw file."""
+	"""Returns the wall and monotonic ns at start, the event fields and the lost events of a raw file."""
 	clock, events, lost = None, [], 0
 	for line in lines:
 		line = line.rstrip("\n")
 		kind = line.split("\t", 1)[0]
 		if kind in FILE_KINDS:
-			# The path is last and may hold a tab, so split off five fields only.
+			# The path is the last field and may hold a tab, so split off five fields only.
 			fields = line.split("\t", 5)
 			if len(fields) == 6:
 				events.append(fields)

@@ -1,34 +1,37 @@
-"""Shim installation and broker supervision, without Docker or the Rust binary."""
+"""Shell monitor installation and broker supervision, without Docker or the Rust binary."""
 
 from __future__ import annotations
 
+import os
 import re
 import signal
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
-from typing import Mapping
+from typing import Callable, Mapping
 
 import pytest
 
 from models import WorkdirSnapshotsInfo
 from runtime.agent_runner import TOOL_HOOK_SETTINGS
 from runtime.agents import AgentConfig, AgentDefinition, ToolHookFormat
-from runtime.monitors.aeshell import broker as broker_script
-from runtime.monitors.aeshell import monitor as aeshell_monitor
-from runtime.monitors.aeshell import recorder
-from runtime.monitors.aeshell.recorder import (
+from runtime.monitors.cush import broker as broker_script
+from runtime.monitors.cush import monitor as shell_monitor
+from runtime.monitors.cush import recorder
+from runtime.monitors.cush.recorder import (
 	BROKER_SCRIPT,
+	CUSH_PATH,
 	MAX_SOCKET_PATH_BYTES,
 	PROBE_SENTINEL,
 	REAL_SHELL_PATH,
-	SHIM_IMAGE_PATH,
 	BrokerProcess,
 	WorkdirSnapshotTarget,
-	install_shim,
+	install_cush,
 	verify_monitoring,
 )
+from runtime.workspace_capture import write_tracked_files
 
 if sys.version_info >= (3, 11):
 	import tomllib
@@ -37,7 +40,7 @@ else:  # pragma: no cover
 
 
 class FakeRuntime:
-	"""Records what the case runner asked the container to do."""
+	"""Records what the task runner asked the container to do."""
 
 	path_separator = ":"
 
@@ -64,37 +67,38 @@ class FakeRuntime:
 		return subprocess.CompletedProcess(cmd, self.returncode, self.stdout, self.stderr)
 
 
-def test_install_shim_preserves_the_real_shell_and_renames_into_place() -> None:
+def test_install_cush_preserves_the_real_shell_and_renames_into_place() -> None:
 	runtime = FakeRuntime()
-	install_shim(runtime)  # type: ignore[arg-type]
+	install_cush(runtime)  # type: ignore[arg-type]
 
 	(command,) = runtime.commands
 	assert command[:3] == ["sh", "-e", "-c"]
 	script = command[3]
-	assert SHIM_IMAGE_PATH in script
+	assert CUSH_PATH in script
 	assert REAL_SHELL_PATH in script
-	# rename(2) rather than writing onto the live binary, which fails ETXTBSY.
+	# Uses rename(2) so it never writes onto the live binary, which fails with ETXTBSY.
 	assert 'mv -f "$target.new" "$target"' in script
-	assert 'cp -p "$shim" "$target"' not in script
-	# The real shell is captured once, so a re-install cannot overwrite it with
-	# the shim and leave nothing to fall back to.
+	assert 'cp -p "$cush" "$target"' not in script
+	# The real shell is captured once, so a reinstall cannot overwrite it with the shell monitor
+	# and leave no
+	# real shell to go back to.
 	assert 'if [ ! -e "$real" ]; then cp -p "$target" "$real"; fi' in script
 
 
-def test_install_shim_reports_a_missing_shim_rather_than_continuing() -> None:
-	runtime = FakeRuntime(returncode=2, stderr="aeshell is missing from the image")
+def test_install_cush_reports_a_missing_cush_rather_than_continuing() -> None:
+	runtime = FakeRuntime(returncode=2, stderr="cush is missing from the image")
 
 	with pytest.raises(RuntimeError) as excinfo:
-		install_shim(runtime)  # type: ignore[arg-type]
+		install_cush(runtime)  # type: ignore[arg-type]
 
-	assert "install the command shim" in str(excinfo.value)
-	# The script's own message reaches the caller, which is what makes the
-	# failure diagnosable without a dedicated exception type.
-	assert "aeshell is missing from the image" in str(excinfo.value)
+	assert "install cush" in str(excinfo.value)
+	# The script's own message reaches the caller, which makes the failure diagnosable without a
+	# dedicated exception type.
+	assert "cush is missing from the image" in str(excinfo.value)
 
 
 def test_socket_path_beyond_sun_path_is_rejected_before_binding(tmp_path: Path) -> None:
-	# AF_UNIX truncates rather than failing, so a long path must be caught here.
+	# AF_UNIX silently truncates a long path, so it must be caught here.
 	broker = BrokerProcess(
 		trace_dir=tmp_path / "trace",
 		workspace_dir=tmp_path,
@@ -105,7 +109,7 @@ def test_socket_path_beyond_sun_path_is_rejected_before_binding(tmp_path: Path) 
 		broker.start()
 
 	assert f"AF_UNIX allows {MAX_SOCKET_PATH_BYTES}" in str(excinfo.value)
-	# A failed start cleans up after itself; the caller need not call stop().
+	# A failed start cleans up after itself. The caller need not call stop.
 	assert list((tmp_path / ("d" * 120)).iterdir()) == []
 	assert broker.socket_dir is None
 
@@ -113,12 +117,12 @@ def test_socket_path_beyond_sun_path_is_rejected_before_binding(tmp_path: Path) 
 def test_a_start_that_fails_to_spawn_leaves_nothing_behind(
 	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-	# Fails late: the socket is already bound and chmodded when the spawn fails.
+	# Fails late. The socket is already bound and chmodded when the spawn fails.
 	def refuse(*_args: object, **_kwargs: object) -> None:
 		raise OSError("fork failed")
 
 	monkeypatch.setattr(recorder.subprocess, "Popen", refuse)
-	with tempfile.TemporaryDirectory(prefix="aebench-test-", dir="/tmp") as socket_root:
+	with tempfile.TemporaryDirectory(prefix="run-test-", dir="/tmp") as socket_root:
 		broker = BrokerProcess(
 			trace_dir=tmp_path / "trace",
 			workspace_dir=tmp_path,
@@ -161,7 +165,7 @@ def _stopped(tmp_path: Path, process: FakeProcess) -> BrokerProcess:
 
 
 def test_stop_terminates_the_broker_and_reaps_it(tmp_path: Path) -> None:
-	# SIGTERM, not SIGKILL: a snapshotting broker takes its final snapshot on the way out.
+	# SIGTERM, so a snapshotting broker can take its final snapshot on the way out.
 	process = FakeProcess()
 	broker = _stopped(tmp_path, process)
 
@@ -186,9 +190,23 @@ def test_stop_reports_a_failed_final_snapshot(tmp_path: Path) -> None:
 	assert broker.stop_error is not None and "final workdir snapshot failed" in broker.stop_error
 
 
+def test_a_command_that_never_started_is_neither_counted_nor_in_flight(tmp_path: Path) -> None:
+	broker = BrokerProcess(trace_dir=tmp_path, workspace_dir=tmp_path, socket_root=tmp_path)
+	broker.trace_path.write_text(
+		'{"event": "start", "command_id": "1", "child_pid": 10}\n'
+		'{"event": "end", "command_id": "1", "end_reason": "broker_shutdown", "child_pid": 10}\n'
+		# The agent stopped before this command's child was spawned.
+		'{"event": "end", "command_id": "2", "end_reason": "broker_shutdown", "child_pid": null}\n',
+		encoding="utf-8",
+	)
+
+	assert broker.command_count() == 1
+	assert broker.in_flight_count() == 1
+
+
 def test_verify_probes_as_the_agent_user(tmp_path: Path) -> None:
-	# Running the probe as root would pass against a socket the agent cannot
-	# open, which is exactly the failure the probe exists to catch.
+	# Running the probe as root would pass against a socket the agent cannot open, which is exactly
+	# the failure the probe exists to catch.
 	broker = BrokerProcess(trace_dir=tmp_path, workspace_dir=tmp_path, socket_root=tmp_path)
 	runtime = FakeRuntime(stdout=f"{PROBE_SENTINEL}\n")
 	runtime.on_run = lambda: broker.trace_path.write_text('{"command_id": "1"}\n', encoding="utf-8")
@@ -207,12 +225,12 @@ def test_verify_probes_as_the_agent_user(tmp_path: Path) -> None:
 	]
 
 
-def test_verify_fails_when_the_shim_never_reaches_the_broker(
+def test_verify_fails_when_the_cush_never_reaches_the_broker(
 	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
 	monkeypatch.setattr(recorder, "_PROBE_RECORD_TIMEOUT_SECONDS", 0.2)
 	broker = BrokerProcess(trace_dir=tmp_path, workspace_dir=tmp_path, socket_root=tmp_path)
-	# A working shell, but nothing arrives: a wrong mount or unreachable socket.
+	# A working shell, but nothing arrives. That means a wrong mount or an unreachable socket.
 	runtime = FakeRuntime(stdout=f"{PROBE_SENTINEL}\n")
 
 	with pytest.raises(RuntimeError) as excinfo:
@@ -236,21 +254,22 @@ def test_command_count_is_zero_before_the_broker_writes_anything(tmp_path: Path)
 	assert broker.command_count() == 0
 
 
-def test_the_aeshell_monitor_ships_from_the_monitors_package() -> None:
-	# The runner starts the broker from the installed package, and the agent
-	# image builds the shim from the crate beside it.
+def test_the_shell_monitor_ships_from_the_monitors_package() -> None:
+	# The runner starts the broker from the installed package, and the agent image builds the shell
+	# monitor
+	# from the crate beside it.
 	root = Path(__file__).resolve().parents[2]
-	aeshell = root / "src" / "runtime" / "monitors" / "aeshell"
+	monitor_dir = root / "src" / "runtime" / "monitors" / "cush"
 	pyproject = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
 	package_data = pyproject["tool"]["setuptools"]["package-data"]["runtime"]
-	assert BROKER_SCRIPT.resolve() == aeshell / "broker.py"
-	assert BROKER_SCRIPT.is_file() and "monitors/aeshell/broker.py" in package_data
-	assert (aeshell / "__init__.py").is_file()
-	assert (aeshell / "shim" / "Cargo.toml").is_file()
-	assert (aeshell / "shim" / "src" / "main.rs").is_file()
+	assert BROKER_SCRIPT.resolve() == monitor_dir / "broker.py"
+	assert BROKER_SCRIPT.is_file() and "monitors/cush/broker.py" in package_data
+	assert (monitor_dir / "__init__.py").is_file()
+	assert (monitor_dir / "bin" / "Cargo.toml").is_file()
+	assert (monitor_dir / "bin" / "src" / "main.rs").is_file()
 	dockerfile = (root / "Dockerfile").read_text(encoding="utf-8")
-	builder = dockerfile.split(" AS shim-builder", 1)[1].split("\nFROM ", 1)[0]
-	assert "COPY src/runtime/monitors/aeshell/shim ./" in builder
+	builder = dockerfile.split(" AS cush-builder", 1)[1].split("\nFROM ", 1)[0]
+	assert "COPY src/runtime/monitors/cush/bin ./" in builder
 	assert not (root / "src" / "runtime" / "monitoring.py").exists()
 
 
@@ -279,8 +298,111 @@ def test_every_command_trace_field_is_documented() -> None:
 	assert "`run_token`" in meta and "`start_events`" in meta
 
 
+def _probe(tmp_path: Path, tracked: bool) -> tuple[broker_script.FileSnapshot, Path]:
+	"""A probe of a workspace holding src/main.c, listed in tracked_files.json if tracked."""
+	workspace = tmp_path / "workspace"
+	(workspace / "src").mkdir(parents=True)
+	source = workspace / "src" / "main.c"
+	source.write_text("int main(void) { return 0; }\n", encoding="utf-8")
+	tracked_files = write_tracked_files(workspace, tmp_path) if tracked else None
+	return broker_script.FileSnapshot(workspace, tracked_files), source
+
+
+def _run(
+	probe: broker_script.FileSnapshot, path: Path, change: Callable[[Path], None]
+) -> dict[str, object]:
+	"""The probe's record of one command that runs change on path."""
+	ctx = broker_script.CommandContext({}, str(path.parent), "run")
+	probe.before_command(ctx)
+	change(path)
+	result = probe.after_command(ctx)
+	assert result is not None and "skipped" not in result
+	return result
+
+
+def _hard_link(path: Path) -> None:
+	# SCons links sources into build/ this way.
+	build = path.parent.parent / "build"
+	build.mkdir()
+	os.link(path, build / path.name)
+
+
+def _rewrite(path: Path) -> None:
+	path.write_text(path.read_text(encoding="utf-8") + "// edited\n", encoding="utf-8")
+
+
+def _replace(path: Path) -> None:
+	fresh = path.with_name(path.name + ".new")
+	fresh.write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+	os.replace(fresh, path)
+
+
+def _disguised_rewrite(path: Path) -> None:
+	"""Changes the content at the same size and sets the old mtime back, as touch -r does."""
+	before = path.stat()
+	# Past the kernel's coarse clock tick, so ctime is sure to move.
+	time.sleep(0.02)
+	path.write_bytes(path.read_bytes().swapcase())
+	os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+	after = path.stat()
+	assert (after.st_size, after.st_mtime_ns) == (before.st_size, before.st_mtime_ns)
+
+
+@pytest.mark.parametrize("tracked", [True, False])
+def test_a_hard_link_to_a_file_is_not_a_modification(tmp_path: Path, tracked: bool) -> None:
+	probe, source = _probe(tmp_path, tracked)
+	# Hashed by an earlier command, so the ctime change is checked against the content.
+	_run(probe, source, _rewrite)
+	time.sleep(0.02)
+	result = _run(probe, source, _hard_link)
+	assert result["modified"] == []
+	created = result["created_untracked"] if tracked else result["created"]
+	assert created == ["build/main.c"]
+
+
+@pytest.mark.parametrize("tracked", [True, False])
+@pytest.mark.parametrize(
+	("change", "field"),
+	[
+		(_rewrite, "modified"),
+		(_replace, "modified"),
+		(lambda path: path.chmod(0o755), "mode_changed"),
+	],
+	ids=["rewrite", "replace", "chmod"],
+)
+def test_content_replacement_and_mode_changes_are_listed(
+	tmp_path: Path, tracked: bool, change: Callable[[Path], None], field: str
+) -> None:
+	probe, source = _probe(tmp_path, tracked)
+	result = _run(probe, source, change)
+	assert result[field] == ["src/main.c"]
+	assert result["modified" if field == "mode_changed" else "mode_changed"] == []
+
+
+def test_a_disguised_rewrite_of_a_tracked_file_is_a_modification(tmp_path: Path) -> None:
+	# The baseline is the checksum in tracked_files.json.
+	probe, source = _probe(tmp_path, tracked=True)
+	assert _run(probe, source, _disguised_rewrite)["modified"] == ["src/main.c"]
+
+
+@pytest.mark.parametrize("tracked", [True, False])
+def test_a_disguised_rewrite_of_an_untracked_file_seen_before_is_a_modification(
+	tmp_path: Path, tracked: bool
+) -> None:
+	probe, _source = _probe(tmp_path, tracked)
+	notes = tmp_path / "workspace" / "notes.txt"
+	notes.write_text("first draft\n", encoding="utf-8")
+	field = "modified_untracked" if tracked else "modified"
+
+	# Never hashed, so there is nothing to compare with, and this one goes unreported.
+	assert _run(probe, notes, _disguised_rewrite)[field] == []
+	assert _run(probe, notes, _disguised_rewrite)[field] == ["notes.txt"]
+	assert _run(probe, notes, _rewrite)[field] == ["notes.txt"]
+	assert _run(probe, notes, _disguised_rewrite)[field] == ["notes.txt"]
+
+
 class _FakeBroker:
-	"""Stands in for BrokerProcess, logging what the aeshell monitor asks of it."""
+	"""Stands in for BrokerProcess, logging what the shell monitor asks of it."""
 
 	def __init__(self, *, trace_dir: Path, socket_root: Path, **kwargs: object) -> None:
 		self.trace_dir = trace_dir
@@ -321,18 +443,16 @@ class _FakeBroker:
 		)
 
 
-def _aeshell(
+def _shell_monitor(
 	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, snapshots: bool = False
-) -> tuple[aeshell_monitor.AeshellMonitor, FakeRuntime]:
+) -> tuple[shell_monitor.ShellMonitor, FakeRuntime]:
 	runtime = FakeRuntime()
-	monkeypatch.setattr(aeshell_monitor, "BrokerProcess", _FakeBroker)
+	monkeypatch.setattr(shell_monitor, "BrokerProcess", _FakeBroker)
+	monkeypatch.setattr(shell_monitor, "install_cush", lambda _r: runtime.commands.append(["cush"]))
 	monkeypatch.setattr(
-		aeshell_monitor, "install_shim", lambda _r: runtime.commands.append(["shim"])
+		shell_monitor, "verify_monitoring", lambda _r, _b: runtime.commands.append(["probe"])
 	)
-	monkeypatch.setattr(
-		aeshell_monitor, "verify_monitoring", lambda _r, _b: runtime.commands.append(["probe"])
-	)
-	monitor = aeshell_monitor.AeshellMonitor(
+	monitor = shell_monitor.ShellMonitor(
 		trace_dir=tmp_path / "trace" / "t0ken",
 		workspace=tmp_path / "workspace",
 		socket_root=tmp_path / "sockets",
@@ -351,21 +471,21 @@ def _aeshell(
 	return monitor, runtime
 
 
-def test_the_aeshell_monitor_binds_the_broker_then_swaps_and_probes_the_shell(
+def test_the_shell_monitor_binds_the_broker_then_swaps_and_probes_the_shell(
 	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-	monitor, runtime = _aeshell(tmp_path, monkeypatch)
+	monitor, runtime = _shell_monitor(tmp_path, monkeypatch)
 	broker = monitor.broker
 
 	setup = monitor.prepare()
-	# Bound before the container exists; AEBench's own shells bypass the shim.
+	# Bound before the container exists. Cupola's own shells bypass the shell monitor.
 	assert broker.calls == ["start"]
 	assert setup.socket_mount == (tmp_path / "sockets" / "mon-x", "/run/cmd")
 	assert setup.shell_path == REAL_SHELL_PATH
 	assert setup.tool_hooks_mount is None and setup.tool_hook_settings is None
 	monitor.start(runtime)
 	monitor.verify(runtime)
-	assert runtime.commands == [["shim"], ["probe"]]
+	assert runtime.commands == [["cush"], ["probe"]]
 
 	assert monitor.stop() == []
 	monitor.abort()
@@ -377,10 +497,10 @@ def test_the_aeshell_monitor_binds_the_broker_then_swaps_and_probes_the_shell(
 	assert monitor.trace_path == broker.trace_path
 
 
-def test_the_aeshell_monitor_installs_the_snapshot_hook_and_takes_snapshot_zero(
+def test_the_shell_monitor_installs_the_snapshot_hook_and_takes_snapshot_zero(
 	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-	monitor, runtime = _aeshell(tmp_path, monkeypatch, snapshots=True)
+	monitor, runtime = _shell_monitor(tmp_path, monkeypatch, snapshots=True)
 
 	setup = monitor.prepare()
 	assert setup.tool_hooks_mount == (tmp_path / "tool-hooks", "/run/agent-hooks")
@@ -389,10 +509,10 @@ def test_the_aeshell_monitor_installs_the_snapshot_hook_and_takes_snapshot_zero(
 	monitor.start(runtime)
 	monitor.verify(runtime)
 	# Snapshot 0, after the probe proved the broker reachable.
-	assert runtime.commands == [["shim"], ["probe"]]
+	assert runtime.commands == [["cush"], ["probe"]]
 	assert monitor.broker.calls == ["start", "snapshot:initial"]
 
-	# Snapshots fail closed, so a failed one is the run's error.
+	# A failed snapshot becomes the run's error.
 	monitor.broker.stop_error = "the final workdir snapshot failed; see the broker log"
 	monitor.broker.failed_snapshots = 2
 	errors = monitor.stop()
@@ -402,10 +522,10 @@ def test_the_aeshell_monitor_installs_the_snapshot_hook_and_takes_snapshot_zero(
 	assert info is not None and info.workdir_snapshots is not None
 
 
-def test_the_aeshell_monitor_warns_when_the_broker_fails_to_stop_after_the_agent(
+def test_the_shell_monitor_warns_when_the_broker_fails_to_stop_after_the_agent(
 	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-	monitor, _runtime = _aeshell(tmp_path, monkeypatch)
+	monitor, _runtime = _shell_monitor(tmp_path, monkeypatch)
 	monitor.prepare()
 	monitor.broker.stop_raises = True
 
@@ -416,7 +536,7 @@ def test_the_aeshell_monitor_warns_when_the_broker_fails_to_stop_after_the_agent
 def test_an_aborted_run_stops_the_broker_once_and_raises_its_failure(
 	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-	monitor, _runtime = _aeshell(tmp_path, monkeypatch)
+	monitor, _runtime = _shell_monitor(tmp_path, monkeypatch)
 	monitor.prepare()
 	monitor.broker.stop_raises = True
 
@@ -430,7 +550,7 @@ def test_an_aborted_run_stops_the_broker_once_and_raises_its_failure(
 
 
 def test_the_runtime_doc_names_the_broker_s_snapshot_frame_numbers() -> None:
-	# docs/architecture/runtime.md shows the frames the snapshot hook exchanges.
+	# docs/architecture/runtime.md shows the messages the snapshot hook exchanges.
 	doc = (Path(__file__).resolve().parents[2] / "docs/architecture/runtime.md").read_text(
 		encoding="utf-8"
 	)

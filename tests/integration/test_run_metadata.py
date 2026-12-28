@@ -1,4 +1,4 @@
-"""The run metadata: written before the agent starts, never changed, and no secrets."""
+"""The run metadata is written before the agent starts, never changes, and holds no secrets."""
 
 from __future__ import annotations
 
@@ -12,9 +12,9 @@ import pytest
 from config import AppState, resolve_settings
 from models import AgentResult, RunOptions
 from project_config import load_project_config
-from runtime.case_runner import run_case
+from runtime.task_runner import run_task
 
-_FIXTURE = Path(__file__).parent / "mock-case" / "fixture"
+_FIXTURE = Path(__file__).parent / "mock-task" / "fixture"
 
 
 def test_run_metadata_is_written_before_the_agent_starts(
@@ -34,17 +34,17 @@ def test_run_metadata_is_written_before_the_agent_starts(
 		output_path.write_text('{"type":"result"}\n', encoding="utf-8")
 		return AgentResult(model=model, exit_code=0)
 
-	monkeypatch.setattr("runtime.case_runner.run_agent", fake_agent)
-	run_case(
+	monkeypatch.setattr("runtime.task_runner.run_agent", fake_agent)
+	run_task(
 		context,
-		project / "bundles" / "mock_apt_case",
+		project / "bundles" / "mock_apt_task",
 		options=RunOptions(agent_type="mock_agent", model_name="gpt-test", allow_unsafe_local=True),
 		save_path=output_dir,
 	)
 
 	metadata_text = (output_dir / "run_metadata.json").read_text("utf-8")
 	assert json.loads(metadata_text) == seen_by_agent
-	assert seen_by_agent["case"] == "mock_apt_case"
+	assert seen_by_agent["case"] == "mock_apt_task"
 	assert seen_by_agent["artifact"]["type"] == "local"
 	assert seen_by_agent["agent"] == "mock_agent"
 	assert seen_by_agent["model"] == "gpt-test"

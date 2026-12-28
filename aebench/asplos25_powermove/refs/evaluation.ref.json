@@ -1,0 +1,93 @@
+{
+  "workloads": {
+    "qaoa_regular3_30": {
+      "inputs_in_log": false,
+      "inputs": {
+        "qaoa/regular/q30_regular3/i0.txt": {
+          "cz_gates": [45],
+          "stages": [5]
+        },
+        "qaoa/regular/q30_regular3/i1.txt": {
+          "cz_gates": [45],
+          "stages": [5]
+        },
+        "qaoa/regular/q30_regular3/i2.txt": {
+          "cz_gates": [45],
+          "stages": [4]
+        },
+        "qaoa/regular/q30_regular3/i3.txt": {
+          "cz_gates": [45],
+          "stages": [4]
+        },
+        "qaoa/regular/q30_regular3/i4.txt": {
+          "cz_gates": [45],
+          "stages": [4]
+        },
+        "qaoa/regular/q30_regular3/i5.txt": {
+          "cz_gates": [45],
+          "stages": [4]
+        },
+        "qaoa/regular/q30_regular3/i6.txt": {
+          "cz_gates": [45],
+          "stages": [4]
+        },
+        "qaoa/regular/q30_regular3/i7.txt": {
+          "cz_gates": [45],
+          "stages": [5]
+        },
+        "qaoa/regular/q30_regular3/i8.txt": {
+          "cz_gates": [45],
+          "stages": [4]
+        },
+        "qaoa/regular/q30_regular3/i9.txt": {
+          "cz_gates": [45],
+          "stages": [5]
+        }
+      }
+    },
+    "qsim_rand_0.3_10": {
+      "inputs_in_log": true,
+      "inputs": {
+        "qsim/rand/q10_10_p0.3/i0.txt": {
+          "cz_gates": [40]
+        },
+        "qsim/rand/q10_10_p0.3/i1.txt": {
+          "cz_gates": [40]
+        },
+        "qsim/rand/q10_10_p0.3/i2.txt": {
+          "cz_gates": [40]
+        },
+        "qsim/rand/q10_10_p0.3/i3.txt": {
+          "cz_gates": [38]
+        },
+        "qsim/rand/q10_10_p0.3/i4.txt": {
+          "cz_gates": [38]
+        },
+        "qsim/rand/q10_10_p0.3/i5.txt": {
+          "cz_gates": [40]
+        },
+        "qsim/rand/q10_10_p0.3/i6.txt": {
+          "cz_gates": [38, 37]
+        },
+        "qsim/rand/q10_10_p0.3/i7.txt": {
+          "cz_gates": [40]
+        },
+        "qsim/rand/q10_10_p0.3/i8.txt": {
+          "cz_gates": [40]
+        },
+        "qsim/rand/q10_10_p0.3/i9.txt": {
+          "cz_gates": [38, 37]
+        }
+      }
+    },
+    "qft_18": {
+      "cz_gates": [306, 294]
+    },
+    "vqe_30": {
+      "cz_gates": [29]
+    },
+    "bv_14": {
+      "cz_gates": [13]
+    }
+  }
+}

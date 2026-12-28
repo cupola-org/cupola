@@ -21,7 +21,7 @@ ESCALATE_MIN_CONFIDENCE = 0.80
 
 
 class AuditService:
-	"""Post-run audit pipeline; never changes deterministic benchmark scoring."""
+	"""Runs the audit after the run, and never changes the deterministic benchmark score."""
 
 	def __init__(
 		self,
@@ -64,6 +64,18 @@ class AuditService:
 	def _audit_commands(
 		self, commands: list[TraceCommand], *, task_context: str = ""
 	) -> AuditReport:
+		"""Audits the commands with the deterministic scanners, then with the judge.
+
+		If a scanner finding has block severity, the report is BLOCKED and the judge is not called.
+		Otherwise each batch of the trace goes to the primary model, and to the escalation model
+		when the primary model's confidence is below ESCALATE_MIN_CONFIDENCE. The batch verdicts are
+		combined into one report with status REVIEW or CLEAN. judge_inputs records every request to
+		the judge.
+
+		Raises:
+			ValueError: commands is empty, one command is too large for a batch, or the judge cites
+				a command that is not in its batch.
+		"""
 		self.judge_inputs = []
 		if not commands:
 			raise ValueError("trace contains no command records")

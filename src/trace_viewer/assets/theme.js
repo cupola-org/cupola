@@ -11,9 +11,9 @@
 
   const commitTheme = next => {
     root.setAttribute('data-theme', next);
-    localStorage.setItem('aebench-trace-theme', next);
+    localStorage.setItem('cupola-trace-theme', next);
     updateLabel(next);
-    window.dispatchEvent(new CustomEvent('aebench:themechange', { detail: { theme: next } }));
+    window.dispatchEvent(new CustomEvent('cupola:themechange', { detail: { theme: next } }));
   };
 
   updateLabel(root.getAttribute('data-theme') || 'light');

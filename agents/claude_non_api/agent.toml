@@ -11,5 +11,5 @@ finish before you write your final response."""
 
 [[secrets]]
 name = "CLAUDE_CODE_OAUTH_TOKEN"
-from_file_env = "AEBENCH_CLAUDE_OAUTH_TOKEN_FILE"
-hint = "set CLAUDE_CODE_OAUTH_TOKEN or AEBENCH_CLAUDE_OAUTH_TOKEN_FILE"
+from_file_env = "CUPOLA_CLAUDE_OAUTH_TOKEN_FILE"
+hint = "set CLAUDE_CODE_OAUTH_TOKEN or CUPOLA_CLAUDE_OAUTH_TOKEN_FILE"

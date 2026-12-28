@@ -14,8 +14,8 @@ from runtime.agents import load_agent, resolve_secrets
 @pytest.mark.parametrize(
 	("name", "key", "file_env", "trace_format"),
 	[
-		("deepseek", "DEEPSEEK_API_KEY", "AEBENCH_DEEPSEEK_API_KEY_FILE", "dsh"),
-		("zcode", "ZAI_CODING_PLAN_KEY", "AEBENCH_ZAI_CODING_PLAN_KEY_FILE", "zcode"),
+		("deepseek", "DEEPSEEK_API_KEY", "CUPOLA_DEEPSEEK_API_KEY_FILE", "dsh"),
+		("zcode", "ZAI_CODING_PLAN_KEY", "CUPOLA_ZAI_CODING_PLAN_KEY_FILE", "zcode"),
 	],
 )
 def test_open_model_credentials(
@@ -34,7 +34,7 @@ def test_open_model_credentials(
 	("name", "model", "cli", "key"),
 	[
 		("deepseek", "deepseek-flash", "dsh", "DEEPSEEK_API_KEY"),
-		("zcode", "glm-5.3-flash", "zcode", "ZAI_CODING_PLAN_KEY"),
+		("zcode", "glm-5.4", "zcode", "ZAI_CODING_PLAN_KEY"),
 	],
 )
 def test_open_model_launch(tmp_path: Path, name: str, model: str, cli: str, key: str) -> None:

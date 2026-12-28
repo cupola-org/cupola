@@ -1,8 +1,8 @@
 """Where a run's workspace is created on the host.
 
-Docker cases that run docker themselves mount the workspace at its host path,
-so the agent sees these names; they must not name the benchmark or the case.
-The workspace is named as a clone of the upstream repository would be.
+Docker tasks that run docker themselves mount the workspace at its host path, so the agent sees
+these names. They must not name the benchmark or the task. The workspace is named as a clone of the
+upstream repository would be.
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ import re
 from pathlib import Path
 
 import pytest
+from identity_names import identifying_names_in
 
 from config import resolve_settings
 from models import (
@@ -19,21 +20,21 @@ from models import (
 	GitSource,
 	LocalSource,
 	OverlaySource,
+	RunConfig,
 	RuntimeConfig,
 	RuntimeMode,
-	TaskConfig,
 )
 from project_config import load_project_config
 from runtime import workspace as workspace_module
 from runtime.workspace import cleanup_workspace, create_workspace
 
-# Non-empty, so resolve_settings does not fall back to the host's environment.
+# Non-empty, so resolve_settings does not read the host's environment.
 _NO_OVERRIDES = {"HOME": "/nonexistent"}
 
 
 def _names_the_benchmark(text: str) -> bool:
 	lowered = text.lower()
-	return "aebench" in lowered or "ae_" in lowered or "artevalbench" in lowered
+	return bool(identifying_names_in(lowered)) or "ae_" in lowered
 
 
 def test_the_default_workspace_root_does_not_name_the_benchmark(tmp_path: Path) -> None:
@@ -46,7 +47,7 @@ def test_the_default_workspace_root_does_not_name_the_benchmark(tmp_path: Path) 
 def test_the_workspace_root_can_still_be_overridden(tmp_path: Path) -> None:
 	settings = resolve_settings(
 		load_project_config(tmp_path),
-		environ={"AEBENCH_EPHEMERAL_WORKSPACE_ROOT": str(tmp_path / "fast-ssd")},
+		environ={"CUPOLA_EPHEMERAL_WORKSPACE_ROOT": str(tmp_path / "fast-ssd")},
 	)
 
 	assert settings.tmp_workspace_root == tmp_path / "fast-ssd"
@@ -56,11 +57,11 @@ _UNIZK = "https://github.com/tsinghua-ideal/UniZK.git"
 _RUN_DIR = re.compile(r"^[0-9a-f]{8,}$")
 
 
-def _task(source: BenchSource | None, case_id: str = "asplos25_unizk") -> TaskConfig:
-	return TaskConfig(id=case_id, source=source, runtime=RuntimeConfig(mode=RuntimeMode.DOCKER))
+def _task(source: BenchSource | None, task_id: str = "asplos25_unizk") -> RunConfig:
+	return RunConfig(id=task_id, source=source, runtime=RuntimeConfig(mode=RuntimeMode.DOCKER))
 
 
-def test_a_workspace_path_names_neither_the_case_nor_the_benchmark(tmp_path: Path) -> None:
+def test_a_workspace_path_names_neither_the_task_nor_the_benchmark(tmp_path: Path) -> None:
 	workspace = create_workspace(_task(GitSource(url=_UNIZK), "OSDI24 Kondo"), tmp_path)
 
 	assert workspace.is_dir()

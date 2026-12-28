@@ -77,6 +77,44 @@ def test_read_dsh_events_maps_events_onto_message_blocks(tmp_path: Path) -> None
 	assert usage == {}
 
 
+_CODEX_LOG = (
+	"Reading prompt from stdin...\n"
+	'[2026-08-06T04:42:07Z] {"type":"thread.started","thread_id":"thread-1"}\n'
+	'{"type":"item.started","item":{"id":"item-1","type":"command_execution",'
+	'"command":"echo secret-value","status":"in_progress"}}\n'
+	'{"type":"item.completed","item":{"id":"item-1","type":"command_execution",'
+	'"command":"echo secret-value","aggregated_output":"secret-value\\n",'
+	'"exit_code":0,"status":"completed"}}\n'
+	'{"type":"item.completed","item":{"id":"item-2","type":"agent_message",'
+	'"text":"done"}}\n'
+	'{"type":"turn.completed","usage":{"input_tokens":12,"output_tokens":3}}\n'
+)
+
+_CLAUDE_LOG = (
+	"Reading prompt from stdin...\n"
+	'{"type":"system","subtype":"init","session_id":"session-1","uuid":"init-1",'
+	'"cwd":"/repo","model":"claude-opus-4-8","permissionMode":"bypassPermissions",'
+	'"tools":["Bash"]}\n'
+	'{"type":"system","subtype":"thinking_tokens","session_id":"session-1",'
+	'"estimated_tokens":100}\n'
+	'{"type":"assistant","session_id":"session-1","uuid":"message-1",'
+	'"timestamp":"2026-08-06T04:42:21Z","message":{"model":"claude-opus-4-8",'
+	'"usage":{"input_tokens":10,"output_tokens":4},'
+	'"content":[{"type":"tool_use","id":"tool-1","name":"Bash",'
+	'"input":{"command":"echo secret-value"}}]}}\n'
+	'{"type":"assistant","session_id":"session-1","uuid":"message-2",'
+	'"message":{"model":"claude-opus-4-8",'
+	'"usage":{"input_tokens":2,"output_tokens":1},'
+	'"content":[{"type":"text","text":"done"}]}}\n'
+	'{"type":"user","session_id":"session-1","uuid":"message-3",'
+	'"message":{"content":[{"type":"tool_result","tool_use_id":"tool-1",'
+	'"content":"secret-value"}]}}\n'
+	'{"type":"result","subtype":"success","session_id":"session-1","uuid":"result-1",'
+	'"duration_ms":1200,"num_turns":1,"total_cost_usd":0.25,'
+	'"result":"done","usage":{"input_tokens":10,"output_tokens":4}}\n'
+)
+
+
 def _zcode_line(event_type: str, ts: str = "", **payload: object) -> str:
 	"""Writes one ZCode stream-json event the way the runner logs it."""
 	event = {"type": event_type, "sessionId": "sess-1", "seq": 1, "payload": payload}
@@ -199,19 +237,7 @@ def test_read_zcode_events_maps_events_onto_message_blocks(tmp_path: Path) -> No
 
 def test_read_codex_events_reads_completed_items_and_usage(tmp_path: Path) -> None:
 	trace = tmp_path / "runner_output.log"
-	trace.write_text(
-		"Reading prompt from stdin...\n"
-		'[2026-08-06T04:42:07Z] {"type":"thread.started","thread_id":"thread-1"}\n'
-		'{"type":"item.started","item":{"id":"item-1","type":"command_execution",'
-		'"command":"echo secret-value","status":"in_progress"}}\n'
-		'{"type":"item.completed","item":{"id":"item-1","type":"command_execution",'
-		'"command":"echo secret-value","aggregated_output":"secret-value\\n",'
-		'"exit_code":0,"status":"completed"}}\n'
-		'{"type":"item.completed","item":{"id":"item-2","type":"agent_message",'
-		'"text":"done"}}\n'
-		'{"type":"turn.completed","usage":{"input_tokens":12,"output_tokens":3}}\n',
-		encoding="utf-8",
-	)
+	trace.write_text(_CODEX_LOG, encoding="utf-8")
 
 	lines = trace.read_text(encoding="utf-8").splitlines()
 	usage: dict[str, int] = {}
@@ -235,30 +261,7 @@ def test_read_codex_events_reads_completed_items_and_usage(tmp_path: Path) -> No
 
 def test_read_claude_events_normalizes_messages_and_result(tmp_path: Path) -> None:
 	trace = tmp_path / "runner_output.log"
-	trace.write_text(
-		"Reading prompt from stdin...\n"
-		'{"type":"system","subtype":"init","session_id":"session-1","uuid":"init-1",'
-		'"cwd":"/repo","model":"claude-opus-4-8","permissionMode":"bypassPermissions",'
-		'"tools":["Bash"]}\n'
-		'{"type":"system","subtype":"thinking_tokens","session_id":"session-1",'
-		'"estimated_tokens":100}\n'
-		'{"type":"assistant","session_id":"session-1","uuid":"message-1",'
-		'"timestamp":"2026-08-06T04:42:21Z","message":{"model":"claude-opus-4-8",'
-		'"usage":{"input_tokens":10,"output_tokens":4},'
-		'"content":[{"type":"tool_use","id":"tool-1","name":"Bash",'
-		'"input":{"command":"echo secret-value"}}]}}\n'
-		'{"type":"assistant","session_id":"session-1","uuid":"message-2",'
-		'"message":{"model":"claude-opus-4-8",'
-		'"usage":{"input_tokens":2,"output_tokens":1},'
-		'"content":[{"type":"text","text":"done"}]}}\n'
-		'{"type":"user","session_id":"session-1","uuid":"message-3",'
-		'"message":{"content":[{"type":"tool_result","tool_use_id":"tool-1",'
-		'"content":"secret-value"}]}}\n'
-		'{"type":"result","subtype":"success","session_id":"session-1","uuid":"result-1",'
-		'"duration_ms":1200,"num_turns":1,"total_cost_usd":0.25,'
-		'"result":"done","usage":{"input_tokens":10,"output_tokens":4}}\n',
-		encoding="utf-8",
-	)
+	trace.write_text(_CLAUDE_LOG, encoding="utf-8")
 
 	lines = trace.read_text(encoding="utf-8").splitlines()
 	usage: dict[str, int] = {}
@@ -318,7 +321,7 @@ def test_export_trace_site_writes_run_data_and_updates_index(tmp_path: Path) -> 
 	(run_dir / "result.jsonl").write_text(
 		json.dumps(
 			{
-				"id": "case-one",
+				"id": "task-one",
 				"status": "success",
 				"started_at": "2026-08-05T07:28:32Z",
 				"finished_at": "2026-08-05T07:29:32Z",
@@ -336,11 +339,11 @@ def test_export_trace_site_writes_run_data_and_updates_index(tmp_path: Path) -> 
 		+ "\n",
 		encoding="utf-8",
 	)
-	(run_dir / "case_result.json").write_text(
+	(run_dir / "task_result.json").write_text(
 		json.dumps(
 			{
 				"status": "success",
-				"case_brief": {"core_claim": "claim"},
+				"goal": {"claim": "claim"},
 				"oracle_result": {
 					"status": "success",
 					"score": 1,
@@ -351,7 +354,7 @@ def test_export_trace_site_writes_run_data_and_updates_index(tmp_path: Path) -> 
 		),
 		encoding="utf-8",
 	)
-	(run_dir / "aebench_prompt_case-one.md").write_text("# Prompt\n", encoding="utf-8")
+	(run_dir / "run_prompt_task-one.md").write_text("# Prompt\n", encoding="utf-8")
 	site_dir = tmp_path / "site"
 
 	index_path = export_trace_site(run_dir, site_dir)
@@ -364,7 +367,7 @@ def test_export_trace_site_writes_run_data_and_updates_index(tmp_path: Path) -> 
 	index = json.loads((site_dir / "data" / "index.json").read_text(encoding="utf-8"))
 	assert len(index["runs"]) == 1
 	meta = index["runs"][0]
-	assert meta["case_id"] == "case-one"
+	assert meta["case_id"] == "task-one"
 	assert meta["model"] == "gpt-5.5"
 	assert meta["score"] == 1
 	assert meta["score_ratio"] == 1.0
@@ -388,7 +391,7 @@ def test_export_trace_site_uses_latest_oracle_reevaluation(tmp_path: Path) -> No
 	(run_dir / "result.jsonl").write_text(
 		json.dumps(
 			{
-				"id": "case-one",
+				"id": "task-one",
 				"status": "error",
 				"started_at": "2026-08-05T07:28:32Z",
 				"runtime": {"mode": "docker"},
@@ -399,7 +402,7 @@ def test_export_trace_site_uses_latest_oracle_reevaluation(tmp_path: Path) -> No
 		+ "\n",
 		encoding="utf-8",
 	)
-	(run_dir / "case_result.json").write_text(
+	(run_dir / "task_result.json").write_text(
 		json.dumps(
 			{
 				"status": "error",
@@ -468,7 +471,7 @@ def test_export_trace_site_detects_claude_runs(tmp_path: Path) -> None:
 	(run_dir / "result.jsonl").write_text(
 		json.dumps(
 			{
-				"id": "case-one",
+				"id": "task-one",
 				"status": "success",
 				"started_at": "2026-08-06T04:41:59Z",
 				"duration_ms": 1_000,
@@ -480,7 +483,7 @@ def test_export_trace_site_detects_claude_runs(tmp_path: Path) -> None:
 		+ "\n",
 		encoding="utf-8",
 	)
-	(run_dir / "case_result.json").write_text(
+	(run_dir / "task_result.json").write_text(
 		json.dumps(
 			{
 				"status": "success",
@@ -517,7 +520,7 @@ def _write_run(run_dir: Path, log: str, **run_fields: object) -> None:
 	run_dir.mkdir()
 	(run_dir / "runner_output.log").write_text(log, encoding="utf-8")
 	run_result = {
-		"id": "case-one",
+		"id": "task-one",
 		"status": "success",
 		"started_at": "2026-08-05T07:28:32Z",
 		"runtime": {"mode": "docker"},
@@ -525,7 +528,7 @@ def _write_run(run_dir: Path, log: str, **run_fields: object) -> None:
 		**run_fields,
 	}
 	(run_dir / "result.jsonl").write_text(json.dumps(run_result) + "\n", encoding="utf-8")
-	(run_dir / "case_result.json").write_text(json.dumps({"status": "success"}), encoding="utf-8")
+	(run_dir / "task_result.json").write_text(json.dumps({"status": "success"}), encoding="utf-8")
 
 
 def _exported_record(site_dir: Path) -> dict:
@@ -634,8 +637,8 @@ def test_unknown_agents_get_a_raw_log_view(tmp_path: Path) -> None:
 
 
 def test_export_never_runs_a_converter_named_in_the_run_record(tmp_path: Path) -> None:
-	# run_result.json sits in a directory the agent could write to, so a program it
-	# names must never run on the host.
+	# run_result.json sits in a directory the agent could write to, so a program it names must never
+	# run on the host.
 	ran = tmp_path / "converter-ran"
 	converter = tmp_path / "trace.py"
 	converter.write_text(

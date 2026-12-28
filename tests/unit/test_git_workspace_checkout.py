@@ -1,8 +1,7 @@
 """The git metadata of a workspace checked out from the host's git cache.
 
-The agent can read the checkout's .git directory, so it must not point at the
-cache (whose path names the benchmark), while history, branches and objects
-stay usable by the artifact's own scripts.
+The agent can read the checkout's .git directory, so it must not point at the cache, whose path
+names the benchmark. History, branches and objects stay usable by the artifact's own scripts.
 """
 
 from __future__ import annotations
@@ -13,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from models import GitSource, RuntimeConfig, RuntimeMode, TaskConfig
+from models import GitSource, RunConfig, RuntimeConfig, RuntimeMode
 from runtime.workspace import create_workspace
 from sources import prepare_workspace
 
@@ -27,7 +26,7 @@ def _git(*args: str, cwd: Path) -> str:
 @dataclass(frozen=True)
 class _Project:
 	upstream: Path
-	case_toml: Path
+	task_toml: Path
 	cache_root: Path
 	workspaces: Path
 	first: str
@@ -58,16 +57,16 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Project:
 	_git("commit", "-q", "-am", "two", cwd=upstream)
 	second = _git("rev-parse", "HEAD", cwd=upstream)
 
-	case_dir = tmp_path / "project" / "cases" / "demo"
-	case_dir.mkdir(parents=True)
-	cache_root = tmp_path / "cache" / "aebench" / "git"
-	(tmp_path / "project" / "aebench.toml").write_text(
+	task_dir = tmp_path / "project" / "aebench" / "demo"
+	task_dir.mkdir(parents=True)
+	cache_root = tmp_path / "cache" / "cupola" / "git"
+	(tmp_path / "project" / "cupola.toml").write_text(
 		f'[cache.git]\nroot = "{cache_root}"\n', encoding="utf-8"
 	)
-	(case_dir / "case.toml").write_text('id = "demo"\n', encoding="utf-8")
+	(task_dir / "task.toml").write_text('id = "demo"\n', encoding="utf-8")
 	return _Project(
 		upstream=upstream,
-		case_toml=case_dir / "case.toml",
+		task_toml=task_dir / "task.toml",
 		cache_root=cache_root,
 		workspaces=tmp_path / "workspaces",
 		first=first,
@@ -76,12 +75,12 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Project:
 
 
 def _checkout(project: _Project, ref: str | None) -> Path:
-	task = TaskConfig(
+	task = RunConfig(
 		id="demo",
 		source=GitSource(url=str(project.upstream), ref=ref),
 		runtime=RuntimeConfig(mode=RuntimeMode.DOCKER),
 	)
-	return prepare_workspace(task, project.case_toml, project.workspaces)
+	return prepare_workspace(task, project.task_toml, project.workspaces)
 
 
 def _files_mentioning(git_dir: Path, needle: bytes) -> list[str]:
@@ -157,13 +156,13 @@ def test_origin_keeps_no_credentials_from_the_upstream_url(
 	(tmp_path / "home" / ".gitconfig").write_text(
 		f'[url "{project.upstream}"]\n\tinsteadOf = {url}\n', encoding="utf-8"
 	)
-	task = TaskConfig(
+	task = RunConfig(
 		id="demo",
 		source=GitSource(url=url),
 		runtime=RuntimeConfig(mode=RuntimeMode.DOCKER),
 	)
 
-	checkout = prepare_workspace(task, project.case_toml, project.workspaces)
+	checkout = prepare_workspace(task, project.task_toml, project.workspaces)
 
 	assert _git("config", "--get", "remote.origin.url", cwd=checkout) == (
 		"https://example.com/demo.git"
@@ -172,8 +171,8 @@ def test_origin_keeps_no_credentials_from_the_upstream_url(
 
 
 def test_the_checkout_is_the_workspace_itself(project: _Project) -> None:
-	"""The workspace directory may be a btrfs subvolume, so it is filled, not replaced."""
-	task = TaskConfig(
+	"""The workspace directory may be a btrfs subvolume, so it is filled in place and never replaced."""
+	task = RunConfig(
 		id="demo",
 		source=GitSource(url=str(project.upstream)),
 		runtime=RuntimeConfig(mode=RuntimeMode.DOCKER),
@@ -181,7 +180,7 @@ def test_the_checkout_is_the_workspace_itself(project: _Project) -> None:
 	workspace = create_workspace(task, project.workspaces)
 	inode = workspace.stat().st_ino
 
-	checkout = prepare_workspace(task, project.case_toml, workspace)
+	checkout = prepare_workspace(task, project.task_toml, workspace)
 
 	assert checkout == workspace and workspace.name == "upstream"
 	assert workspace.stat().st_ino == inode

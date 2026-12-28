@@ -3,9 +3,9 @@
 
 const params = new URLSearchParams(window.location.search);
 const RUN_ID = params.get('id');
-const CATALOG = window.AEBENCH_TraceCatalog;
-const { prettyAgent, prettyCase, prettyHarness, prettyModel } = CATALOG;
-const DATA_BASE = (typeof window !== 'undefined' && window.AEBENCH_TRACE_DATA_BASE) || './data/';
+const CATALOG = window.CUPOLA_TraceCatalog;
+const { prettyAgent, prettyTask, prettyHarness, prettyModel } = CATALOG;
+const DATA_BASE = (typeof window !== 'undefined' && window.CUPOLA_TRACE_DATA_BASE) || './data/';
 
 const els = {
   topbarMeta: document.getElementById('topbar-meta'),
@@ -29,7 +29,7 @@ const els = {
   summaryDetailsToggle: document.getElementById('summary-details-toggle'),
   linkRaw: document.getElementById('link-raw'),
 
-  oracleBrief: document.getElementById('oracle-brief'),
+  oracleGoal: document.getElementById('oracle-goal'),
 
   trace: document.getElementById('trace'),
   oracle: document.getElementById('oracle'),
@@ -192,7 +192,7 @@ function renderSummary() {
   const s = RECORD.summary;
   const ix = RECORD.index_row;
 
-  els.summaryTitle.textContent = prettyCase(m.case_id);
+  els.summaryTitle.textContent = prettyTask(m.case_id);
   const subBits = [];
   if (m.model) subBits.push(prettyModel(m.model));
   els.summarySub.textContent = subBits.join(' · ');
@@ -242,7 +242,7 @@ function renderSummary() {
   els.summaryStats.innerHTML = stats.map(([k, v]) =>
     `<dt>${k}</dt><dd>${v}</dd>`).join('');
 
-  const rawBase = (typeof window !== 'undefined' && window.AEBENCH_TRACE_RAW_BASE) || null;
+  const rawBase = (typeof window !== 'undefined' && window.CUPOLA_TRACE_RAW_BASE) || null;
   const externalIcon = `<svg class="btn-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>`;
   const downloadIcon = `<svg class="btn-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`;
   if (rawBase && m.prompt_profile && m.case_id) {
@@ -1062,7 +1062,7 @@ function renderMiniTokens() {
 
 
 function renderOracle() {
-  renderOracleBrief();
+  renderOracleGoal();
   const phases = RECORD.oracle?.phases || [];
   if (!phases.length) {
     els.oracle.innerHTML = '<p class="muted">No oracle result is available for this run.</p>';
@@ -1071,14 +1071,14 @@ function renderOracle() {
   els.oracle.innerHTML = `<div class="oracle-phase-list">${phases.map(oraclePhaseHtml).join('')}</div>`;
 }
 
-function renderOracleBrief() {
-  const brief = RECORD.case_brief || {};
+function renderOracleGoal() {
+  const goal = RECORD.goal || {};
   const rows = [
-    ['Core claim', brief.core_claim],
-    ['Acceptable evidence', brief.acceptable_evidence],
-    ['Expected variation', brief.allowed_tolerance],
+    ['Claim', goal.claim],
+    ['Expected outputs', goal.outputs],
+    ['Expected variation', goal.variation],
   ].filter(([, value]) => value);
-  els.oracleBrief.innerHTML = `<div class="case-brief-card">${rows.map(([label, value]) =>
+  els.oracleGoal.innerHTML = `<div class="task-goal-card">${rows.map(([label, value]) =>
     `<div><span>${escapeHtml(label)}</span><p>${escapeHtml(value)}</p></div>`).join('')}</div>`;
 }
 
@@ -1139,7 +1139,7 @@ function scrollSectionBelowTabs(element) {
   window.scrollTo({ top: Math.max(0, top), behavior: 'auto' });
 }
 
-window.addEventListener('aebench:themechange', () => {
+window.addEventListener('cupola:themechange', () => {
   if (!RECORD || typeof Chart === 'undefined' || !(RECORD.system_monitor || []).length) return;
   setChartDefaults();
   const defs = getMetricDefs();

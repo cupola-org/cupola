@@ -684,9 +684,9 @@ code { font: inherit; background: var(--bg-tertiary); padding: 1px 5px; border-r
 .oracle-phase-card.success .oracle-phase-icon { color: var(--success); border-color: var(--success); }
 .oracle-phase-card.failure .oracle-phase-icon { color: var(--danger); border-color: var(--danger); }
 .oracle-phase-card p { margin: 0.45rem 0 0 1.8rem; color: var(--text-secondary); font-size: 0.75rem; }
-.case-brief-card { display: grid; gap: 1rem; margin-bottom: 1rem; padding: 1rem; border: 1px solid var(--border-color); border-radius: 0.5rem; background: var(--bg-secondary); }
-.case-brief-card span { color: var(--text-secondary); font-size: 0.72rem; text-transform: uppercase; }
-.case-brief-card p { margin-top: 0.3rem; line-height: 1.55; }
+.task-goal-card { display: grid; gap: 1rem; margin-bottom: 1rem; padding: 1rem; border: 1px solid var(--border-color); border-radius: 0.5rem; background: var(--bg-secondary); }
+.task-goal-card span { color: var(--text-secondary); font-size: 0.72rem; text-transform: uppercase; }
+.task-goal-card p { margin-top: 0.3rem; line-height: 1.55; }
 
 .score-bar {
   height: 4px;
@@ -1533,7 +1533,7 @@ code { font: inherit; background: var(--bg-tertiary); padding: 1px 5px; border-r
 }
 
 
-.runtable .col-case    { width: auto; }
+.runtable .col-task    { width: auto; }
 .runtable .col-agent   { width: 1%; min-width: 11rem; }
 .runtable .col-score     { width: 14rem; }
 .runtable .col-num     { width: 1%; text-align: right; font-variant-numeric: tabular-nums; }
@@ -1547,7 +1547,7 @@ code { font: inherit; background: var(--bg-tertiary); padding: 1px 5px; border-r
   }
   .runtable .col-num,
   .runtable .col-verdict { display: none; }
-  .runtable .col-case { width: 40%; }
+  .runtable .col-task { width: 40%; }
   .runtable .col-agent { width: 38%; min-width: 0; white-space: normal; }
   .runtable .col-score { width: 22%; }
   .runtable th, .runtable td { padding: 0.5rem 0.6rem; }
@@ -1558,12 +1558,12 @@ code { font: inherit; background: var(--bg-tertiary); padding: 1px 5px; border-r
 @media (max-width: 480px) {
   .runtable-scroll { overflow-x: hidden; }
   .runtable th, .runtable td { padding: 0.45rem 0.5rem; }
-  .runtable .col-case { white-space: normal; }
+  .runtable .col-task { white-space: normal; }
 }
 
 
-.case-cell { display: flex; flex-direction: column; gap: 0.15rem; line-height: 1.3; }
-.case-primary {
+.task-cell { display: flex; flex-direction: column; gap: 0.15rem; line-height: 1.3; }
+.task-primary {
   color: var(--text-primary);
   font-weight: 600;
   font-size: 0.92rem;
@@ -1571,7 +1571,7 @@ code { font: inherit; background: var(--bg-tertiary); padding: 1px 5px; border-r
 }
 .run-primary-link { color: inherit; text-decoration: none; }
 .run-primary-link:hover { color: var(--accent-text); text-decoration: underline; }
-.case-secondary {
+.task-secondary {
   color: var(--text-secondary);
   font-size: 0.74rem;
   display: flex;
