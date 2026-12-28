@@ -17,6 +17,7 @@ import pytest
 from models import WorkdirSnapshotsInfo
 from runtime.agent_runner import TOOL_HOOK_SETTINGS
 from runtime.agents import AgentConfig, AgentDefinition, ToolHookFormat
+from runtime.changes import write_tracked_files
 from runtime.monitors.cush import broker as broker_script
 from runtime.monitors.cush import monitor as shell_monitor
 from runtime.monitors.cush import recorder
@@ -31,7 +32,6 @@ from runtime.monitors.cush.recorder import (
 	install_cush,
 	verify_monitoring,
 )
-from runtime.workspace_capture import write_tracked_files
 
 if sys.version_info >= (3, 11):
 	import tomllib

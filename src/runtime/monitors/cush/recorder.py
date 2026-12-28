@@ -24,7 +24,7 @@ from pathlib import Path
 from models import WorkdirSnapshotsInfo
 
 from ...backend import BenchRuntime
-from ...workspace_capture import write_tracked_files
+from ...changes import write_tracked_files
 
 logger = logging.getLogger(__name__)
 

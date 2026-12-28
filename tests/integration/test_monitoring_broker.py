@@ -21,8 +21,8 @@ from types import ModuleType
 
 import pytest
 
+from runtime.changes import write_tracked_files
 from runtime.monitors.cush.recorder import BROKER_SCRIPT, BrokerProcess
-from runtime.workspace_capture import write_tracked_files
 
 pytestmark = pytest.mark.sanity
 

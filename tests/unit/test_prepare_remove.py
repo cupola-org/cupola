@@ -25,11 +25,7 @@ from models import (
 	RuntimeMode,
 	TaskManifest,
 )
-from runtime.monitors.workspace.monitor import WorkspaceMonitor
-from runtime.reporting import write_run_report
-from runtime.task_runner import _TaskRunner
-from runtime.workspace import remove_prepared_paths
-from runtime.workspace_capture import (
+from runtime.changes import (
 	FINAL_FILES_BASENAME,
 	TRACKED_FILES_BASENAME,
 	TRACKED_FILES_DIFF_BASENAME,
@@ -37,6 +33,10 @@ from runtime.workspace_capture import (
 	check_tracked_files,
 	write_tracked_files,
 )
+from runtime.monitors.workspace.monitor import WorkspaceMonitor
+from runtime.reporting import write_run_report
+from runtime.task_runner import _TaskRunner
+from runtime.workspace import remove_prepared_paths
 
 
 def _git(repo: Path, *args: str) -> None:

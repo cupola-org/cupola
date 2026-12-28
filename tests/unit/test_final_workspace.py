@@ -13,15 +13,15 @@ from pathlib import Path
 import pytest
 
 from models import CommandMonitorInfo
-from runtime import workspace_capture
-from runtime.monitors.cush.recorder import TRACE_META_BASENAME, write_trace_meta
-from runtime.monitors.workspace import monitor as workspace_monitor
-from runtime.workspace_capture import (
+from runtime import changes
+from runtime.changes import (
 	FINAL_DIFF_BASENAME,
 	FINAL_FILES_BASENAME,
 	capture_final_workspace,
 	write_tracked_files,
 )
+from runtime.monitors.cush.recorder import TRACE_META_BASENAME, write_trace_meta
+from runtime.monitors.workspace import monitor as workspace_monitor
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -183,7 +183,7 @@ def test_the_repository_config_of_the_agent_runs_nothing(tmp_path: Path) -> None
 def test_an_over_cap_file_is_listed_but_left_out_of_the_diff(
 	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-	monkeypatch.setattr(workspace_capture, "MAX_DIFF_FILE_BYTES", 1024)
+	monkeypatch.setattr(changes, "MAX_DIFF_FILE_BYTES", 1024)
 	repo, trace = _workspace(tmp_path)
 	(repo / "data.bin").write_bytes(b"\1" * 4096)
 
@@ -278,8 +278,8 @@ def test_a_directory_that_cannot_be_listed_is_one_entry_and_hides_no_deletion(
 def test_a_large_untracked_directory_is_one_entry(
 	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cap: str, value: int
 ) -> None:
-	monkeypatch.setattr(workspace_capture, cap, value)
-	monkeypatch.setattr(workspace_capture, "MAX_DIFF_FILE_BYTES", 1024)
+	monkeypatch.setattr(changes, cap, value)
+	monkeypatch.setattr(changes, "MAX_DIFF_FILE_BYTES", 1024)
 	repo, trace = _workspace(tmp_path)
 	(repo / "run.sh").write_text("echo faked\n", encoding="utf-8")
 	(repo / "results").mkdir()
@@ -352,10 +352,10 @@ def test_files_and_directories_that_swapped_places_show_in_the_diff(tmp_path: Pa
 
 
 def test_the_git_timeout_grows_with_the_staged_files_up_to_a_cap() -> None:
-	scaled = workspace_capture._scaled_timeout
-	assert scaled(0, 0) == workspace_capture._GIT_TIMEOUT_SECONDS
+	scaled = changes._scaled_timeout
+	assert scaled(0, 0) == changes._GIT_TIMEOUT_SECONDS
 	assert scaled(0, 0) < scaled(100_000, 0) < scaled(100_000, 2**30)
-	assert scaled(10**7, 2**40) == workspace_capture._MAX_GIT_TIMEOUT_SECONDS
+	assert scaled(10**7, 2**40) == changes._MAX_GIT_TIMEOUT_SECONDS
 
 
 def test_secret_files_are_left_out_and_secret_values_redacted(tmp_path: Path) -> None:
@@ -400,7 +400,7 @@ def test_a_failed_diff_keeps_the_archive_and_records_the_error(
 	def fail(*_: object) -> None:
 		raise RuntimeError("git add failed: fatal: sk-live-0123456789")
 
-	monkeypatch.setattr(workspace_capture, "_write_final_diff", fail)
+	monkeypatch.setattr(changes, "_write_final_diff", fail)
 
 	info = capture_final_workspace(repo, trace, {"KEY": "sk-live-0123456789"})
 
@@ -420,17 +420,17 @@ def test_a_failed_archive_keeps_the_diff_and_records_the_error(
 	(repo / "run.sh").write_text("echo faked\n", encoding="utf-8")
 
 	def fail(workspace: Path, trace_dir: Path) -> Path:
-		(trace_dir / workspace_capture.FINAL_WORKSPACE_BASENAME).write_bytes(b"partial")
+		(trace_dir / changes.FINAL_WORKSPACE_BASENAME).write_bytes(b"partial")
 		raise OSError("disk full")
 
-	monkeypatch.setattr(workspace_capture, "_archive_workspace", fail)
+	monkeypatch.setattr(changes, "_archive_workspace", fail)
 
 	info = capture_final_workspace(repo, trace)
 
 	assert info is not None
 	assert info.error == "archive failed: disk full"
 	assert info.workspace_path is None
-	assert not (trace / workspace_capture.FINAL_WORKSPACE_BASENAME).exists()
+	assert not (trace / changes.FINAL_WORKSPACE_BASENAME).exists()
 	assert set(_entries(trace)) == {"run.sh"}
 	assert "echo faked" in (trace / FINAL_DIFF_BASENAME).read_text(encoding="utf-8")
 
@@ -595,7 +595,7 @@ def test_a_nested_clone_is_one_added_entry(tmp_path: Path) -> None:
 def test_edits_inside_a_submodule_at_its_baseline_commit_are_listed(
 	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-	monkeypatch.setattr(workspace_capture, "MAX_NESTED_CHANGED_PATHS", 2)
+	monkeypatch.setattr(changes, "MAX_NESTED_CHANGED_PATHS", 2)
 	repo, trace, source = _repo_with_submodule(tmp_path)
 	_init_submodules(repo)
 	submodule = repo / "data" / "dataset"
@@ -721,7 +721,7 @@ def test_an_untouched_submodule_of_a_nested_repository_adds_no_changes(tmp_path:
 def test_a_nested_repository_too_deep_to_check_says_so(
 	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-	monkeypatch.setattr(workspace_capture, "MAX_NESTED_DEPTH", 1)
+	monkeypatch.setattr(changes, "MAX_NESTED_DEPTH", 1)
 	repo, trace, clone = _clone_with_submodule(tmp_path)
 	(clone / "sub" / "x.c").write_text("int faked;\n", encoding="utf-8")
 
