@@ -7,7 +7,12 @@ A run directory holds runner_output.log, as Cupola writes it. The trace is read 
 trajectory_view, so the traces of Claude Code, Codex, DSH (DeepSeek) and ZCode (GLM) all work.
 Every number is counted from the trace's steps, since each agent reports its own numbers in its
 own way. Claude Code's turns count more than its model replies, Codex's turns are its messages to
-the user, and DSH's are the user's prompts.
+the user, and DSH's are the user's prompts. The model replies of Claude Code, DSH and ZCode are
+counted from the reply ids in their traces. A Codex trace has none, so its replies are counted
+from the order of its steps, which can be off by a few.
+
+Each row starts with the agent, the run and the task. The run is the time the run started, as in
+the name of a run directory that Cupola writes.
 
 Each comma in a value, such as one in a run path, prints as a semicolon, so no cell holds a comma
 and the output needs no CSV quoting. A missing value prints as a dash.
@@ -17,6 +22,7 @@ import argparse
 import json
 import sys
 from collections import Counter
+from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "trajectory-view"))
@@ -48,20 +54,6 @@ TOOL_NAMES_BY_TYPE = {
 	),
 	"search": ("grep", "glob", "ls", "list_dir", "search", "find"),
 	"web": ("websearch", "webfetch", "web_search", "web_fetch", "fetch", "webreader"),
-	"plan": ("todowrite", "todo_write", "update_plan", "todo", "taskcreate", "taskupdate"),
-	# Tools that start, read, wait on or stop a command running in the background.
-	"background": (
-		"bashoutput",
-		"killshell",
-		"taskoutput",
-		"taskstop",
-		"monitor",
-		"schedulewakeup",
-		"job_output",
-		"job_list",
-		"job_kill",
-	),
-	"subagent": ("task", "agent"),
 }
 TOOL_TYPE_OF_NAME = {
 	name: tool_type for tool_type, names in TOOL_NAMES_BY_TYPE.items() for name in names
@@ -100,7 +92,7 @@ def result_line(step):
 
 
 def model_replies(steps):
-	"""Returns the number of model replies in the steps, and how they were counted.
+	"""Returns the number of model replies in the steps.
 
 	A reply is the text, thinking and tool calls the model writes before it reads a tool result.
 	When every model step has a reply id, the replies are the distinct ids. Codex gives no id, so
@@ -112,7 +104,7 @@ def model_replies(steps):
 	model_steps = [step for step in steps if step["type"] in MODEL_STEPS]
 	ids = [reply_id(step) for step in model_steps]
 	if model_steps and all(ids):
-		return len(set(ids)), "reply ids"
+		return len(set(ids))
 	replies, previous_type, last_result_line = 0, None, None
 	for step in model_steps:
 		after_call = previous_type == "call"
@@ -131,34 +123,56 @@ def model_replies(steps):
 		if step["type"] == "call" and result_line(step) is not None:
 			last_result_line = max(last_result_line or 0, result_line(step))
 		previous_type = step["type"]
-	return replies, "step order"
+	return replies
 
 
-def recorded_task(run_dir):
-	"""Returns the task id that the run recorded in result.jsonl or run_metadata.json, or None."""
+def last_json_row(path):
+	"""Returns the last row of a JSON lines file as a dict, or an empty dict."""
 	try:
-		rows = (run_dir / "result.jsonl").read_text(encoding="utf-8").splitlines()
-		task = json.loads(rows[-1]).get("id") if rows else None
-		if not task:
-			metadata = json.loads((run_dir / "run_metadata.json").read_text(encoding="utf-8"))
-			task = metadata.get("task") or metadata.get("case")
-	except (OSError, ValueError, AttributeError):
+		rows = path.read_text(encoding="utf-8").splitlines()
+		row = json.loads(rows[-1]) if rows else {}
+	except (OSError, ValueError):
+		return {}
+	return row if isinstance(row, dict) else {}
+
+
+def json_file(path):
+	"""Returns a JSON file's object as a dict, or an empty dict."""
+	try:
+		value = json.loads(path.read_text(encoding="utf-8"))
+	except (OSError, ValueError):
+		return {}
+	return value if isinstance(value, dict) else {}
+
+
+def start_time(value):
+	"""Returns a recorded start time as 2026-12-22_18-13-51, or None."""
+	try:
+		started = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+	except ValueError:
 		return None
-	return task if isinstance(task, str) and task else None
+	return started.strftime("%Y-%m-%d_%H-%M-%S")
 
 
 def run_labels(run_dir, trace_format):
-	"""Returns the task, agent and run of a run directory.
+	"""Returns the agent, run and task of a run directory.
 
-	In the trajectories repository a run is <task>/<agent>/<number>/run, so the run is its number.
-	A run directory that Cupola wrote is <task>/<start time>, so the run is its start time.
+	The run is the start time that the run recorded. Without one, it is the name of the directory,
+	which in the trajectories repository is <task>/<agent>/<number>/run.
 	"""
 	run_dir = run_dir.resolve()
+	result = last_json_row(run_dir / "result.jsonl")
+	metadata = json_file(run_dir / "run_metadata.json")
 	in_trajectories_repo = run_dir.name == "run"
-	run = run_dir.parent.name if in_trajectories_repo else run_dir.name
-	task_in_path = run_dir.parents[2].name if in_trajectories_repo else run_dir.parent.name
-	agent = AGENT_OF_TRACE_FORMAT.get(trace_format, trace_format)
-	return {"task": recorded_task(run_dir) or task_in_path, "agent": agent, "run": run}
+	run = start_time(metadata.get("started_at") or result.get("started_at"))
+	run = run or (run_dir.parent.name if in_trajectories_repo else run_dir.name)
+	task = result.get("id") or metadata.get("task") or metadata.get("case")
+	task = task or (run_dir.parents[2].name if in_trajectories_repo else run_dir.parent.name)
+	return {
+		"agent": AGENT_OF_TRACE_FORMAT.get(trace_format, trace_format),
+		"run": run,
+		"task": task,
+	}
 
 
 def run_stats(run_dir):
@@ -166,14 +180,11 @@ def run_stats(run_dir):
 	fmt, steps = trace_of(run_dir)
 	calls = [step for step in steps if step["type"] == "call"]
 	calls_per_type = Counter(tool_type(step["tool"]) for step in calls)
-	replies, replies_counted_by = model_replies(steps)
 	return {
 		**run_labels(run_dir, fmt),
-		"model_replies": replies,
-		"replies_counted_by": replies_counted_by,
+		"model_replies": model_replies(steps),
 		"tool_calls": len(calls),
 		**{f"calls_{tool_type}": calls_per_type[tool_type] for tool_type in TOOL_TYPES},
-		"tools_by_name": dict(Counter(str(step["tool"]) for step in calls).most_common()),
 	}
 
 
@@ -190,12 +201,10 @@ def run_dir_of(path):
 def csv_cell(value):
 	"""Returns a value as one CSV cell, with each comma in it replaced by a semicolon.
 
-	A missing value is a dash, and the calls per tool name read as Bash:12;Read:3.
+	A missing value is a dash.
 	"""
 	if value is None:
 		return "-"
-	if isinstance(value, dict):
-		value = ";".join(f"{name}:{count}" for name, count in value.items())
 	return str(value).replace(",", ";")
 
 
