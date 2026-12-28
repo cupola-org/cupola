@@ -178,3 +178,104 @@ def test_a_comma_in_the_path_or_a_value_never_reaches_a_cell(tmp_path, stats):
 def test_a_missing_path_is_a_one_line_error(tmp_path):
 	with pytest.raises(SystemExit, match="no run directory"):
 		results_stats.main([str(tmp_path / "nothing")])
+
+
+# Old AEBench runs, which results_stats reads through legacy.py with --legacy.
+
+LEGACY_RESULT = {
+	"id": "asplos24_gaia",
+	"status": "success",
+	"started_at": "2026-10-03T22:06:10.157803Z",
+	"agent_kind": "claude_non_api",
+	"agent": {"model": "claude-opus-4-8", "exit_code": 0},
+	"error": None,
+}
+LEGACY_ORACLE = {
+	"status": "error",
+	"score": 2,
+	"phases": [
+		{"phase": "env_setup", "status": "error", "summary": "one or more checks failed"},
+		{"phase": "artifact_build", "status": "error", "summary": "one or more checks failed"},
+		{"phase": "benchmark_prep", "status": "success", "summary": "all checks passed"},
+		{"phase": "experiment_runs", "status": "success", "summary": "all checks passed"},
+	],
+}
+FAILED_CHECK_LINES = [
+	"ERROR:oracle.env_setup:[env_setup] dotnet_version: FAILED: 'dotnet' was not found on PATH",
+	"ERROR:oracle.artifact_build:[artifact_build] dafny_smoke: FAILED: command failed (rc=1)",
+	"ERROR:oracle.env_setup:[env_setup] python3: FAILED: 'python3' was not found on PATH",
+]
+RUN_META = """case=asplos24_gaia
+run=2
+started_utc=2026-10-03T22:06:08Z
+aebench_commit=38008ade283037737e33b4e4c15c417e2f898b86
+aebench_dirty=1
+agent=claude_non_api
+model=claude-opus-4-8
+"""
+
+
+def write_legacy_run(run_dir, result=LEGACY_RESULT):
+	"""Writes the records that every AEBench run has into run_dir."""
+	run_dir.mkdir(parents=True)
+	(run_dir / "result.jsonl").write_text(json.dumps(result) + "\n")
+	write_json(run_dir / "oracle_result.json", LEGACY_ORACLE)
+	write_json(run_dir / "case_result.json", {"id": result["id"], "oracle_result": LEGACY_ORACLE})
+	write_json(run_dir.parent / "monitor" / "tracked_files_diff.json", DIFF)
+	return run_dir
+
+
+def test_a_legacy_run_with_run_meta_reads_its_commit_and_failed_checks(tmp_path, stats):
+	run = write_legacy_run(tmp_path / "asplos24_gaia" / "claude" / "2" / "run")
+	(run / "run_meta.txt").write_text(RUN_META)
+	write_json(run / "record.json", {"oracle": {"failed_checks": FAILED_CHECK_LINES}})
+	labels = "claude,2026-10-03_22-06-10,asplos24_gaia,claude-opus-4-8"
+	assert stats("--legacy", run)[1] == (
+		f"{labels},38008ade+,success,-,2,failed,failed,passed,passed,"
+		"dotnet_version;python3;dafny_smoke,2,1,0"
+	)
+	assert stats(run)[1] == f"{labels},-,success,-,2,failed,failed,passed,passed,-,2,1,0"
+
+
+def test_a_legacy_run_with_metadata_json_reads_its_agent_model_and_commit(tmp_path, stats):
+	result = {**LEGACY_RESULT, "agent_kind": None, "agent": {}}
+	run = write_legacy_run(tmp_path / "asplos24_gaia" / "codex" / "1" / "run", result=result)
+	write_json(
+		run / "metadata.json",
+		{
+			"agent": "codex_non_api",
+			"model": "gpt-6-sol",
+			"case_id": "asplos24_gaia",
+			"aebench_commit": "a5d6c6e14b2c",
+		},
+	)
+	assert stats("--legacy", run)[1].startswith(
+		"codex,2026-10-03_22-06-10,asplos24_gaia,gpt-6-sol,a5d6c6e1,"
+	)
+	assert stats(run)[1].startswith("codex,2026-10-03_22-06-10,asplos24_gaia,-,-,")
+
+
+def test_a_legacy_run_with_only_run_meta_does_not_crash(tmp_path, stats):
+	run = tmp_path / "asplos24_gaia" / "claude" / "3" / "run"
+	run.mkdir(parents=True)
+	(run / "run_meta.txt").write_text(RUN_META.replace("aebench_dirty=1", "aebench_dirty=0"))
+	assert (
+		stats("--legacy", run)[1]
+		== "claude,3,asplos24_gaia,claude-opus-4-8,38008ade,-,-,-,-,-,-,-,-,-,-,-"
+	)
+	assert stats(run)[1] == "claude,3,asplos24_gaia,-,-,-,-,-,-,-,-,-,-,-,-,-"
+
+
+def test_a_legacy_run_from_a_jj_change_is_the_commit_below_it_modified(tmp_path, stats):
+	run = tmp_path / "asplos24_crocus" / "claude" / "1" / "run"
+	run.mkdir(parents=True)
+	jj_meta = "case=asplos24_crocus\naebench_main=bb18fb5a548e\njj_change=lwuusnquorum 9c246181cfd7 crocus\n"
+	(run / "run_meta.txt").write_text(jj_meta)
+	assert stats("--legacy", run)[1].startswith("claude,1,asplos24_crocus,-,bb18fb5a+,")
+
+
+def test_a_cupola_run_reads_the_same_with_legacy(tmp_path, stats):
+	run = write_run(tmp_path / "eurosys25_wali" / "claude" / "1" / "run")
+	(run / "run_meta.txt").write_text(RUN_META)
+	write_json(run / "record.json", {"oracle": {"failed_checks": FAILED_CHECK_LINES}})
+	assert stats("--legacy", run) == stats(run)

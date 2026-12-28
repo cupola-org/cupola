@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Prints the outcome of each run as CSV, one row per run.
 
-	uv run python tools/results-stats/results_stats.py RUN_DIR [RUN_DIR ...]
+	uv run python tools/results-stats/results_stats.py [--legacy] RUN_DIR [RUN_DIR ...]
 
 A run directory holds the records Cupola writes for a run, such as result.jsonl, run_metadata.json
 and oracle_result.json. The trace in runner_output.log is left to trajectory_stats.
+
+With --legacy, the runs of the old AEBench framework are read through legacy.py.
 
 Each row starts with the agent, the run and the task, as trajectory_stats prints them, so the rows of
 the two tools can be joined. Then come the model, the Cupola commit that ran, with a plus sign when
@@ -229,9 +231,15 @@ def main(argv=None):
 	parser.add_argument(
 		"runs", nargs="+", help="run directories, or the directories that hold run/"
 	)
+	parser.add_argument("--legacy", action="store_true", help="also read old AEBench runs")
 	args = parser.parse_args(argv)
+	records_of = run_records
+	if args.legacy:
+		import legacy
+
+		records_of = legacy.records
 	run_dirs = [run_dir_of(path) for path in args.runs]
-	rows = [run_row(run_dir, run_records(run_dir)) for run_dir in run_dirs]
+	rows = [run_row(run_dir, records_of(run_dir)) for run_dir in run_dirs]
 	print("\n".join(csv_lines(rows)))
 
 
