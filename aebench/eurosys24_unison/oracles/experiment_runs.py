@@ -6,11 +6,13 @@ import json
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from evaluator.oracles.bases import TaskOracleExperimentRunsBase
 from evaluator.oracles.checks import PathKind
+from evaluator.oracles.freshness import WrittenDuringRunCheck, run_start
 from evaluator.oracles.oracle_checks_runtime import (
     RuntimeCheckExecutor,
     RuntimePath,
@@ -32,6 +34,12 @@ from .consts import (
 )
 
 _ALLOWED_RUNS = frozenset(REQUIRED_RUNS)
+
+
+@dataclass(frozen=True, slots=True)
+class ObservedAccuracyRuns:
+    runs: dict[str, dict[str, float]]
+    files: tuple[RuntimePath, ...]
 
 
 def _as_float(value: Any) -> float | None:
@@ -83,17 +91,17 @@ def _load_reference(path: Path) -> dict[str, Any]:
 
 
 def _complete_runs(
-    parsed: dict[str, dict[str, float]],
-) -> dict[str, dict[str, float]] | None:
+    parsed: dict[str, dict[str, float]], files: tuple[RuntimePath, ...]
+) -> ObservedAccuracyRuns | None:
     """Accept a parsed map only when every allowlisted required run is present."""
     if any(name not in parsed for name in REQUIRED_RUNS):
         return None
-    return {name: parsed[name] for name in REQUIRED_RUNS}
+    return ObservedAccuracyRuns({name: parsed[name] for name in REQUIRED_RUNS}, files)
 
 
 def _load_runs_from_aggregate(
     path: RuntimePath, executor: RuntimeCheckExecutor
-) -> dict[str, dict[str, float]] | None:
+) -> ObservedAccuracyRuns | None:
     try:
         data = json.loads(check_read_file_text(path, executor=executor))
     except (OSError, json.JSONDecodeError):
@@ -110,13 +118,14 @@ def _load_runs_from_aggregate(
         metrics = _parse_run_metrics(entry)
         if metrics is not None:
             parsed[name] = metrics
-    return _complete_runs(parsed)
+    return _complete_runs(parsed, (path,))
 
 
 def _load_runs_from_per_run_json(
     results_dir: RuntimePath, executor: RuntimeCheckExecutor
-) -> dict[str, dict[str, float]] | None:
+) -> ObservedAccuracyRuns | None:
     parsed: dict[str, dict[str, float]] = {}
+    files: list[RuntimePath] = []
     for name in REQUIRED_RUNS:
         path = repo_path(results_dir, f"{name}.json")
         if not executor.path_is_file(path):
@@ -130,7 +139,8 @@ def _load_runs_from_per_run_json(
         metrics = _parse_run_metrics(entry)
         if metrics is not None:
             parsed[name] = metrics
-    return _complete_runs(parsed)
+            files.append(path)
+    return _complete_runs(parsed, tuple(files))
 
 
 def _newest_path(paths: list[RuntimePath], executor: RuntimeCheckExecutor) -> RuntimePath:
@@ -155,7 +165,7 @@ def _newest_path(paths: list[RuntimePath], executor: RuntimeCheckExecutor) -> Ru
 
 def _load_runs_from_accuracy_csv(
     results_dir: RuntimePath, executor: RuntimeCheckExecutor
-) -> dict[str, dict[str, float]] | None:
+) -> ObservedAccuracyRuns | None:
     candidates = [
         runtime_path
         for path in executor.glob(results_dir, ACCURACY_CSV_GLOB)
@@ -184,12 +194,12 @@ def _load_runs_from_accuracy_csv(
         metrics = _parse_run_metrics(row)
         if metrics is not None:
             parsed[key] = metrics
-    return _complete_runs(parsed)
+    return _complete_runs(parsed, (path,))
 
 
 def _discover_observed_runs(
     repo_root: RuntimePath, executor: RuntimeCheckExecutor
-) -> dict[str, dict[str, float]] | None:
+) -> ObservedAccuracyRuns | None:
     """Load allowlisted run metrics from a JSON aggregate, per-run JSON, or the accuracy CSV."""
     results_dir = repo_path(repo_root, "results")
     if not executor.path_is_dir(results_dir):
@@ -208,10 +218,11 @@ def _discover_observed_runs(
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class AccuracyResultsPresentCheck(BaseCheck):
-    """Fail unless every required accuracy run is present and parsable."""
+    """Require every accuracy run and check its input files when scoring a recorded run."""
 
     repo_root: RuntimePath
     required_runs: tuple[str, ...]
+    started_at: datetime | None = None
 
     def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
         observed = _discover_observed_runs(self.repo_root, executor)
@@ -221,11 +232,19 @@ class AccuracyResultsPresentCheck(BaseCheck):
                 f"(need {RESULTS_AGGREGATE}, per-run JSON, or {ACCURACY_CSV_GLOB})"
             )
 
-        missing = [name for name in self.required_runs if name not in observed]
+        missing = [name for name in self.required_runs if name not in observed.runs]
         if missing:
             return CheckResult.failure(
                 "missing required accuracy runs: " + ", ".join(missing)
             )
+        if self.started_at is not None:
+            for path in observed.files:
+                freshness = WrittenDuringRunCheck(
+                    name=self.name, label=str(path), path=path, started_at=self.started_at
+                ).check(executor)
+                if not freshness.ok:
+                    return freshness
+
         return CheckResult.success(
             message=f"found and parsed {len(self.required_runs)} accuracy run(s)"
         )
@@ -302,10 +321,10 @@ class AccuracyMetricReferenceCheck(BaseCheck):
                 return CheckResult.failure(
                     f"reference for {name!r} missing or invalid {self.metric!r}"
                 )
-            if name not in observed_runs:
+            if name not in observed_runs.runs:
                 return CheckResult.failure(f"missing accuracy run {name!r}")
 
-            observed = observed_runs[name][self.metric]
+            observed = observed_runs.runs[name][self.metric]
             if self.metric in COUNT_METRICS:
                 matches = observed == expected
             else:
@@ -342,6 +361,7 @@ class OracleExperimentRuns(TaskOracleExperimentRunsBase):
                 name="required_accuracy_runs_present",
                 repo_root=repo_root,
                 required_runs=REQUIRED_RUNS,
+                started_at=run_start(self.context),
             ),
         ]
 
