@@ -190,15 +190,28 @@ def test_each_agent_s_tool_names_belong_to_one_tool_type(run_dir):
 	] == ["shell", "shell", "shell", "read", "plan", "background", "other"]
 	row = trajectory_stats.run_stats(run_dir(DSH))
 	assert (row["calls_shell"], row["calls_edit"], row["calls_other"]) == (2, 1, 0)
-	assert row["tools"] == {"bash": 2, "write": 1}
+	assert row["tools_by_name"] == {"bash": 2, "write": 1}
 
 
-def test_the_table_has_one_row_per_run_and_takes_the_directory_above_run(run_dir, capsys):
+def test_the_csv_has_one_row_per_run_and_takes_the_directory_above_run(run_dir, capsys):
 	run = run_dir(CLAUDE)
 	trajectory_stats.main([str(run.parent)])
 	lines = capsys.readouterr().out.splitlines()
-	assert lines[0].startswith("| run | format | model_replies | replies_counted_by | tool_calls |")
-	assert len(lines) == 3 and "| claude_code | 2 | reply ids | 2 |" in lines[2]
+	assert lines[0] == (
+		"run,format,model_replies,replies_counted_by,tool_calls,calls_shell,calls_read,calls_edit,"
+		"calls_search,calls_web,calls_plan,calls_background,calls_subagent,calls_other,tools_by_name"
+	)
+	assert lines[1:] == [f"{run},claude_code,2,reply ids,2,1,1,0,0,0,0,0,0,0,Bash:1;Read:1"]
+
+
+def test_no_cell_holds_a_comma_when_the_run_path_has_one(tmp_path, capsys):
+	run = tmp_path / "a,b" / "run"
+	run.mkdir(parents=True)
+	(run / trajectory_stats.RUNNER_LOG).write_text("\n".join(CLAUDE) + "\n", encoding="utf-8")
+	trajectory_stats.main([str(run)])
+	header, row = capsys.readouterr().out.splitlines()
+	assert len(row.split(",")) == len(header.split(","))
+	assert row.split(",")[0] == str(run).replace(",", ";")
 
 
 def test_a_directory_without_a_trace_is_a_one_line_error(tmp_path):

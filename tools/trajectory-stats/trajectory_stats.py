@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prints statistics of agent trajectories, one row per run.
+"""Prints statistics of agent trajectories as CSV, one row per run.
 
 	uv run python tools/trajectory-stats/trajectory_stats.py RUN_DIR [RUN_DIR ...]
 
@@ -8,6 +8,9 @@ trajectory_view, so the traces of Claude Code, Codex, DSH (DeepSeek) and ZCode (
 Every number is counted from the trace's steps, since each agent reports its own numbers in its
 own way. Claude Code's turns count more than its model replies, Codex's turns are its messages to
 the user, and DSH's are the user's prompts.
+
+Each comma in a value, such as one in a run path, prints as a semicolon, so no cell holds a comma
+and the output needs no CSV quoting. A missing value prints as a dash.
 """
 
 import argparse
@@ -135,8 +138,8 @@ def run_stats(run_dir):
 		"model_replies": replies,
 		"replies_counted_by": replies_counted_by,
 		"tool_calls": len(calls),
-		"tools": dict(Counter(str(step["tool"]) for step in calls).most_common()),
 		**{f"calls_{tool_type}": calls_per_type[tool_type] for tool_type in TOOL_TYPES},
+		"tools_by_name": dict(Counter(str(step["tool"]) for step in calls).most_common()),
 	}
 
 
@@ -150,15 +153,22 @@ def run_dir_of(path):
 	raise SystemExit(f"no {RUNNER_LOG} in {path} or {path / 'run'}")
 
 
-def table(rows):
-	"""Returns the rows as a Markdown table, without the per-tool counts."""
-	columns = [key for key in rows[0] if key != "tools"]
-	lines = ["| " + " | ".join(columns) + " |", "|" + "---|" * len(columns)]
-	for row in rows:
-		lines.append(
-			"| " + " | ".join("-" if row[key] is None else str(row[key]) for key in columns) + " |"
-		)
-	return "\n".join(lines)
+def csv_cell(value):
+	"""Returns a value as one CSV cell, with each comma in it replaced by a semicolon.
+
+	A missing value is a dash, and the calls per tool name read as Bash:12;Read:3.
+	"""
+	if value is None:
+		return "-"
+	if isinstance(value, dict):
+		value = ";".join(f"{name}:{count}" for name, count in value.items())
+	return str(value).replace(",", ";")
+
+
+def csv_lines(rows):
+	"""Returns the rows as CSV lines, a header line and then one line per row."""
+	columns = list(rows[0])
+	return [",".join(columns)] + [",".join(csv_cell(row[key]) for key in columns) for row in rows]
 
 
 def main(argv=None):
@@ -167,7 +177,7 @@ def main(argv=None):
 		"runs", nargs="+", help="run directories, or the directories that hold run/"
 	)
 	args = parser.parse_args(argv)
-	print(table([run_stats(run_dir_of(path)) for path in args.runs]))
+	print("\n".join(csv_lines([run_stats(run_dir_of(path)) for path in args.runs])))
 
 
 if __name__ == "__main__":
