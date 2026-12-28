@@ -14,6 +14,7 @@ and the output needs no CSV quoting. A missing value prints as a dash.
 """
 
 import argparse
+import json
 import sys
 from collections import Counter
 from pathlib import Path
@@ -23,6 +24,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "trajectory-view"))
 import trajectory_view as tv  # noqa: E402
 
 RUNNER_LOG = "runner_output.log"
+# Cupola names a trace by its format, and each format belongs to one agent.
+AGENT_OF_TRACE_FORMAT = {
+	"claude_code": "claude",
+	"codex": "codex",
+	"dsh": "deepseek",
+	"zcode": "zcode",
+}
 MODEL_STEPS = ("call", "text", "thinking")
 # Each agent names its tools in its own way, so each name belongs to one tool type, such as shell
 # for Bash, shell and bash.
@@ -126,6 +134,33 @@ def model_replies(steps):
 	return replies, "step order"
 
 
+def recorded_task(run_dir):
+	"""Returns the task id that the run recorded in result.jsonl or run_metadata.json, or None."""
+	try:
+		rows = (run_dir / "result.jsonl").read_text(encoding="utf-8").splitlines()
+		task = json.loads(rows[-1]).get("id") if rows else None
+		if not task:
+			metadata = json.loads((run_dir / "run_metadata.json").read_text(encoding="utf-8"))
+			task = metadata.get("task") or metadata.get("case")
+	except (OSError, ValueError, AttributeError):
+		return None
+	return task if isinstance(task, str) and task else None
+
+
+def run_labels(run_dir, trace_format):
+	"""Returns the task, agent and run of a run directory.
+
+	In the trajectories repository a run is <task>/<agent>/<number>/run, so the run is its number.
+	A run directory that Cupola wrote is <task>/<start time>, so the run is its start time.
+	"""
+	run_dir = run_dir.resolve()
+	in_trajectories_repo = run_dir.name == "run"
+	run = run_dir.parent.name if in_trajectories_repo else run_dir.name
+	task_in_path = run_dir.parents[2].name if in_trajectories_repo else run_dir.parent.name
+	agent = AGENT_OF_TRACE_FORMAT.get(trace_format, trace_format)
+	return {"task": recorded_task(run_dir) or task_in_path, "agent": agent, "run": run}
+
+
 def run_stats(run_dir):
 	"""Returns the statistics of one run as a dict."""
 	fmt, steps = trace_of(run_dir)
@@ -133,8 +168,7 @@ def run_stats(run_dir):
 	calls_per_type = Counter(tool_type(step["tool"]) for step in calls)
 	replies, replies_counted_by = model_replies(steps)
 	return {
-		"run": str(run_dir),
-		"format": fmt,
+		**run_labels(run_dir, fmt),
 		"model_replies": replies,
 		"replies_counted_by": replies_counted_by,
 		"tool_calls": len(calls),

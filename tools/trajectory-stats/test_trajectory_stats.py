@@ -154,7 +154,7 @@ ZCODE = [
 @pytest.fixture
 def run_dir(tmp_path):
 	def write(lines):
-		run = tmp_path / "1" / "run"
+		run = tmp_path / "asplos25_golf" / "claude" / "1" / "run"
 		run.mkdir(parents=True)
 		(run / trajectory_stats.RUNNER_LOG).write_text("\n".join(lines) + "\n", encoding="utf-8")
 		return run
@@ -163,20 +163,20 @@ def run_dir(tmp_path):
 
 
 @pytest.mark.parametrize(
-	("lines", "trace_format", "replies", "counted_by", "calls"),
+	("lines", "agent", "replies", "counted_by", "calls"),
 	[
-		(CLAUDE, "claude_code", 2, "reply ids", 2),
+		(CLAUDE, "claude", 2, "reply ids", 2),
 		(CODEX, "codex", 3, "step order", 2),
-		(DSH, "dsh", 2, "reply ids", 3),
+		(DSH, "deepseek", 2, "reply ids", 3),
 		(ZCODE, "zcode", 2, "reply ids", 2),
 	],
 )
 def test_model_replies_and_tool_calls_are_counted_from_the_steps(
-	run_dir, lines, trace_format, replies, counted_by, calls
+	run_dir, lines, agent, replies, counted_by, calls
 ):
 	row = trajectory_stats.run_stats(run_dir(lines))
-	assert (row["format"], row["model_replies"], row["replies_counted_by"], row["tool_calls"]) == (
-		trace_format,
+	assert (row["agent"], row["model_replies"], row["replies_counted_by"], row["tool_calls"]) == (
+		agent,
 		replies,
 		counted_by,
 		calls,
@@ -198,10 +198,16 @@ def test_the_csv_has_one_row_per_run_and_takes_the_directory_above_run(run_dir, 
 	trajectory_stats.main([str(run.parent)])
 	lines = capsys.readouterr().out.splitlines()
 	assert lines[0] == (
-		"run,format,model_replies,replies_counted_by,tool_calls,calls_shell,calls_read,calls_edit,"
+		"task,agent,run,model_replies,replies_counted_by,tool_calls,calls_shell,calls_read,calls_edit,"
 		"calls_search,calls_web,calls_plan,calls_background,calls_subagent,calls_other,tools_by_name"
 	)
-	assert lines[1:] == [f"{run},claude_code,2,reply ids,2,1,1,0,0,0,0,0,0,0,Bash:1;Read:1"]
+	assert lines[1:] == ["asplos25_golf,claude,1,2,reply ids,2,1,1,0,0,0,0,0,0,0,Bash:1;Read:1"]
+
+
+def test_the_task_comes_from_the_run_s_records_before_its_path(run_dir):
+	run = run_dir(CLAUDE)
+	(run / "result.jsonl").write_text(json.dumps({"id": "eurosys25_wali"}) + "\n", encoding="utf-8")
+	assert trajectory_stats.run_stats(run)["task"] == "eurosys25_wali"
 
 
 def test_no_cell_holds_a_comma_when_the_run_path_has_one(tmp_path, capsys):
@@ -211,7 +217,7 @@ def test_no_cell_holds_a_comma_when_the_run_path_has_one(tmp_path, capsys):
 	trajectory_stats.main([str(run)])
 	header, row = capsys.readouterr().out.splitlines()
 	assert len(row.split(",")) == len(header.split(","))
-	assert row.split(",")[0] == str(run).replace(",", ";")
+	assert row.split(",")[2] == "a;b"
 
 
 def test_a_directory_without_a_trace_is_a_one_line_error(tmp_path):
