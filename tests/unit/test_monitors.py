@@ -1,5 +1,6 @@
-"""Tests of the interface the case runner drives every monitor through, and of which
-monitors a run's options turn on."""
+"""Tests of the interface the task runner drives every monitor through, and of which monitors a run's
+options turn on.
+"""
 
 from __future__ import annotations
 
@@ -10,11 +11,11 @@ import pytest
 
 from cli import _build_parser, _run_options
 from runtime.agents import AgentConfig, AgentDefinition
-from runtime.case_runner import _CaseRunner
 from runtime.monitors import base
-from runtime.monitors.aeshell.monitor import AeshellMonitor
+from runtime.monitors.cush.monitor import ShellMonitor
 from runtime.monitors.ebpf.monitor import FileEventsMonitor
 from runtime.monitors.workspace.monitor import WorkspaceMonitor
+from runtime.task_runner import _TaskRunner
 from runtime.workspace import SNAPSHOTS_DIRNAME, TOOL_HOOKS_DIRNAME
 
 
@@ -73,18 +74,18 @@ def test_a_monitor_must_define_its_whole_lifecycle() -> None:
 		StartOnly()  # type: ignore[abstract]
 
 
-def _runner(tmp_path: Path, command: str, *flags: str) -> _CaseRunner:
-	"""A runner past workspace setup, with the options the CLI gives `case <command>`."""
-	args = ["case", command, "demo", "--agent", "claude", "--model", "m", *flags]
-	runner = _CaseRunner(
+def _runner(tmp_path: Path, command: str, *flags: str) -> _TaskRunner:
+	"""A runner past workspace setup, with the options the CLI gives task <command>."""
+	args = ["task", command, "demo", "--agent", "claude", "--model", "m", *flags]
+	runner = _TaskRunner(
 		SimpleNamespace(settings=SimpleNamespace(command_socket_root=tmp_path / "sockets")),
 		tmp_path / "demo",
 		options=_run_options(_build_parser().parse_args(args)),
 		save_path=None,
 		on_output_dir=None,
 	)
-	runner.case = SimpleNamespace(id="demo")
-	runner.case_runs_root = tmp_path / "runs"
+	runner.task = SimpleNamespace(id="demo")
+	runner.task_runs_root = tmp_path / "runs"
 	runner.workspace_root = tmp_path / "ae_workspace_demo" / "workspace"
 	runner.workspace = runner.workspace_root / "repo"
 	runner.paths = SimpleNamespace(infra_log_path=tmp_path / "infra.log")
@@ -99,41 +100,43 @@ def test_an_unmonitored_run_has_no_monitors(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(("command", "flags"), [("monitor", ()), ("run", ("--trajectory-audit",))])
-def test_command_monitoring_turns_on_aeshell_then_file_events_then_workspace(
+def test_command_monitoring_turns_on_shell_monitor_then_file_events_then_workspace(
 	tmp_path: Path, command: str, flags: tuple[str, ...]
 ) -> None:
-	aeshell, file_events, workspace = _runner(tmp_path, command, *flags)._select_monitors()
+	shell_monitor, file_events, workspace = _runner(tmp_path, command, *flags)._select_monitors()
 
-	assert isinstance(aeshell, AeshellMonitor) and isinstance(file_events, FileEventsMonitor)
+	assert isinstance(shell_monitor, ShellMonitor) and isinstance(file_events, FileEventsMonitor)
 	assert isinstance(workspace, WorkspaceMonitor)
 	# One monitor directory per run, keyed by a token, shared by all monitors.
-	assert aeshell.trace_dir.parent == (tmp_path / "runs" / "demo" / "monitor").resolve()
-	assert file_events.trace_dir == workspace.trace_dir == aeshell.trace_dir
-	assert workspace.workspace == aeshell.broker.workspace_dir
-	assert aeshell.broker.workspace_dir == tmp_path / "ae_workspace_demo" / "workspace" / "repo"
-	assert aeshell.broker.workdir_snapshots is None
+	assert shell_monitor.trace_dir.parent == (tmp_path / "runs" / "demo" / "monitor").resolve()
+	assert file_events.trace_dir == workspace.trace_dir == shell_monitor.trace_dir
+	assert workspace.workspace == shell_monitor.broker.workspace_dir
+	assert (
+		shell_monitor.broker.workspace_dir == tmp_path / "ae_workspace_demo" / "workspace" / "repo"
+	)
+	assert shell_monitor.broker.workdir_snapshots is None
 	assert file_events.mode == "filtered"
 	assert file_events.build_log == tmp_path / "infra.log"
 
 
 @pytest.mark.parametrize("mode", ["all", "off"])
 def test_the_file_events_mode_reaches_the_file_events_monitor(tmp_path: Path, mode: str) -> None:
-	# With off it records nothing, and reports itself disabled.
-	_aeshell, file_events, _workspace = _runner(
+	# With off it records nothing and reports itself disabled.
+	_shell_monitor, file_events, _workspace = _runner(
 		tmp_path, "monitor", "--file-events", mode
 	)._select_monitors()
 
 	assert isinstance(file_events, FileEventsMonitor) and file_events.mode == mode
 
 
-def test_workdir_snapshots_are_a_feature_of_the_aeshell_monitor(tmp_path: Path) -> None:
+def test_workdir_snapshots_are_a_feature_of_the_shell_monitor(tmp_path: Path) -> None:
 	runner = _runner(tmp_path, "monitor", "--workdir-snapshots", "--socket-dir", "/tmp/s")
-	aeshell, _file_events, _workspace = runner._select_monitors()
+	shell_monitor, _file_events, _workspace = runner._select_monitors()
 
-	assert isinstance(aeshell, AeshellMonitor)
-	target = aeshell.broker.workdir_snapshots
+	assert isinstance(shell_monitor, ShellMonitor)
+	target = shell_monitor.broker.workdir_snapshots
 	assert target is not None and target.subvolume == runner.workspace_root
 	assert target.snapshot_dir == tmp_path / "ae_workspace_demo" / SNAPSHOTS_DIRNAME
-	assert aeshell.tool_hooks_dir == tmp_path / "ae_workspace_demo" / TOOL_HOOKS_DIRNAME
-	assert aeshell.agent is runner.agent_definition
-	assert aeshell.broker._socket_root == Path("/tmp/s")
+	assert shell_monitor.tool_hooks_dir == tmp_path / "ae_workspace_demo" / TOOL_HOOKS_DIRNAME
+	assert shell_monitor.agent is runner.agent_definition
+	assert shell_monitor.broker._socket_root == Path("/tmp/s")

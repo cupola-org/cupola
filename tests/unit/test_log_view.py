@@ -1,11 +1,12 @@
-"""Tests that aebench log prints files, lists directories and formats agent logs."""
+"""Tests that cupola log prints files, lists directories and formats agent logs."""
 
 import json
+import os
 from pathlib import Path
 
 import pytest
 
-from log_view import find_log, show_log
+from log_view import CONSOLE_OUTPUT_ENV, find_log, keep_console_output, recent_runs, show_log
 
 _AGENT_LOG = (
 	'[2026-11-21T09:11:50Z] {"type":"assistant","session_id":"s1","message":{"content":['
@@ -34,7 +35,7 @@ def test_the_agent_format_prints_one_line_per_event(
 	tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
 	(tmp_path / "runner_output.log").write_text(_AGENT_LOG, encoding="utf-8")
-	(tmp_path / "case_result.json").write_text("{}", encoding="utf-8")
+	(tmp_path / "task_result.json").write_text("{}", encoding="utf-8")
 
 	assert show_log(tmp_path / "runner_output.log", fmt="agent") == 0
 
@@ -71,13 +72,13 @@ def test_only_the_last_lines_are_printed_unless_lines_is_zero(
 
 def test_a_bare_name_is_found_in_the_newest_run_or_its_monitor_directory(tmp_path: Path) -> None:
 	runs, monitor = tmp_path / "runs", tmp_path / "monitor"
-	old, new = runs / "case_b" / "2026-01-01_00-00", runs / "case_a" / "2026-02-01_00-00"
+	old, new = runs / "task_b" / "2026-01-01_00-00", runs / "task_a" / "2026-02-01_00-00"
 	for folder in (old, new, monitor):
 		folder.mkdir(parents=True)
 		(folder / "infra.log").write_text("", encoding="utf-8")
 	(monitor / "commands.jsonl").write_text("", encoding="utf-8")
 	trace = {"runtime_result": {"command_monitor": {"trace_path": str(monitor / "commands.jsonl")}}}
-	(new / "case_result.json").write_text(json.dumps(trace), encoding="utf-8")
+	(new / "task_result.json").write_text(json.dumps(trace), encoding="utf-8")
 
 	assert find_log("", runs) == new
 	assert find_log("infra.log", runs) == new / "infra.log"
@@ -87,9 +88,9 @@ def test_a_bare_name_is_found_in_the_newest_run_or_its_monitor_directory(tmp_pat
 
 
 def test_a_live_runs_monitor_files_are_found_from_its_run_metadata(tmp_path: Path) -> None:
-	# A live run has its run metadata but no case_result.json yet.
+	# A live run has its run metadata but no task_result.json yet.
 	runs, monitor = tmp_path / "runs", tmp_path / "monitor"
-	run = runs / "case_a" / "2026-02-01_00-00"
+	run = runs / "task_a" / "2026-02-01_00-00"
 	run.mkdir(parents=True)
 	monitor.mkdir()
 	(monitor / "commands.jsonl").write_text("", encoding="utf-8")
@@ -98,3 +99,47 @@ def test_a_live_runs_monitor_files_are_found_from_its_run_metadata(tmp_path: Pat
 	)
 
 	assert find_log("commands.jsonl", runs) == monitor / "commands.jsonl"
+
+
+def test_recent_runs_lists_the_newest_first_of_every_task_or_of_one(tmp_path: Path) -> None:
+	runs = tmp_path / "runs"
+	names = ["task_a/2026-01-01_00-00", "task_b/2026-02-01_00-00", "task_a/2026-03-01_00-00"]
+	for name in names:
+		(runs / name).mkdir(parents=True)
+	(runs / "task_a" / "monitor").mkdir()
+
+	assert recent_runs(runs) == [runs / names[2], runs / names[1], runs / names[0]]
+	assert recent_runs(runs, "task_a") == [runs / names[2], runs / names[0]]
+	assert recent_runs(runs, limit=1) == [runs / names[2]]
+	assert recent_runs(runs, "task_c") == []
+
+
+def test_a_bare_name_is_found_in_a_given_run(tmp_path: Path) -> None:
+	runs = tmp_path / "runs"
+	old, new = runs / "task_a" / "2026-01-01_00-00", runs / "task_a" / "2026-02-01_00-00"
+	for folder in (old, new):
+		folder.mkdir(parents=True)
+		(folder / "infra.log").write_text("", encoding="utf-8")
+
+	assert find_log("infra.log", runs, old) == old / "infra.log"
+	assert find_log("", runs, old) == old
+
+
+def test_the_consoles_output_file_is_moved_into_the_run_directory(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	run = tmp_path / "run"
+	run.mkdir()
+	keep_console_output(run)
+	assert not list(run.iterdir())
+
+	source = tmp_path / "session.log"
+	source.write_text("Output: run\n")
+	monkeypatch.setenv(CONSOLE_OUTPUT_ENV, str(source))
+	with source.open("a") as still_writing:
+		keep_console_output(run)
+		still_writing.write("later\n")
+	assert (run / "console_output.log").read_text() == "Output: run\nlater\n"
+	assert not source.exists()
+	# Commands the run starts do not move the file again.
+	assert CONSOLE_OUTPUT_ENV not in os.environ

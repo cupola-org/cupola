@@ -1,0 +1,6 @@
+{
+  "tasks_dir": "bundles",
+  "tasks": {
+    "mock_apt_task": { "path": "bundles/mock_apt_task" }
+  }
+}

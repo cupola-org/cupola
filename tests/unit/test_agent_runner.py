@@ -2,34 +2,47 @@ from __future__ import annotations
 
 import os
 import re
+import signal
 import subprocess
+import threading
+import time
 from collections.abc import Mapping
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from identity_names import identifying_names_in
 
 from models import (
 	ArtifactRequirementsConfig,
+	RunConfig,
 	RuntimeConfig,
 	RuntimeMode,
-	TaskConfig,
 )
 from runtime import agent_runner
 from runtime.agent_runner import (
 	_agent_env,
 	_agent_shell_command,
-	_prompt_for_agent,
 	_timeout_command,
 	check_agent_requirements,
 	install_workdir_snapshot_hook,
 	prepare_agent_runtime,
 	prepare_agent_support_dir,
+	prompt_for_agent,
+	read_agent_log,
 	run_agent,
 )
-from runtime.agents import BUILTIN_AGENTS_DIR, AgentConfigError, AgentDefinition, load_agent_dir
-from runtime.backend import DockerRuntime, LocalRuntime
-from runtime.monitors.aeshell.recorder import RUNTIME_SOCKET_DIR
+from runtime.agents import (
+	BUILTIN_AGENTS_DIR,
+	AgentConfigError,
+	AgentDefinition,
+	TraceFormat,
+	load_agent_dir,
+)
+from runtime.backend import DockerRuntime, LocalRuntime, _run_to_file
+from runtime.monitors.cush.recorder import RUNTIME_SOCKET_DIR
+
+from .test_trace_viewer import _CLAUDE_LOG, _CODEX_LOG, _DSH_LOG, _ZCODE_LOG
 
 _PIPELINE = (
 	'bash "$AGENT_SUPPORT_DIR"/support/entry.sh </dev/null 2>&1 | '
@@ -46,6 +59,7 @@ class FakeRuntime:
 		self.env: dict[str, str] = {}
 		self.stdin_text: str | None = None
 		self.installed = set(installed)
+		self.log = '{"type":"result"}\n'
 
 	def resolve_executable(
 		self,
@@ -72,7 +86,7 @@ class FakeRuntime:
 		self.cwd = cwd
 		self.env = dict(env or {})
 		self.stdin_text = stdin_text
-		output_path.write_text('{"type":"result"}\n', encoding="utf-8")
+		output_path.write_text(self.log, encoding="utf-8")
 		return subprocess.CompletedProcess(cmd, 0, "", "")
 
 	def run_process(
@@ -128,12 +142,12 @@ def test_timeout_lookup_reports_runtime_failure(
 
 def test_agent_without_prompt_append_gets_the_prompt_unchanged(tmp_path: Path) -> None:
 	agent = _write_agent(tmp_path / "plain", "true\n")
-	assert _prompt_for_agent(agent, "do the task") == "do the task"
+	assert prompt_for_agent(agent, "do the task") == "do the task"
 
 
 def test_prompt_append_follows_a_blank_line(tmp_path: Path) -> None:
 	agent = _write_agent(tmp_path / "append", "true\n", 'prompt_append = "Be brief."\n')
-	assert _prompt_for_agent(agent, "do the task\n") == "do the task\n\nBe brief."
+	assert prompt_for_agent(agent, "do the task\n") == "do the task\n\nBe brief."
 
 
 def test_docker_agent_runs_as_unprivileged_user() -> None:
@@ -214,7 +228,7 @@ def test_runner_passes_harness_contract_and_saves_output(tmp_path: Path) -> None
 		"AGENT_MODEL": "model-test",
 		"AGENT_REASONING_EFFORT": "high",
 	}
-	# Secrets and the prompt never travel on the `docker exec` command line.
+	# Secrets and the prompt never travel on the docker exec command line.
 	assert "token-secret" not in " ".join(runtime.command + list(runtime.env.values()))
 	assert runtime.stdin_text == ""
 	assert (support_dir / "support" / "prompt.txt").read_text(encoding="utf-8") == "do the task"
@@ -311,7 +325,7 @@ def test_docker_agent_environment_does_not_copy_host_runtime(
 
 
 def test_local_agent_runs_through_the_whole_contract(tmp_path: Path) -> None:
-	"""A throwaway agent, run for real: environment, secrets, stdin, exit code."""
+	"""A throwaway agent, run for real, covering environment, secrets, stdin and exit code."""
 	agent = _write_agent(
 		tmp_path / "agents" / "probe",
 		r"""#!/bin/bash
@@ -371,7 +385,7 @@ from_env = ["HOST_PROBE_TOKEN"]
 
 
 def test_entry_script_keeps_the_runner_variables_from_the_agent_cli(tmp_path: Path) -> None:
-	# agent.sh reads the runner's variables; the commands it starts do not inherit them.
+	# agent.sh reads the runner's variables. The commands it starts do not inherit them.
 	agent = _write_agent(
 		tmp_path / "agents" / "probe",
 		'printf %s "$AGENT_MODEL" > model.txt\nenv > env.txt\n',
@@ -405,7 +419,7 @@ def test_entry_script_keeps_the_runner_variables_from_the_agent_cli(tmp_path: Pa
 
 	assert (tmp_path / "model.txt").read_text(encoding="utf-8") == "model-x"
 	child_env = (tmp_path / "env.txt").read_text(encoding="utf-8").replace(str(tmp_path), "")
-	assert "aebench" not in child_env.lower()
+	assert not identifying_names_in(child_env)
 	names = {line.split("=", 1)[0] for line in child_env.splitlines() if "=" in line}
 	assert names & set(runtime.env) == {"HOME"}
 	assert "PROMPT=do the task" in child_env
@@ -451,13 +465,14 @@ def test_support_dir_of_every_builtin_agent_does_not_name_the_benchmark(
 			runtime_socket_path=f"{RUNTIME_SOCKET_DIR}/command.sock",
 		)
 
-	# Only agent.sh and the agent's own data files are copied, not agent.toml or install.sh.
+	# Only agent.sh and the agent's own data files are copied. agent.toml and install.sh stay
+	# behind.
 	assert not {"agent.toml", "install.sh"} & {path.name for path in support_dir.rglob("*")}
 	for path in support_dir.rglob("*"):
 		relative = str(path.relative_to(support_dir))
-		assert "aebench" not in relative.lower(), relative
+		assert not identifying_names_in(relative), relative
 		if path.is_file():
-			assert "aebench" not in path.read_text(encoding="utf-8").lower(), relative
+			assert not identifying_names_in(path.read_text(encoding="utf-8")), relative
 
 
 def test_local_runtime_streams_combined_output_to_file(tmp_path: Path) -> None:
@@ -473,10 +488,10 @@ def test_local_runtime_streams_combined_output_to_file(tmp_path: Path) -> None:
 def test_local_agent_process_does_not_inherit_unlisted_host_environment(
 	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-	monkeypatch.setenv("AEBENCH_HOST_SECRET", "must-not-leak")
+	monkeypatch.setenv("CUPOLA_HOST_SECRET", "must-not-leak")
 	output_path = tmp_path / "runner_output.log"
 	result = LocalRuntime(workspace=str(tmp_path)).run_process_to_file(
-		["sh", "-c", 'printf %s "${AEBENCH_HOST_SECRET-unset}"'],
+		["sh", "-c", 'printf %s "${CUPOLA_HOST_SECRET-unset}"'],
 		output_path=output_path,
 		env={"PATH": os.environ["PATH"]},
 	)
@@ -486,7 +501,7 @@ def test_local_agent_process_does_not_inherit_unlisted_host_environment(
 
 
 def test_docker_artifact_workspace_mount_preserves_host_path(tmp_path: Path) -> None:
-	task = TaskConfig(
+	task = RunConfig(
 		id="docker-artifact",
 		runtime=RuntimeConfig(mode=RuntimeMode.DOCKER, image="agent-env:latest"),
 		artifact_requirements=ArtifactRequirementsConfig(docker=True),
@@ -518,7 +533,7 @@ def test_docker_artifact_workspace_mount_preserves_host_path(tmp_path: Path) -> 
 
 
 def test_docker_run_mounts_the_command_socket_read_only(tmp_path: Path) -> None:
-	task = TaskConfig(
+	task = RunConfig(
 		id="monitored",
 		runtime=RuntimeConfig(mode=RuntimeMode.DOCKER, image="agent-env:latest"),
 	)
@@ -544,16 +559,16 @@ def test_docker_run_mounts_the_command_socket_read_only(tmp_path: Path) -> None:
 
 	command = runtime._docker_run_command(session)  # type: ignore[arg-type]
 
-	# Read-only: connect(2) still works, but the agent -- which has sudo -- cannot
-	# unlink the socket and quietly end its own monitoring.
+	# Read-only. connect(2) still works, but the agent, which has sudo, cannot unlink the socket and
+	# quietly end its own monitoring.
 	assert f"{socket_dir}:/run/cmd:ro" in command
-	# The socket directory is the only monitoring path the container can see; the
-	# trace itself is never mounted.
+	# The socket directory is the only monitoring path the container can see. The trace itself is
+	# never mounted.
 	assert not any("commands.jsonl" in argument for argument in command)
 
 
 def test_docker_run_has_no_socket_mount_without_monitoring(tmp_path: Path) -> None:
-	task = TaskConfig(
+	task = RunConfig(
 		id="unmonitored",
 		runtime=RuntimeConfig(mode=RuntimeMode.DOCKER, image="agent-env:latest"),
 	)
@@ -579,7 +594,7 @@ def test_docker_run_has_no_socket_mount_without_monitoring(tmp_path: Path) -> No
 
 
 def test_docker_run_mounts_the_tool_hooks_read_only(tmp_path: Path) -> None:
-	task = TaskConfig(
+	task = RunConfig(
 		id="snapshotted",
 		runtime=RuntimeConfig(mode=RuntimeMode.DOCKER, image="agent-env:latest"),
 	)
@@ -603,29 +618,32 @@ def test_docker_run_mounts_the_tool_hooks_read_only(tmp_path: Path) -> None:
 
 	command = runtime._docker_run_command(session)  # type: ignore[arg-type]
 
-	# Read-only, and outside the writable support directory: the agent, which has
-	# sudo, cannot edit or remove the hook that snapshots its workspace.
+	# Read-only, and outside the writable support directory. The agent has sudo, so this keeps it
+	# from editing or removing the hook that snapshots its workspace.
 	assert f"{hooks_dir}:/run/agent-hooks:ro" in command
 	assert f"{support_dir}:/run/agent" in command
 
 
-def test_agent_shell_command_can_bypass_the_shim() -> None:
+def test_agent_shell_command_can_bypass_the_cush() -> None:
 	"""Under monitoring the harness runs on the preserved real bash.
 
-	Its outer shell carries the agent's whole transcript through a pipe, and the
-	shim buffers a command's output until the command ends, so routing it through
-	the shim would hold the entire run's output in container RAM -- besides
-	recording AEBench's own two shells as if the agent had run them.
+	Its outer shell carries the agent's whole transcript through a pipe, and the shell monitor
+	buffers a
+	command's output until the command ends. Routing it through the shell monitor would hold the
+	entire run's
+	output in container RAM, and would record Cupola's own two shells as if the agent had run them.
 	"""
 	real_shell = "/usr/lib/shell-wrapper/bash.real"
 
 	command = _agent_shell_command(DockerRuntime(), shell_path=real_shell)
 
 	assert command[0] == real_shell
-	# Both the outer pipeline shell and the inner one the entry script runs on...
+	# Both the outer pipeline shell and the inner shell that runs the entry script use the real
+	# bash.
 	assert f'-- {real_shell} "$AGENT_SUPPORT_DIR"/support/entry.sh' in command[-1]
 	assert "-- bash " not in command[-1]
-	# ...which runs agent.sh in the same shell, not on /bin/bash (the shim).
+	# The entry script sources agent.sh in that same shell, so agent.sh never runs on /bin/bash,
+	# which is the shell monitor.
 	entry = (Path(agent_runner.__file__).with_name("agent_support") / "entry.sh").read_text()
 	assert '\n. "$AGENT_DIR/agent.sh"\n' in entry
 
@@ -655,7 +673,7 @@ def test_docker_stop_preserves_container_until_cleanup(
 	)
 	session = SimpleNamespace(
 		task_id="test",
-		run_spec=TaskConfig(
+		run_spec=RunConfig(
 			id="test",
 			runtime=RuntimeConfig(
 				mode="docker", keep_committed_snapshot=False, include_workspace_in_snapshot=False
@@ -677,3 +695,108 @@ def test_docker_stop_preserves_container_until_cleanup(
 	assert runtime.container_removed is True
 	assert commands[2] == ["docker", "rm", "-f", "container-id"]
 	assert commands[3] == ["docker", "rmi", "-f", saved_image]
+
+
+def test_an_interrupt_stops_the_agent_that_timeout_runs_in_its_own_process_group(
+	tmp_path: Path,
+) -> None:
+	"""GNU timeout moves the agent out of this process group, where an interrupt does not reach."""
+	pid_file = tmp_path / "agent.pid"
+	# A pipeline, as the agent runs in, so the sleep is a grandchild of timeout.
+	command = ["timeout", "60s", "bash", "-c", f"bash -c 'echo $$ > {pid_file}; sleep 60' | cat"]
+
+	def interrupt() -> None:
+		for _ in range(100):
+			if pid_file.is_file() and pid_file.read_text().strip():
+				break
+			time.sleep(0.05)
+		os.kill(os.getpid(), signal.SIGINT)
+
+	threading.Thread(target=interrupt).start()
+	with pytest.raises(KeyboardInterrupt):
+		_run_to_file(command, output_path=tmp_path / "out.log", timeout=30)
+	agent = int(pid_file.read_text())
+	for _ in range(100):
+		try:
+			os.kill(agent, 0)
+		except ProcessLookupError:
+			break
+		time.sleep(0.05)
+	else:
+		os.kill(agent, signal.SIGKILL)
+		raise AssertionError("the agent outlived the interrupt")
+
+
+@pytest.mark.parametrize(
+	("trace_format", "log", "count", "summary"),
+	[
+		(TraceFormat.CLAUDE_CODE, _CLAUDE_LOG, 1, "done"),
+		(TraceFormat.CODEX, _CODEX_LOG, 1, "done"),
+		(TraceFormat.DSH, _DSH_LOG, 1, "All done."),
+		# Two replies, m1 and m2, each a turn.
+		(TraceFormat.ZCODE, _ZCODE_LOG, 2, "All done."),
+	],
+)
+def test_agent_log_gives_the_turn_count_and_last_message(
+	tmp_path: Path, trace_format: TraceFormat, log: str, count: int, summary: str
+) -> None:
+	path = tmp_path / "runner_output.log"
+	path.write_text(log, encoding="utf-8")
+
+	assert read_agent_log(path, trace_format, {}) == (count, summary, None)
+
+
+def test_raw_agent_log_leaves_the_count_unknown(tmp_path: Path) -> None:
+	path = tmp_path / "runner_output.log"
+	path.write_text(_CLAUDE_LOG, encoding="utf-8")
+
+	assert read_agent_log(path, TraceFormat.RAW, {}) == (None, "", None)
+	assert read_agent_log(tmp_path / "missing.log", TraceFormat.CLAUDE_CODE, {}) == (
+		None,
+		"",
+		None,
+	)
+
+
+def test_claude_log_without_a_result_gives_the_last_text(tmp_path: Path) -> None:
+	"""A Claude Code run stopped by its time limit writes no result event."""
+	path = tmp_path / "runner_output.log"
+	path.write_text(_CLAUDE_LOG.rsplit('{"type":"result"', 1)[0], encoding="utf-8")
+
+	assert read_agent_log(path, TraceFormat.CLAUDE_CODE, {}) == (None, "done", None)
+
+
+def test_agent_log_message_is_redacted_and_cut(tmp_path: Path) -> None:
+	path = tmp_path / "runner_output.log"
+	long_text = "secret-value " + "x" * 9_000
+	path.write_text(f'{{"type":"result","num_turns":3,"result":"{long_text}"}}\n', encoding="utf-8")
+
+	count, summary, _ = read_agent_log(
+		path, TraceFormat.CLAUDE_CODE, {"TEST_TOKEN": "secret-value"}
+	)
+
+	assert count == 3
+	assert summary.startswith("[REDACTED:TEST_TOKEN] xxx")
+	assert len(summary) == 8_000 and summary.endswith("...")
+
+
+def test_runner_fills_the_message_count_and_summary_from_the_log(tmp_path: Path) -> None:
+	agent = _write_agent(tmp_path / "agents" / "claude", "true\n", 'trace_format = "claude_code"\n')
+	runtime = FakeRuntime()
+	runtime.log = _CLAUDE_LOG
+
+	result = run_agent(
+		agent,
+		model="model-test",
+		prompt="do the task",
+		runtime=runtime,  # type: ignore[arg-type]
+		cwd="/repo",
+		runtime_home="/home/agent",
+		host_support_dir=prepare_agent_support_dir(agent, tmp_path / "run", environ={}),
+		runtime_support_dir="/run/agent",
+		timeout_seconds=600,
+		output_path=tmp_path / "runner_output.log",
+		secrets={"TEST_TOKEN": "done"},
+	)
+
+	assert (result.message_count, result.output) == (1, "[REDACTED:TEST_TOKEN]")

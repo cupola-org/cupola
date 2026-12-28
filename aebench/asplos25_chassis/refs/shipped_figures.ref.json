@@ -1,0 +1,30 @@
+{
+  "baseline-pareto.png": {
+    "infra/figures/config-1/baseline-pareto.png": "0bc8638577e3450425eaa0610df6475cab6ffe07a0ef141082074267734e1d1b",
+    "infra/figures/config-2/baseline-pareto.png": "b7f826e241aa3517c94596eda0a81f90cc9e2105974b33fb52882515a9c7a8a7",
+    "infra/figures/config-3/baseline-pareto.png": "8b2875ec95a1b1b4a49a4e826494c8cdc69d23353fea5b44262d2b041aef81dd",
+    "infra/figures/config-4/baseline-pareto.png": "045fe732674fe9324e0573a7e070d41e26d9d852e1f78e8d7424d46fa05d2843",
+    "infra/figures/tutorial/baseline-pareto.png": "c7c535940d52ca6895bbb0a3b0d181dbdd1f4a69d7c82098c0a829fc114548a5"
+  },
+  "baseline-pareto2.png": {
+    "infra/figures/config-1/baseline-pareto2.png": "a41ac7652429a5bef9289ad7f3d0929367850b163e3a6503ccd2bc334c7fa17e",
+    "infra/figures/config-2/baseline-pareto2.png": "9c4022f0127d38838567178c866c000b7c2eb23358a22a7013988865e885b460",
+    "infra/figures/config-3/baseline-pareto2.png": "b1019a80e0a6c76d52aa208d3563d8691726b04b8f6ce9f7832b8cc9453bda1f",
+    "infra/figures/config-4/baseline-pareto2.png": "2cd38a18e7795515dc058041a8b0e20ea3b71dc1327baa11dc308c086f9bc6e7",
+    "infra/figures/tutorial/baseline-pareto2.png": "6d2e616f8be80b65fa3a9916053d4ea0d7baeeb9a6cf8ab8ea369ea1bfe2473d"
+  },
+  "c-pareto.png": {
+    "infra/figures/config-1/c-pareto.png": "41b77fdd9da5125c600682645fb754375e91e8bbf4b64b7719c3bf9384e47b7d",
+    "infra/figures/config-2/c-pareto.png": "f170f8c43978108925a19c35c85071d3b2d1d376edfcf349b39ef4bf404e3107",
+    "infra/figures/config-3/c-pareto.png": "1e7fc95c042d5fa98bb63058a3d8caa6c72811af0858ff39c1332e45cc270835",
+    "infra/figures/config-4/c-pareto.png": "393435b5df27c3ff928cec328294dcbd5818551021909be5d6b02c2573050ab0",
+    "infra/figures/tutorial/c-pareto.png": "4e3a5b3b8315eb7610b7ff2fa474e84eaf50bda7de9a48492bbcad70f19336a8"
+  },
+  "cost-vs-time.png": {
+    "infra/figures/config-1/cost-vs-time.png": "cbab9a32dfbc15f14ce1673dc42db364be7b57e1887e007f5670fa29aa5cdbe8",
+    "infra/figures/config-2/cost-vs-time.png": "bafec88f9e9e71eccfc6ea237dac093420ae4efe81b02f829fb9499c14458895",
+    "infra/figures/config-3/cost-vs-time.png": "915112868a5de822c87a77cd908eb80c47bf3091a46641a5c802d24882e78561",
+    "infra/figures/config-4/cost-vs-time.png": "572ac5f6510f82d9bf1a6ab71c43cad729ab11a600294c75928ec8304808e731",
+    "infra/figures/tutorial/cost-vs-time.png": "bda6cdd7ec5a8af37a57eed4a247cc823b4829c04465012acc0f11af9623d218"
+  }
+}

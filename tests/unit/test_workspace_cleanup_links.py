@@ -1,4 +1,4 @@
-"""Cleanup deletes the run directory create_workspace() made, whatever the agent linked."""
+"""Cleanup deletes the run directory create_workspace made, whatever the agent linked."""
 
 import shutil
 from pathlib import Path

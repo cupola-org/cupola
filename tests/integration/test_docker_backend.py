@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from evaluator.oracles.oracle_checks_runtime import DockerRuntimeCheckExecutor, RuntimePath
-from models import RuntimeConfig, RuntimeMode, TaskConfig
+from models import RunConfig, RuntimeConfig, RuntimeMode
 from runtime.agent_runner import clear_agent_support_dir, prepare_agent_runtime
 from runtime.backend import DockerRuntime
 
@@ -33,7 +33,7 @@ def test_stopped_container_can_be_committed_for_detached_scoring(tmp_path: Path)
 	agent_support_dir = tmp_path / "agent-support"
 	workspace.mkdir()
 	agent_support_dir.mkdir()
-	task = TaskConfig(
+	task = RunConfig(
 		id="docker-snapshot-test",
 		runtime=RuntimeConfig(
 			mode=RuntimeMode.DOCKER,
@@ -63,7 +63,7 @@ def test_stopped_container_can_be_committed_for_detached_scoring(tmp_path: Path)
 	try:
 		runtime.prepare(session)  # type: ignore[arg-type]
 		result = runtime.run_process(
-			["sh", "-c", "printf snapshot-ok > /opt/aebench-snapshot-marker"]
+			["sh", "-c", "printf snapshot-ok > /opt/instance-snapshot-marker"]
 		)
 		assert result.returncode == 0
 
@@ -71,7 +71,7 @@ def test_stopped_container_can_be_committed_for_detached_scoring(tmp_path: Path)
 		saved_image = runtime.snapshot(session)  # type: ignore[arg-type]
 		assert saved_image is not None
 		probe = subprocess.run(
-			["docker", "run", "--rm", saved_image, "cat", "/opt/aebench-snapshot-marker"],
+			["docker", "run", "--rm", saved_image, "cat", "/opt/instance-snapshot-marker"],
 			capture_output=True,
 			text=True,
 			check=False,
@@ -96,7 +96,7 @@ def test_snapshot_can_include_the_workspace(tmp_path: Path) -> None:
 	agent_support_dir = tmp_path / "agent-support"
 	workspace.mkdir()
 	agent_support_dir.mkdir()
-	task = TaskConfig(
+	task = RunConfig(
 		id="docker-workspace-snapshot-test",
 		runtime=RuntimeConfig(
 			mode=RuntimeMode.DOCKER,
@@ -182,7 +182,7 @@ def test_task_oracle_uses_agent_home_from_saved_runtime(tmp_path: Path) -> None:
 	workspace.mkdir()
 	support_dir.mkdir()
 	(support_dir / "credential").write_text("secret", encoding="utf-8")
-	task = TaskConfig(
+	task = RunConfig(
 		id="docker-agent-home-test",
 		runtime=RuntimeConfig(
 			mode=RuntimeMode.DOCKER,
@@ -226,7 +226,7 @@ def test_task_oracle_uses_agent_home_from_saved_runtime(tmp_path: Path) -> None:
 					"import pathlib, site; "
 					"target = pathlib.Path(site.getusersitepackages()); "
 					"target.mkdir(parents=True, exist_ok=True); "
-					"(target / 'aebench_snapshot_dependency.py').write_text('VALUE = 42\\n')"
+					"(target / 'run_snapshot_dependency.py').write_text('VALUE = 42\\n')"
 				),
 			],
 			env={"HOME": "/home/agent"},
@@ -251,7 +251,7 @@ def test_task_oracle_uses_agent_home_from_saved_runtime(tmp_path: Path) -> None:
 			cmd=(
 				"python3",
 				"-c",
-				"import aebench_snapshot_dependency as dep; print(dep.VALUE)",
+				"import run_snapshot_dependency as dep; print(dep.VALUE)",
 			),
 			cwd=None,
 			env=None,

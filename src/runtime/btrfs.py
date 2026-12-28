@@ -6,14 +6,14 @@ import os
 import struct
 from pathlib import Path
 
-# linux/btrfs.h
+# Constants from linux/btrfs.h.
 _IOCTL_MAGIC = 0x94
 _SUBVOL_RDONLY = 1 << 1
 
-# struct btrfs_ioctl_vol_args { __s64 fd; char name[4088]; }
+# Packs struct btrfs_ioctl_vol_args { __s64 fd; char name[4088]; } from linux/btrfs.h.
 _VOL_ARGS = struct.Struct("=q4088s")
-# struct btrfs_ioctl_vol_args_v2 { __s64 fd; __u64 transid; __u64 flags;
-#     union { ...; __u64 unused[4]; }; union { char name[4040]; ... }; }
+# Packs struct btrfs_ioctl_vol_args_v2 { __s64 fd; __u64 transid; __u64 flags; union { ...; __u64
+# unused[4]; }; union { char name[4040]; ... }; } from linux/btrfs.h.
 _VOL_ARGS_V2 = struct.Struct("=qQQ32x4040s")
 
 
@@ -26,11 +26,11 @@ _IOC_SUBVOL_CREATE = _iow(14, _VOL_ARGS.size)
 
 
 class BtrfsError(RuntimeError):
-	"""A btrfs operation failed; the message says which and why."""
+	"""A btrfs operation failed. The message says which and why."""
 
 
 def create_subvolume(path: Path | str) -> Path:
-	"""Creates an empty subvolume at `path`, whose parent must exist on btrfs."""
+	"""Creates an empty subvolume at path, whose parent must exist on btrfs."""
 	target = Path(path)
 	with _open_dir(target.parent) as parent:
 		_ioctl(
@@ -43,7 +43,7 @@ def create_subvolume(path: Path | str) -> Path:
 
 
 def snapshot(source: Path | str, target: Path | str) -> Path:
-	"""Takes a read-only snapshot of the subvolume `source` at the new path `target`, atomically."""
+	"""Takes a read-only snapshot of the subvolume source at the new path target, atomically."""
 	target = Path(target)
 	with _open_dir(source) as source_fd, _open_dir(target.parent) as parent:
 		_ioctl(

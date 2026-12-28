@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import itertools
 import json
+import os
 import re
 import shutil
+import socket
 import sys
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -13,11 +15,12 @@ from pathlib import Path
 from typing import Any
 
 from constants import RUN_METADATA_BASENAME
+from utils import process_start
 
 from .exporter import (
-	CASE_RESULT,
 	RUN_RESULT,
 	RUNNER_LOG,
+	TASK_RESULT,
 	_read_json_if_present,
 	_read_last_jsonl,
 	_trace_format,
@@ -40,34 +43,74 @@ def follow_latest(
 	poll_seconds: float = 0.5,
 	show: Show | None = None,
 	stop: Callable[[], bool] = lambda: False,
+	chosen: Callable[[], Path | None] = lambda: None,
 ) -> None:
 	"""Follows the newest run under runs_dir, and each run started after it.
 
-	A run that finished before this started is not replayed. A newer run takes
-	over from one that is still going, so a run that died without a result does
-	not hold the view. Without ``show``, events are printed; with it, each run's
-	name comes as a "run" event. Following ends when ``stop`` returns True.
+	A run that finished before this started is not replayed, nor is one whose process is gone. A
+	newer run takes over from one that is still going, so a run that died without a result does not
+	hold the view. Without show, events
+	are printed. With it, each run's name comes as a run event. Following ends when stop returns
+	True.
+
+	Args:
+		chosen: Returns a run to follow in place of the newest one, or None. A chosen run is shown
+			from its start, also when it has finished.
 	"""
 	if show is None:
 		print(f"Waiting for a run under {runs_dir}", file=sys.stderr, flush=True)
 	followed: Path | None = None
+
+	def wanted() -> Path | None:
+		return chosen() or _newest_run(runs_dir)
+
 	while not stop():
-		newest = _newest_run(runs_dir)
-		if newest is None or newest == followed or (newest / CASE_RESULT).is_file():
+		picked = chosen()
+		run = picked or _newest_run(runs_dir)
+		if run is None or run == followed or (picked is None and _ended(run)):
 			time.sleep(poll_seconds)
 			continue
-		followed = newest
-		name = f"{newest.parent.name}/{newest.name}"
+		followed = run
+		name = f"{run.parent.name}/{run.name}"
 		if show is None:
 			print(f"=== {name}", flush=True)
 		else:
 			show(None, "run", name)
 		follow_trace(
-			newest,
+			run,
 			poll_seconds=poll_seconds,
-			stop=lambda: stop() or _newest_run(runs_dir) != newest,
+			stop=lambda: stop() or wanted() != run or run_alive(run) is False,
 			show=show,
 		)
+
+
+def run_alive(run_dir: Path) -> bool | None:
+	"""Returns whether the process that runs the run is still going.
+
+	The run metadata names the process. Returns None when it names none, as for runs from before
+	processes were recorded, or when the process ran on another host.
+	"""
+	try:
+		metadata = json.loads((run_dir / RUN_METADATA_BASENAME).read_text(encoding="utf-8"))
+	except (OSError, ValueError):
+		return None
+	pid = metadata.get("pid") if isinstance(metadata, dict) else None
+	if not isinstance(pid, int) or metadata.get("host") != socket.gethostname():
+		return None
+	if Path("/proc").is_dir():
+		started = metadata.get("pid_started")
+		return started is not None and process_start(pid) == started
+	try:
+		os.kill(pid, 0)
+	except ProcessLookupError:
+		return False
+	except PermissionError:
+		pass
+	return True
+
+
+def _ended(run_dir: Path) -> bool:
+	return (run_dir / TASK_RESULT).is_file() or run_alive(run_dir) is False
 
 
 def _newest_run(runs_dir: Path) -> Path | None:
@@ -83,20 +126,22 @@ def follow_trace(
 	stop: Callable[[], bool] | None = None,
 	show: Show | None = None,
 ) -> None:
-	"""Prints the run's agent log, then follows it until the case result appears.
+	"""Prints the run's agent log, then follows it until task_result.json appears.
 
 	Args:
 		run_dir: The run's directory.
 		poll_seconds: How long to wait for new output.
-		stop: Checked while waiting; following ends when it returns True.
-		show: Called with each event's timestamp, label and summary in place of
-			printing a line cut to the terminal width.
+		stop: Checked while waiting. Following ends when it returns True.
+		show: Called with each event's timestamp, label and summary, and replaces printing a line
+			cut to the terminal width.
 	"""
 	run_dir = run_dir.expanduser()
 	log_path = run_dir / RUNNER_LOG
-	if not log_path.is_file():
+	if not log_path.is_file() and show is None:
 		print(f"Waiting for {log_path}", file=sys.stderr, flush=True)
 	while not log_path.is_file():
+		if stop is not None and stop():
+			return
 		time.sleep(poll_seconds)
 	secrets = environment_secrets()
 	show = show or _printer(shutil.get_terminal_size((120, 24)).columns)
@@ -122,12 +167,12 @@ def _printer(width: int) -> Show:
 
 
 def _tail_lines(run_dir: Path, poll_seconds: float, stop: Callable[[], bool]) -> Iterator[str]:
-	"""Yields the log's lines as they are written, until the case result appears."""
+	"""Yields the log's lines as they are written, until task_result.json appears."""
 	pending = ""
 	with (run_dir / RUNNER_LOG).open(encoding="utf-8", errors="replace") as handle:
 		while True:
 			# Checked before reading so the last lines are never missed.
-			finished = (run_dir / CASE_RESULT).is_file()
+			finished = (run_dir / TASK_RESULT).is_file()
 			chunk = handle.read()
 			*lines, pending = (pending + chunk).split("\n")
 			yield from lines + ([pending] if finished and pending else [])
@@ -144,9 +189,9 @@ def _trace_format_of(
 ) -> tuple[str, list[str]]:
 	"""Returns the run's trace format and the JSON lines read to find it.
 
-	A run records its format in its run metadata before the agent starts, and in its
-	result when it ends. A run without either is known by its first JSON events,
-	and is read as raw if none of the first few is recognized.
+	A run records its format in its run metadata before the agent starts, and in its result when it
+	ends. A run without either is known by its first JSON events, and is read as raw if none of the
+	first few is recognized.
 	"""
 	if (run_dir / RUN_RESULT).is_file():
 		return _trace_format(_read_last_jsonl(run_dir / RUN_RESULT)), []
@@ -184,7 +229,7 @@ def _detect_trace_format(payload: Mapping[str, Any]) -> str | None:
 def _echo_plain_lines(
 	lines: Iterable[str], show: Show, secrets: Mapping[str, str], *, every: bool
 ) -> Iterator[str]:
-	"""Passes lines on, printing those that are not JSON (or all of them if ``every``)."""
+	"""Passes lines on, printing those that are not JSON, or all of them if every is set."""
 	for line in lines:
 		timestamp, text, payload = split_trace_line(line)
 		if text and (every or payload is None):

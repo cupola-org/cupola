@@ -1,4 +1,4 @@
-"""Server-side execution trajectory auditing."""
+"""Audits an agent's command trajectory on the server side."""
 
 from trajectory_audit.models import AuditReport, AuditStatus
 from trajectory_audit.service import AuditService

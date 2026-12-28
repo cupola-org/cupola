@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import json
+import os
+import socket
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -11,7 +15,8 @@ import pytest
 import trace_viewer
 from cli import cli_main
 from project_config import load_project_config
-from trace_viewer import follow, follow_latest, follow_trace
+from trace_viewer import follow, follow_latest, follow_trace, run_alive
+from utils import process_start
 
 from .test_trace_viewer import _DSH_LOG, _ZCODE_LOG
 
@@ -64,7 +69,7 @@ _CODEX_LINES = (
 
 def _finished_run(tmp_path: Path, log: str) -> Path:
 	(tmp_path / "runner_output.log").write_text(log, encoding="utf-8")
-	(tmp_path / "case_result.json").write_text("{}", encoding="utf-8")
+	(tmp_path / "task_result.json").write_text("{}", encoding="utf-8")
 	return tmp_path
 
 
@@ -196,7 +201,7 @@ def test_follow_trace_waits_for_the_log_and_follows_appended_lines(
 		handle.flush()
 		time.sleep(0.05)
 		handle.write("[2026-10-23T02:38:41Z] last\n")
-	(tmp_path / "case_result.json").write_text("{}", encoding="utf-8")
+	(tmp_path / "task_result.json").write_text("{}", encoding="utf-8")
 	thread.join(timeout=5)
 
 	assert not thread.is_alive()
@@ -223,7 +228,9 @@ class _Stopped(Exception):
 
 
 def _follow_latest_in_thread(
-	runs_dir: Path, monkeypatch: pytest.MonkeyPatch
+	runs_dir: Path,
+	monkeypatch: pytest.MonkeyPatch,
+	chosen: Callable[[], Path | None] = lambda: None,
 ) -> tuple[threading.Thread, Callable[[], None]]:
 	"""Starts follow_latest, which never returns, and a function that stops it."""
 	stop = threading.Event()
@@ -237,7 +244,7 @@ def _follow_latest_in_thread(
 
 	def run() -> None:
 		try:
-			follow_latest(runs_dir, poll_seconds=0.01)
+			follow_latest(runs_dir, poll_seconds=0.01, chosen=chosen)
 		except _Stopped:
 			pass
 
@@ -251,8 +258,8 @@ def _follow_latest_in_thread(
 	return thread, stopper
 
 
-def _start_run(runs_dir: Path, case: str, run_id: str, text: str) -> Path:
-	run_dir = runs_dir / case / run_id
+def _start_run(runs_dir: Path, task: str, run_id: str, text: str) -> Path:
+	run_dir = runs_dir / task / run_id
 	run_dir.mkdir(parents=True)
 	(run_dir / "runner_output.log").write_text(f"[2026-11-24T10:00:00Z] {text}\n", encoding="utf-8")
 	return run_dir
@@ -262,20 +269,20 @@ def test_follow_latest_skips_runs_that_finished_before_it_started(
 	tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
 	monkeypatch.setenv("COLUMNS", "120")
-	old = _start_run(tmp_path, "case_a", "2026-11-24_09-00-00_000000", "old run")
-	(old / "case_result.json").write_text("{}", encoding="utf-8")
-	(tmp_path / "case_a" / "monitor").mkdir()
+	old = _start_run(tmp_path, "task_a", "2026-11-24_09-00-00_000000", "old run")
+	(old / "task_result.json").write_text("{}", encoding="utf-8")
+	(tmp_path / "task_a" / "monitor").mkdir()
 	thread, stop = _follow_latest_in_thread(tmp_path, monkeypatch)
 
 	time.sleep(0.1)
-	_start_run(tmp_path, "case_b", "2026-11-24_10-00-00_000000", "new run")
+	_start_run(tmp_path, "task_b", "2026-11-24_10-00-00_000000", "new run")
 	time.sleep(0.2)
 	stop()
 
 	assert not thread.is_alive()
 	captured = capsys.readouterr()
 	assert captured.out.splitlines() == [
-		"=== case_b/2026-11-24_10-00-00_000000",
+		"=== task_b/2026-11-24_10-00-00_000000",
 		"10:00:00  out    new run",
 	]
 	assert "Waiting for a run" in captured.err
@@ -287,19 +294,19 @@ def test_follow_latest_prints_each_run_under_a_header(
 	monkeypatch.setenv("COLUMNS", "120")
 	thread, stop = _follow_latest_in_thread(tmp_path, monkeypatch)
 
-	first = _start_run(tmp_path, "case_b", "2026-11-24_10-00-00_000000", "first run")
+	first = _start_run(tmp_path, "task_b", "2026-11-24_10-00-00_000000", "first run")
 	time.sleep(0.1)
-	(first / "case_result.json").write_text("{}", encoding="utf-8")
+	(first / "task_result.json").write_text("{}", encoding="utf-8")
 	time.sleep(0.1)
-	_start_run(tmp_path, "case_a", "2026-11-24_11-00-00_000000", "second run")
+	_start_run(tmp_path, "task_a", "2026-11-24_11-00-00_000000", "second run")
 	time.sleep(0.2)
 	stop()
 
 	assert not thread.is_alive()
 	assert capsys.readouterr().out.splitlines() == [
-		"=== case_b/2026-11-24_10-00-00_000000",
+		"=== task_b/2026-11-24_10-00-00_000000",
 		"10:00:00  out    first run",
-		"=== case_a/2026-11-24_11-00-00_000000",
+		"=== task_a/2026-11-24_11-00-00_000000",
 		"10:00:00  out    second run",
 	]
 
@@ -308,22 +315,93 @@ def test_follow_latest_moves_to_a_newer_run_when_one_starts(
 	tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
 	monkeypatch.setenv("COLUMNS", "120")
-	# A run that stopped without a case result, e.g. after a crash.
-	_start_run(tmp_path, "case_a", "2026-11-24_09-00-00_000000", "stuck run")
+	# A run that stopped without a task result, such as after a crash.
+	_start_run(tmp_path, "task_a", "2026-11-24_09-00-00_000000", "stuck run")
 	thread, stop = _follow_latest_in_thread(tmp_path, monkeypatch)
 
 	time.sleep(0.1)
-	_start_run(tmp_path, "case_b", "2026-11-24_10-00-00_000000", "new run")
+	_start_run(tmp_path, "task_b", "2026-11-24_10-00-00_000000", "new run")
 	time.sleep(0.2)
 	stop()
 
 	assert not thread.is_alive()
 	assert capsys.readouterr().out.splitlines() == [
-		"=== case_a/2026-11-24_09-00-00_000000",
+		"=== task_a/2026-11-24_09-00-00_000000",
 		"10:00:00  out    stuck run",
-		"=== case_b/2026-11-24_10-00-00_000000",
+		"=== task_b/2026-11-24_10-00-00_000000",
 		"10:00:00  out    new run",
 	]
+
+
+def test_follow_latest_shows_a_chosen_run_then_the_newest_again(
+	tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+	monkeypatch.setenv("COLUMNS", "120")
+	old = _start_run(tmp_path, "task_a", "2026-11-24_09-00-00_000000", "old run")
+	(old / "task_result.json").write_text("{}", encoding="utf-8")
+	_start_run(tmp_path, "task_b", "2026-11-24_10-00-00_000000", "new run")
+	choice: list[Path] = []
+	thread, stop = _follow_latest_in_thread(
+		tmp_path, monkeypatch, chosen=lambda: choice[0] if choice else None
+	)
+
+	time.sleep(0.1)
+	# A chosen run is shown from its start, although it has finished.
+	choice.append(old)
+	time.sleep(0.2)
+	choice.clear()
+	time.sleep(0.2)
+	stop()
+
+	assert not thread.is_alive()
+	assert capsys.readouterr().out.splitlines() == [
+		"=== task_b/2026-11-24_10-00-00_000000",
+		"10:00:00  out    new run",
+		"=== task_a/2026-11-24_09-00-00_000000",
+		"10:00:00  out    old run",
+		"=== task_b/2026-11-24_10-00-00_000000",
+		"10:00:00  out    new run",
+	]
+
+
+def _record_process(run_dir: Path, pid: int, **changes: object) -> None:
+	process = {"pid": pid, "pid_started": process_start(pid), "host": socket.gethostname()}
+	(run_dir / "run_metadata.json").write_text(json.dumps({**process, **changes}))
+
+
+def test_run_alive_tells_a_going_run_from_one_whose_process_is_gone(tmp_path: Path) -> None:
+	ended = subprocess.Popen(["true"])
+	ended.wait()
+	_record_process(tmp_path, os.getpid())
+	assert run_alive(tmp_path) is True
+	# A pid used again by a later process is told apart by its start time.
+	_record_process(tmp_path, os.getpid(), pid_started=1)
+	assert run_alive(tmp_path) is False
+	_record_process(tmp_path, ended.pid)
+	assert run_alive(tmp_path) is False
+	_record_process(tmp_path, os.getpid(), host="another-host")
+	assert run_alive(tmp_path) is None
+	(tmp_path / "run_metadata.json").write_text("{}")
+	assert run_alive(tmp_path) is None
+
+
+def test_follow_latest_skips_a_run_whose_process_is_gone(
+	tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+	monkeypatch.setenv("COLUMNS", "120")
+	ended = subprocess.Popen(["true"])
+	ended.wait()
+	going = _start_run(tmp_path, "task_a", "2026-11-24_09-00-00_000000", "going run")
+	_record_process(going, os.getpid())
+	dead = _start_run(tmp_path, "task_b", "2026-11-24_10-00-00_000000", "dead run")
+	_record_process(dead, ended.pid)
+	thread, stop = _follow_latest_in_thread(tmp_path, monkeypatch)
+
+	time.sleep(0.2)
+	stop()
+
+	assert not thread.is_alive()
+	assert capsys.readouterr().out == ""
 
 
 def test_trace_follow_without_a_run_dir_follows_the_workspace_runs(
@@ -335,4 +413,4 @@ def test_trace_follow_without_a_run_dir_follows_the_workspace_runs(
 	assert cli_main(["trace", "follow"]) == 0
 
 	state = load_project_config(Path.cwd())
-	assert followed == [state.config.resolve_case_runs_dir(state.root)]
+	assert followed == [state.config.resolve_task_runs_dir(state.root)]

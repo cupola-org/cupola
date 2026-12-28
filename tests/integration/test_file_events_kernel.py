@@ -1,7 +1,7 @@
-"""The eBPF recorder against a real container: what each --file-events mode keeps.
+"""The eBPF recorder against a real container, and what each --file-events mode keeps.
 
-Needs Docker, privileged containers, and the recorder image already built
-(it is built on the first monitored run).
+Needs Docker, privileged containers, and the recorder image already built. The first monitored run
+builds it.
 """
 
 from __future__ import annotations
@@ -17,8 +17,8 @@ from runtime.monitors.ebpf.recorder import MAP_CAP, FileEventsRecorder, image_ta
 
 _TARGET_IMAGE = "ubuntu:26.04"
 _LIBRARY_READS = ("/usr/lib/", "/usr/lib64/", "/lib/", "/lib64/", "/usr/share/locale/")
-# Each cat is a new process that opens the same file; then a pseudo-file read,
-# a write to /dev/shm and repeated opens before and after a rename.
+# Each cat is a new process that opens the same file. Then come a pseudo-file read, a write to
+# /dev/shm, and repeated opens before and after a rename.
 _WORKLOAD = (
 	"for i in $(seq 50); do cat /etc/hostname >/dev/null; done; "
 	"head -c1 /proc/self/status >/dev/null; echo x > /dev/shm/probe; "
@@ -73,7 +73,7 @@ def test_filtered_drops_host_helpers_pseudo_files_and_library_reads(tmp_path: Pa
 	assert not [r for r in opens if r[0] == "open_read" and r[5] == "/etc/ld.so.cache"]
 	assert len([r for r in opens if r[5] == "/etc/hostname"]) == 50
 	assert len([r for r in rows if r[0] == "fork"]) >= 50
-	# A host-side helper (container pid 0) forking another is not the container's.
+	# A host-side helper with container pid 0 forking another is not the container's.
 	assert not [r for r in rows if r[0] == "fork" and r[6] == "0"]
 	assert rows[0][0] == "clock" and rows[1] == ["mode", "filtered", str(MAP_CAP)]
 	assert rows[-1] == ["lost", "0"]
@@ -97,7 +97,7 @@ def test_all_keeps_pseudo_files_and_library_reads(tmp_path: Path) -> None:
 	assert [r for r in opens if r[5].startswith("/proc/")]
 	assert [r for r in opens if r[0] == "open_read" and r[5].startswith(_LIBRARY_READS)]
 	assert len([r for r in opens if r[5] == "/etc/hostname"]) == 50
-	# Two redirections, two opens: overlayfs's own open of the file beneath is not one.
+	# Two redirections, two opens. The open overlayfs makes of the file beneath does not count.
 	assert len([r for r in opens if r[0] == "open_write" and r[5] == "/tmp/probe"]) == 2
 	assert [r for r in rows if r[0] == "fork" and r[6] == "0"]
 

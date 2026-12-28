@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from cli import cli_main
@@ -7,10 +9,10 @@ from cli import cli_main
 UNAVAILABLE = [
 	pytest.param(["run"], "benchmark runner is unavailable in this checkout", id="run"),
 	pytest.param(
-		["case", "export"], "case export is unavailable in this checkout", id="case-export"
+		["task", "export"], "task export is unavailable in this checkout", id="task-export"
 	),
 	pytest.param(
-		["case", "summarize"], "case summarize is unavailable in this checkout", id="case-summarize"
+		["task", "summarize"], "task summarize is unavailable in this checkout", id="task-summarize"
 	),
 	pytest.param(
 		["runtime", "run"], "runtime run is unavailable in this checkout", id="runtime-run"
@@ -34,22 +36,31 @@ def test_unavailable_command_reports_message_for_any_args(
 
 @pytest.mark.parametrize(
 	("parent", "name"),
-	[([], "run"), (["case"], "export"), (["case"], "summarize"), (["runtime"], "run")],
+	[([], "run"), ([], "runtime"), (["task"], "export"), (["task"], "summarize")],
 )
-def test_unavailable_command_stays_listed_in_help(
+def test_unavailable_command_is_hidden_from_help(
 	parent: list[str], name: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
 	with pytest.raises(SystemExit) as exc:
 		cli_main([*parent, "--help"])
 
 	assert exc.value.code == 0
-	lines = capsys.readouterr().out.splitlines()
-	assert any(line.split()[:1] == [name] and "(unavailable)" in line for line in lines)
+	out = capsys.readouterr().out
+	assert not any(line.split()[:1] == [name] for line in out.splitlines())
+	choices = re.findall(r"\{([a-z,-]+)\}", out)
+	assert choices
+	assert all(name not in group.split(",") for group in choices)
+
+
+def test_bare_runtime_reports_message(capsys: pytest.CaptureFixture[str]) -> None:
+	assert cli_main(["runtime"]) == 1
+
+	assert capsys.readouterr().err.strip() == "runtime is unavailable in this checkout"
 
 
 def test_available_command_still_rejects_unknown_args(capsys: pytest.CaptureFixture[str]) -> None:
 	with pytest.raises(SystemExit) as exc:
-		cli_main(["case", "validate", "some_case", "--bogus"])
+		cli_main(["task", "validate", "some_task", "--bogus"])
 
 	assert exc.value.code == 2
 	assert "unrecognized arguments: --bogus" in capsys.readouterr().err

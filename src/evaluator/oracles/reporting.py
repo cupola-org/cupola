@@ -14,7 +14,7 @@ from .oracle_checks_runtime import RuntimeCheckExecutor
 
 
 class CheckOutcome(enum.Enum):
-	"""Final reporting status for an individual oracle check."""
+	"""Final status of one oracle check in a report."""
 
 	PASSED = "passed"
 	FAILED = "failed"
@@ -23,16 +23,16 @@ class CheckOutcome(enum.Enum):
 
 @dataclasses.dataclass(frozen=True, slots=True)
 class CheckResult:
-	"""Detailed result returned by a check implementation.
+	"""Detailed result returned by a check.
 
 	Attributes:
-		ok: Whether the check satisfied its requirement.
-		message: Human-readable result summary.
-		stdout: Captured standard output, when applicable.
-		stderr: Captured standard error, when applicable.
-		returncode: Process exit code, when applicable.
-		timed_out: Whether an associated process exceeded its timeout.
-		cwd: Working directory used by an associated process.
+		ok: Whether the check met its requirement.
+		message: Short summary for people.
+		stdout: Captured standard output, when there is a process.
+		stderr: Captured standard error, when there is a process.
+		returncode: Exit code of the process, when there is one.
+		timed_out: Whether the process ran past its timeout.
+		cwd: Working directory of the process.
 	"""
 
 	ok: bool
@@ -90,7 +90,7 @@ class CheckResult:
 
 @runtime_checkable
 class Checkable(Protocol):
-	"""Structural interface implemented by oracle checks."""
+	"""The interface every oracle check implements."""
 
 	@property
 	def name(self) -> str:
@@ -109,13 +109,13 @@ class Checkable(Protocol):
 
 @dataclasses.dataclass(frozen=True, slots=True)
 class CheckEntry:
-	"""Compact report entry for one evaluated check.
+	"""Short report entry for one evaluated check.
 
 	Attributes:
 		name: Check name shown in logs and reports.
-		outcome: Final status after applying optional-check semantics.
-		message: Human-readable result summary.
-		optional: Whether the check is informational rather than required.
+		outcome: Final status, after optional checks are taken into account.
+		message: Short summary for people.
+		optional: Whether the check only informs and is not required.
 	"""
 
 	name: str
@@ -132,7 +132,7 @@ class OracleReport:
 
 	@property
 	def ok(self) -> bool:
-		"""Returns whether every required check avoided failure."""
+		"""Returns whether no required check failed."""
 		return all(
 			entry.outcome != CheckOutcome.FAILED for entry in self.results if not entry.optional
 		)
@@ -150,7 +150,7 @@ class OracleReport:
 
 @dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
 class BaseCheck(Checkable, abc.ABC):
-	"""Base class for named, optionally required oracle checks."""
+	"""Base class for named oracle checks that may be optional."""
 
 	name: str
 	optional: bool = False
@@ -178,19 +178,18 @@ def run_checks(
 	logger: logging.Logger,
 	executor: RuntimeCheckExecutor,
 ) -> OracleReport:
-	"""Evaluates checks and converts their results into a report.
+	"""Evaluates checks and turns their results into a report.
 
-	Checks are isolated from one another. An unexpected exception fails the
-	current required check, or warns for an optional check, without preventing
-	remaining checks from running.
+	Each check runs on its own. An unexpected exception fails the current check, or warns for an
+	optional check, and the remaining checks still run.
 
 	Args:
-		checks: Checks to evaluate in order.
-		logger: Logger used for unexpected check exceptions.
-		executor: Phase executor supplied to every check.
+		checks: Checks to evaluate, in order.
+		logger: Receives unexpected check exceptions.
+		executor: Phase executor given to every check.
 
 	Returns:
-		A report containing one entry per check.
+		A report with one entry per check.
 	"""
 	results: list[CheckEntry] = []
 
@@ -204,8 +203,8 @@ def run_checks(
 				outcome = CheckOutcome.WARNING if check.optional else CheckOutcome.FAILED
 				message = result.message or "failed"
 		except Exception as exc:
-			# Preserve phase progress while recording implementation errors as
-			# failures of the affected check
+			# Keep the phase going, and record a coding error as a failure of the check that raised
+			# it.
 			outcome = CheckOutcome.WARNING if check.optional else CheckOutcome.FAILED
 			message = f"unexpected error: {type(exc).__name__}: {exc}"
 			logger.exception(
@@ -231,18 +230,18 @@ def build_oracle_report(
 	requirements: Callable[[], Sequence[BaseCheck]],
 	executor: RuntimeCheckExecutor,
 ) -> OracleReport:
-	"""Enumerates and evaluates the checks for an oracle phase.
+	"""Lists and evaluates the checks of an oracle phase.
 
-	Failure to generate the requirement list is represented as a synthetic
-	failed entry so callers always receive a structured report.
+	If building the check list fails, the report holds a single failed entry named <requirements>,
+	so callers always get a report.
 
 	Args:
-		logger: Logger used for requirement and check failures.
-		requirements: Callable that generates the phase checks.
-		executor: Phase executor forwarded to the generated checks.
+		logger: Receives requirement and check failures.
+		requirements: Callable that builds the phase checks.
+		executor: Phase executor passed to those checks.
 
 	Returns:
-		The completed oracle report.
+		The finished oracle report.
 	"""
 	try:
 		checks = requirements()
@@ -250,7 +249,7 @@ def build_oracle_report(
 		message = f"failed to enumerate requirements: {type(exc).__name__}: {exc}"
 		logger.error(message)
 
-		# Report setup failures through the same I/O stream as check failures
+		# Report a setup failure as a failed entry, like a check failure.
 		return OracleReport(
 			results=(
 				CheckEntry(
@@ -272,16 +271,16 @@ def log_oracle_report(
 	report: OracleReport,
 	verbose: bool = False,
 ) -> bool:
-	"""Logs an oracle report using severity appropriate to each outcome.
+	"""Logs an oracle report, with a log level that fits each outcome.
 
-	Successful checks are omitted by default to keep normal output concise.
-	Warnings and failures are always logged.
+	Passing checks are left out by default to keep the output short. Warnings and failures are
+	always logged.
 
 	Args:
-		logger: Destination for report messages.
-		label: Oracle phase label included in each message.
+		logger: Receives the messages.
+		label: Phase label put in each message.
 		report: Report to log.
-		verbose: Whether to log successful checks.
+		verbose: Whether to log passing checks.
 
 	Returns:
 		True when all required checks passed.

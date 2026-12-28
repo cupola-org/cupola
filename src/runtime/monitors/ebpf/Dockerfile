@@ -11,4 +11,6 @@ RUN apt-get update \
 
 COPY file_events.bt /opt/recorder/file_events.bt
 
-ENTRYPOINT ["bpftrace", "/opt/recorder/file_events.bt"]
+# Some Docker hosts expose the directory without mounting tracefs there.
+# Mount it inside the recorder only when the existing mount is unavailable.
+ENTRYPOINT ["/bin/sh", "-ec", "if ! test -r /sys/kernel/tracing/available_events; then mount -t tracefs tracefs /sys/kernel/tracing; fi; exec bpftrace /opt/recorder/file_events.bt \"$@\"", "file-events"]

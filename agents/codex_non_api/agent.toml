@@ -7,8 +7,8 @@ trace_format = "codex"
 [[files]]
 target = ".codex/auth.json"
 sources = [
-  "${AEBENCH_CODEX_AUTH_FILE}",
+  "${CUPOLA_CODEX_AUTH_FILE}",
   "${CODEX_HOME}/auth.json",
   "~/.codex/auth.json",
 ]
-hint = "run `codex login` or set AEBENCH_CODEX_AUTH_FILE"
+hint = "run `codex login` or set CUPOLA_CODEX_AUTH_FILE"

@@ -12,13 +12,13 @@ const config = {
           group: "standard-personal",
           access: { type: "zhipu-coding-plan-api-key", apiKey: key },
           api: { type: "anthropic-messages", baseUrl: "https://api.z.ai/api/anthropic" },
-          personalModelIds: ["glm-5.3-flash"],
+          personalModelIds: ["glm-5.4"],
         },
       }],
     },
     modelConfigRules: { providerModelRules: [], manualProviderModelRules: [] },
     defaultModelSelection: {
-      providerId: "zai-coding", modelId: "glm-5.3-flash", options: { reasoningLevel: "high" },
+      providerId: "zai-coding", modelId: "glm-5.4", options: { reasoningLevel: "high" },
     },
   },
 };

@@ -1,7 +1,7 @@
-"""The eBPF file-events recorder as a monitor: it never fails the run.
+"""The eBPF file-events recorder as a monitor. It never fails the run.
 
-A recorder that cannot start, or that breaks later, leaves the run as it is and
-says so in its status (FileEventsInfo).
+A recorder that cannot start, or that breaks later, leaves the run as it is and says so in its
+status, FileEventsInfo.
 """
 
 from __future__ import annotations
@@ -19,20 +19,20 @@ logger = logging.getLogger(__name__)
 
 
 class FileEventsMonitor(Monitor):
-	"""Records the agent container's file, exec and fork events into `trace_dir`."""
+	"""Records the agent container's file, exec and fork events into trace_dir."""
 
 	name = "eBPF file recorder"
 
 	def __init__(self, trace_dir: Path, *, mode: str, build_log: Path) -> None:
 		self.trace_dir = trace_dir
-		# --file-events: "off" never starts a recorder, and reports it disabled.
+		# With --file-events off, no recorder starts and the monitor reports itself disabled.
 		self.mode = mode
 		self.build_log = build_log
 		self.info: FileEventsInfo | None = None
 		self._recorder: FileEventsRecorder | None = None
 
 	def prepare(self) -> AgentSetup:
-		"""Adds nothing to the agent's container: the recorder runs next to it."""
+		"""Adds nothing to the agent's container, since the recorder runs next to it."""
 		return AgentSetup()
 
 	def start(self, runtime: BenchRuntime) -> None:
@@ -67,8 +67,8 @@ class FileEventsMonitor(Monitor):
 		self.info = FileEventsInfo(status="unavailable", reason=reason)
 
 	def verify(self, runtime: BenchRuntime) -> None:
-		# The aeshell monitor, verified before this one, ran its probe shell, so its
-		# exec should be recorded.
+		# The shell monitor, verified before this one, ran its probe shell, so its exec should be
+		# recorded.
 		if self._recorder is not None and not self._recorder.saw_exec():
 			logger.warning("the eBPF file recorder saw no exec of the monitoring probe")
 
@@ -89,7 +89,7 @@ class FileEventsMonitor(Monitor):
 		return []
 
 	def capture(self, runtime: BenchRuntime | None) -> None:
-		"""Nothing to capture: the raw record is complete once the recorder stops."""
+		"""Nothing to capture. The raw record is complete once the recorder stops."""
 
 	def abort(self) -> None:
 		self.stop()

@@ -8,4 +8,5 @@ __pycache__
 *.pyc
 dist
 outputs
-src/runtime/monitors/aeshell/shim/target
+src/runtime/monitors/cush/bin/target
+aebench/

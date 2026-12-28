@@ -1,5 +1,6 @@
-"""Tests that a monitored run records file events by default, next to the container,
-and always stops the recorder, with fakes for the container, broker and recorder."""
+"""Tests that a monitored run records file events by default next to the container and always stops the
+recorder, using fakes for the container, broker and recorder.
+"""
 
 from __future__ import annotations
 
@@ -13,18 +14,18 @@ import pytest
 from config import AppState, resolve_settings
 from models import (
 	AgentResult,
-	CaseStatus,
 	FileEventsInfo,
 	OracleResult,
 	OracleStatus,
 	RunOptions,
 	RuntimeInfo,
 	RuntimeMode,
+	TaskStatus,
 )
 from project_config import load_project_config
-from runtime.case_runner import run_case
+from runtime.task_runner import run_task
 
-_FIXTURE = Path(__file__).parent / "mock-case" / "fixture"
+_FIXTURE = Path(__file__).parent / "mock-task" / "fixture"
 
 
 @pytest.fixture(autouse=True)
@@ -35,9 +36,9 @@ def _mock_agent_key(monkeypatch: pytest.MonkeyPatch) -> None:
 def _docker_context(tmp_path: Path) -> tuple[AppState, Path]:
 	project = tmp_path / "project"
 	shutil.copytree(_FIXTURE, project)
-	case_toml = project / "bundles" / "mock_apt_case" / "case.toml"
-	case_toml.write_text(
-		case_toml.read_text(encoding="utf-8").replace(
+	task_toml = project / "bundles" / "mock_apt_task" / "task.toml"
+	task_toml.write_text(
+		task_toml.read_text(encoding="utf-8").replace(
 			'mode = "local"\ntimeout_ms',
 			'mode = "docker"\nimage = "aebench-agent:latest"\ntimeout_ms',
 		),
@@ -45,12 +46,12 @@ def _docker_context(tmp_path: Path) -> tuple[AppState, Path]:
 	)
 	state = load_project_config(project)
 	return AppState(project_state=state, settings=resolve_settings(state)), (
-		project / "bundles" / "mock_apt_case"
+		project / "bundles" / "mock_apt_task"
 	)
 
 
 class _Fakes:
-	"""Patches the container, broker, shim and recorder, logging the order of calls."""
+	"""Patches the container, broker, shell monitor and recorder, logging the order of calls."""
 
 	def __init__(self, monkeypatch: pytest.MonkeyPatch, *, start_error: Exception | None = None):
 		self.events: list[str] = []
@@ -68,7 +69,7 @@ class _Fakes:
 				events.append("container-start")
 
 			def snapshot(self, _session: Any) -> str:
-				self.saved_image = "aebench-oracle-snapshots:test"
+				self.saved_image = "run-oracle-snapshots:test"
 				return self.saved_image
 
 			def stop(self, _session: Any) -> None:
@@ -130,24 +131,24 @@ class _Fakes:
 				return FileEventsInfo(status="recorded", raw_path=str(self.raw_path), events=5)
 
 		class StubOracleRunner:
-			def execute(self, _case_root: Path, **_kwargs: Any) -> OracleResult:
+			def execute(self, _task_root: Path, **_kwargs: Any) -> OracleResult:
 				events.append("oracle")
 				return OracleResult(status=OracleStatus.SUCCESS, score=4)
 
 		self.runtime = FakeDockerRuntime()
-		monkeypatch.setattr("runtime.case_runner.get_runtime", lambda *_a, **_k: self.runtime)
-		monkeypatch.setattr("runtime.case_runner.prepare_agent_runtime", lambda _r: None)
-		monkeypatch.setattr("runtime.monitors.aeshell.monitor.BrokerProcess", FakeBroker)
+		monkeypatch.setattr("runtime.task_runner.get_runtime", lambda *_a, **_k: self.runtime)
+		monkeypatch.setattr("runtime.task_runner.prepare_agent_runtime", lambda _r: None)
+		monkeypatch.setattr("runtime.monitors.cush.monitor.BrokerProcess", FakeBroker)
 		monkeypatch.setattr("runtime.monitors.ebpf.monitor.FileEventsRecorder", FakeRecorder)
-		monkeypatch.setattr("runtime.monitors.aeshell.monitor.install_shim", lambda _r: None)
+		monkeypatch.setattr("runtime.monitors.cush.monitor.install_cush", lambda _r: None)
 		monkeypatch.setattr(
 			"runtime.monitors.workspace.monitor.check_system_files", lambda *_a: None
 		)
 		monkeypatch.setattr(
-			"runtime.monitors.aeshell.monitor.verify_monitoring",
-			lambda _runtime, _broker: events.append("shim-probe"),
+			"runtime.monitors.cush.monitor.verify_monitoring",
+			lambda _runtime, _broker: events.append("cush-probe"),
 		)
-		monkeypatch.setattr("runtime.case_runner.DirectOracleRunner", StubOracleRunner)
+		monkeypatch.setattr("runtime.task_runner.DirectOracleRunner", StubOracleRunner)
 		self.agent(monkeypatch)
 
 	def agent(self, monkeypatch: pytest.MonkeyPatch, error: BaseException | None = None) -> None:
@@ -159,17 +160,17 @@ class _Fakes:
 				raise error
 			return AgentResult(model=model, exit_code=0)
 
-		monkeypatch.setattr("runtime.case_runner.run_agent", fake_agent)
+		monkeypatch.setattr("runtime.task_runner.run_agent", fake_agent)
 
 	def before(self, first: str, second: str) -> bool:
 		return self.events.index(first) < self.events.index(second)
 
 
 def _run(tmp_path: Path, **options: Any) -> Any:
-	context, case_dir = _docker_context(tmp_path)
-	return run_case(
+	context, task_dir = _docker_context(tmp_path)
+	return run_task(
 		context,
-		case_dir,
+		task_dir,
 		options=RunOptions(
 			agent_type="mock_agent", model_name="gpt-test", monitor_commands=True, **options
 		),
@@ -184,11 +185,11 @@ def test_a_monitored_run_records_file_events_by_default(
 
 	result = _run(tmp_path)
 
-	assert result.status == CaseStatus.SUCCESS
+	assert result.status == TaskStatus.SUCCESS
 	# Started on the agent's container once it exists, before the probe shell runs.
 	assert fakes.before("container-start", "recorder-start:c0ffee")
-	assert fakes.before("recorder-start:c0ffee", "shim-probe")
-	# Stopped, then summarized from its own raw file; never linked to commands.jsonl.
+	assert fakes.before("recorder-start:c0ffee", "cush-probe")
+	# Stopped, then summarized from its own raw file, and never linked to commands.jsonl.
 	assert fakes.before("recorder-stop", "recorder-summary")
 	assert fakes.before("recorder-summary", "container-stop")
 	assert not [event for event in fakes.events if "link" in event]
@@ -214,7 +215,7 @@ def test_a_recorder_that_cannot_start_leaves_the_run_unharmed(
 
 	result = _run(tmp_path)
 
-	assert result.status == CaseStatus.SUCCESS
+	assert result.status == TaskStatus.SUCCESS
 	assert result.runtime_result.error is None
 	info = result.runtime_result.command_monitor.file_events
 	assert info is not None and info.status == "unavailable"
@@ -231,13 +232,13 @@ def test_the_recorder_is_stopped_when_setup_fails(
 	fakes = _Fakes(monkeypatch)
 
 	def broken_probe(_runtime: Any, _broker: Any) -> None:
-		raise RuntimeError("the shim never reached the broker")
+		raise RuntimeError("cush never reached the broker")
 
-	monkeypatch.setattr("runtime.monitors.aeshell.monitor.verify_monitoring", broken_probe)
+	monkeypatch.setattr("runtime.monitors.cush.monitor.verify_monitoring", broken_probe)
 
 	result = _run(tmp_path)
 
-	assert result.status == CaseStatus.ERROR
+	assert result.status == TaskStatus.ERROR
 	assert "agent" not in fakes.events
 	assert fakes.before("recorder-stop", "recorder-summary")
 
@@ -262,7 +263,7 @@ def test_file_events_off_never_starts_the_recorder(
 
 	result = _run(tmp_path, file_events="off")
 
-	assert result.status == CaseStatus.SUCCESS
+	assert result.status == TaskStatus.SUCCESS
 	assert fakes.recorders == []
 	info = result.runtime_result.command_monitor.file_events
 	assert info is not None and info.status == "disabled"

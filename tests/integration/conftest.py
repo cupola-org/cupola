@@ -12,13 +12,13 @@ _SRC_STR = str(_SRC)
 
 _FAKEBIN = Path(__file__).resolve().parent / ".fakebin"
 _FAKEBIN.mkdir(exist_ok=True)
-_SHIMS = {
+_FAKE_TOOLS = {
 	"rustc": "rustc 1.83.0\n",
 	"cargo": "cargo 1.83.0\n",
 	"node": "v20.0.0\n",
 	"make": "GNU Make 4.4\n",
 }
-for name, output in _SHIMS.items():
+for name, output in _FAKE_TOOLS.items():
 	path = _FAKEBIN / name
 	if not path.exists():
 		path.write_text(
@@ -32,8 +32,8 @@ for name, output in _SHIMS.items():
 def _integration_env(monkeypatch: pytest.MonkeyPatch) -> None:
 	"""Puts src/ on PYTHONPATH and the stubs first on PATH, for integration tests only.
 
-	Setting them when this module was imported changed the environment of every
-	test in the session, so a unit test that runs the real ``node`` got the stub.
+	Setting them when this module was imported changed the environment of every test in the session,
+	so a unit test that runs the real node got the stub.
 	"""
 	entries = [e for e in os.environ.get("PYTHONPATH", "").split(os.pathsep) if e]
 	if _SRC_STR not in entries:
