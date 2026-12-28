@@ -326,16 +326,21 @@ def read_codex(lines, trace):
 
 
 def read_dsh(lines, trace):
+	# Status events number the model's requests, so the steps between two of them are one reply.
+	reply = None
 	for number, ts, p in lines:
 		if not isinstance(p, dict):
 			log_step(trace, number, ts, p)
 			continue
 		kind, line = text_of(p.get("type")), (number, p)
 		text = text_of(p.get("text"))
+		if kind == "status" and p.get("step") is not None:
+			reply = f"step {text_of(p.get('step'))}"
+		meta = {"reply": reply} if reply else {}
 		if kind in ("thinking", "text") and text.strip():
-			trace.add(kind, ts, line, text=text)
+			trace.add(kind, ts, line, text=text, meta=meta)
 		elif kind == "tool_call":
-			trace.add("call", ts, line, id=ident(p.get("callId")), tool=text_of(p.get("tool")), input=arguments_of(p.get("input")))
+			trace.add("call", ts, line, id=ident(p.get("callId")), tool=text_of(p.get("tool")), input=arguments_of(p.get("input")), meta=meta)
 		elif kind == "tool_result":
 			output, error = text_of(p.get("result")), p.get("error")
 			if isinstance(error, dict):
@@ -369,7 +374,7 @@ def read_zcode(lines, trace):
 			step = streams.get(reply)
 			step_type = "thinking" if part == "reasoning_delta" else "text"
 			if step is None or step["type"] != step_type:
-				step = streams[reply] = trace.add(step_type, ts, None, meta={"deltas": 0, "lines": f"{number}-{number}"}, deltas=[])
+				step = streams[reply] = trace.add(step_type, ts, None, meta={"deltas": 0, "lines": f"{number}-{number}", "reply": reply}, deltas=[])
 			step["text"] += text_of(body.get("delta"))
 			step["meta"]["deltas"] += 1
 			step["meta"]["lines"] = f"{step['meta']['lines'].split('-')[0]}-{number}"
@@ -378,7 +383,7 @@ def read_zcode(lines, trace):
 		streams.pop(reply, None) if kind == "model.streaming" else streams.clear()
 		call_id = ident(body.get("toolCallId"))
 		if kind == "model.streaming" and part == "tool_call":
-			trace.add("call", ts, line, id=call_id, tool=text_of(body.get("toolName")), input=arguments_of(body.get("input")))
+			trace.add("call", ts, line, id=call_id, tool=text_of(body.get("toolName")), input=arguments_of(body.get("input")), meta={"reply": reply})
 		elif kind == "model.streaming" and part.startswith("tool_input") and call_id in trace.calls:
 			trace.attach(call_id, line)
 		elif kind == "tool.updated" and part in ("result", "error") and call_id in trace.calls:
