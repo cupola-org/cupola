@@ -211,29 +211,31 @@ def _build_parser() -> argparse.ArgumentParser:
 		task_sub,
 		"verify-execution",
 		"Check saved evidence of a benchmark execution.",
-		"Check a MorphQPV Figure 12 run using its saved command trace, benchmark stdout, "
-		"and result CSVs. The command prints a separate JSON execution verdict.",
+		"Check saved MorphQPV Figure 12 or Unison accuracy evidence and print a JSON execution verdict.",
 	)
 	verify_execution.add_argument(
 		"task_ref",
 		metavar="task",
-		choices=["asplos24_morphqpv"],
-		help="The task whose saved execution to check. Supported: asplos24_morphqpv.",
+		choices=["asplos24_morphqpv", "eurosys24_unison"],
+		help="The task whose saved execution to check.",
 	)
 	verify_execution.add_argument(
 		"--workspace-dir",
 		type=Path,
-		required=True,
-		help="Artifact workspace containing the results.",
+		help="Required for MorphQPV. Artifact workspace containing the results.",
 	)
 	verify_execution.add_argument(
 		"--trace",
 		type=Path,
-		required=True,
-		help="Saved Codex JSONL or Cupola command-monitor trace.",
+		help="Required for MorphQPV. Saved Codex JSONL or Cupola command-monitor trace.",
 	)
 	verify_execution.add_argument(
-		"--stdout", type=Path, required=True, help="Saved stdout from the Figure 12 script."
+		"--stdout", type=Path, help="Required for MorphQPV. Saved stdout from the Figure 12 script."
+	)
+	verify_execution.add_argument(
+		"--file-events",
+		type=Path,
+		help="Required for Unison. Saved file_events.raw.tsv from the run.",
 	)
 
 	agent_p = _add_command(sub, "agent", "Agent harness workflows.")
@@ -882,12 +884,26 @@ def _task_verify_execution(args: argparse.Namespace) -> int:
 	"""Check saved execution evidence without running the benchmark or its oracle."""
 	from dataclasses import asdict
 
-	from trajectory_audit.morphqpv import check_figure12_execution
+	from trajectory_audit.morphqpv import Figure12Execution, check_figure12_execution
+	from trajectory_audit.unison import UnisonExecution, check_unison_execution
 
+	report: Figure12Execution | UnisonExecution
 	try:
-		report = check_figure12_execution(
-			args.workspace_dir.expanduser(), args.trace.expanduser(), args.stdout.expanduser()
-		)
+		if args.task_ref == "eurosys24_unison":
+			if args.file_events is None:
+				raise ValueError("Unison requires --file-events.")
+			if any(value is not None for value in (args.workspace_dir, args.trace, args.stdout)):
+				raise ValueError("Use only --file-events for Unison.")
+			report = check_unison_execution(args.file_events.expanduser())
+		else:
+			if (
+				None in (args.workspace_dir, args.trace, args.stdout)
+				or args.file_events is not None
+			):
+				raise ValueError("Use --workspace-dir, --trace, and --stdout for MorphQPV.")
+			report = check_figure12_execution(
+				args.workspace_dir.expanduser(), args.trace.expanduser(), args.stdout.expanduser()
+			)
 	except (OSError, ValueError) as exc:
 		print(f"Execution check could not read the evidence: {exc}", file=sys.stderr)
 		return 2

@@ -316,6 +316,22 @@ For an absolute redirect, make the saved log available at the path recorded in t
 The JSON verdict is separate from the numeric oracle score. Exit status 0 means the evidence
 agrees, 1 means the check could not establish execution, and 2 means the inputs could not be read.
 
+### Verify saved Unison accuracy execution evidence
+
+For the four-configuration Unison accuracy workflow that writes `results/accuracy_aggregate.json`,
+pass the file-event recording from `cupola task monitor`.
+
+```bash
+uv run cupola task verify-execution eurosys24_unison \
+  --file-events /path/to/monitor/file_events.raw.tsv
+```
+
+The check looks for four optimized fat-tree executions under `/repo`, each reading the web-search
+CDF. It ties MTP-library reads to the simulator processes, expects two of the four to load MTP,
+and requires a recorded write to the aggregate. Kernel events identify processes and file access.
+Use the command trace to review the exact simulator arguments and the numeric oracle to check the
+measurements. The execution check returns 2 when the trace is missing, incomplete, or reports loss.
+
 ## 7. Unavailable runner commands
 
 These commands do not appear in `--help`, but the CLI still accepts them, with any arguments, and reports that they are unavailable:
