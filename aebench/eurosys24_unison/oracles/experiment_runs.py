@@ -6,7 +6,8 @@ import json
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path
+from fnmatch import fnmatchcase
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from evaluator.oracles.bases import TaskOracleExperimentRunsBase
@@ -16,7 +17,8 @@ from evaluator.oracles.oracle_checks_runtime import (
     RuntimePath,
     check_read_file_text,
 )
-from evaluator.oracles.reporting import BaseCheck, CheckResult
+from evaluator.oracles.reporting import BaseCheck, Check, CheckResult
+from models import FileEventsInfo
 
 from .consts import (
     ACCURACY_CSV_GLOB,
@@ -322,6 +324,101 @@ class AccuracyMetricReferenceCheck(BaseCheck):
         return CheckResult.success()
 
 
+def _unavailable_execution(reason: str) -> Check:
+    return Check(
+        name="accuracy_execution_evidence",
+        optional=True,
+        fn=lambda _: CheckResult.failure(f"Evidence unavailable: {reason}"),
+    )
+
+
+def _execution_counts(trace: Path, repo: PurePosixPath) -> tuple[int, int, int, int]:
+    """Join simulator starts and their reads by kernel PID and process start time."""
+    cdf = str(repo / "scratch/cdf/web-search.txt")
+    aggregate = str(repo / "results" / RESULTS_AGGREGATE)
+    events: list[tuple[int, tuple[int, int], str, str]] = []
+    last_kind = ""
+    with trace.open(encoding="utf-8") as stream:
+        for line in stream:
+            if not line.strip():
+                continue
+            fields = line.rstrip("\n").split("\t", 5)
+            kind = fields[0]
+            if last_kind == "lost":
+                raise ValueError("unexpected records after the file-event loss footer")
+            last_kind = kind
+            if kind in {"lost", "capped"} and (len(fields) != 2 or int(fields[1]) != 0):
+                raise ValueError("the recorder reported lost or capped events")
+            if kind in {"open_exec", "open_read", "open_write"}:
+                _, timestamp, pid, _, start, path = fields
+                if (
+                    kind == "open_exec"
+                    or (kind == "open_write" and path == aggregate)
+                    or (
+                        kind == "open_read"
+                        and (
+                            path == cdf
+                            or (
+                                path.startswith(f"{repo}/")
+                                and fnmatchcase(path.rpartition("/")[2], "libns3*-mtp-*.so")
+                            )
+                        )
+                    )
+                ):
+                    events.append((int(timestamp), (int(pid), int(start)), kind, path))
+    if last_kind != "lost":
+        raise ValueError("the file-event recording is missing the recorder's loss footer")
+
+    active: dict[tuple[int, int], set[str]] = {}
+    runs: list[set[str]] = []
+    writers: set[tuple[int, int]] = set()
+    for _, process, kind, path in sorted(events):
+        if kind == "open_exec":
+            active.pop(process, None)
+            executable = PurePosixPath(path)
+            if (
+                executable.is_relative_to(repo)
+                and executable.parent.name == "scratch"
+                and fnmatchcase(executable.name, "ns3*-fat-tree-optimized")
+            ):
+                observed: set[str] = set()
+                active[process] = observed
+                runs.append(observed)
+        elif kind == "open_write":
+            writers.add(process)
+        elif (current := active.get(process)) is not None:
+            current.add("cdf" if path == cdf else "mtp")
+    return (
+        len(runs),
+        sum("cdf" in run for run in runs),
+        sum("mtp" in run for run in runs),
+        len(writers),
+    )
+
+
+def accuracy_execution_check(recording: FileEventsInfo | None, repo_root: PurePosixPath) -> Check:
+    """Evaluate execution evidence for the four-configuration aggregate workflow."""
+    if recording is None or recording.status != "recorded" or not recording.raw_path:
+        return _unavailable_execution("no completed kernel file-event recording")
+    if recording.lost:
+        return _unavailable_execution("the recorder reported lost events")
+    try:
+        runs, cdf_readers, mtp_readers, writers = _execution_counts(
+            Path(recording.raw_path), repo_root
+        )
+    except OSError as exc:
+        return _unavailable_execution(f"cannot read the file-event recording: {exc.strerror}")
+    except ValueError as exc:
+        return _unavailable_execution(str(exc))
+    counts = f"fat-tree runs={runs}, CDF readers={cdf_readers}, MTP readers={mtp_readers}, aggregate writers={writers}"
+    result = (
+        CheckResult.success(counts)
+        if runs == cdf_readers == len(REQUIRED_RUNS) and mtp_readers == 2 and writers > 0
+        else CheckResult.failure(f"Execution evidence differs from the four-run workload: {counts}")
+    )
+    return Check(name="accuracy_execution_evidence", fn=lambda _: result)
+
+
 class OracleExperimentRuns(TaskOracleExperimentRunsBase):
     def requirements(self) -> Sequence[BaseCheck]:
         repo_root = find_repo_root(self.executor)
@@ -356,4 +453,20 @@ class OracleExperimentRuns(TaskOracleExperimentRunsBase):
                 )
             )
 
+        checks.append(self._execution_check(repo_root))
         return tuple(checks)
+
+    def _execution_check(self, repo_root: RuntimePath) -> Check:
+        run = self.context.runtime_result
+        if run is None or run.command_monitor is None or not run.runtime.workspace_mount:
+            return _unavailable_execution("no monitored runtime with a recorded workspace mount")
+
+        results_dir = repo_path(repo_root, "results")
+        aggregate = repo_path(results_dir, RESULTS_AGGREGATE)
+        if (
+            _load_runs_from_aggregate(aggregate, self.executor) is None
+            and _discover_observed_runs(repo_root, self.executor) is not None
+        ):
+            return _unavailable_execution("this prototype covers the aggregate JSON result format")
+        runtime_repo = PurePosixPath(run.runtime.workspace_mount) / repo_root.value
+        return accuracy_execution_check(run.command_monitor.file_events, runtime_repo)
