@@ -48,11 +48,11 @@ def check_unison_execution(file_events: Path) -> UnisonExecution:
 				simulators.append(simulator)
 		elif kind == "open_write":
 			writers.add(process)
-		elif (simulator := active.get(process)) is not None:
+		elif (active_run := active.get(process)) is not None:
 			if path == _CDF:
-				simulator.read_cdf = True
+				active_run.read_cdf = True
 			else:
-				simulator.read_mtp = True
+				active_run.read_mtp = True
 
 	process_count = len(simulators)
 	cdf_count = sum(s.read_cdf for s in simulators)
