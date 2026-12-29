@@ -136,8 +136,14 @@ def _python_invocation(argv: list[str]) -> tuple[list[str], bool] | None:
 	if not argv or not _PYTHON.fullmatch(PurePosixPath(argv[0]).name):
 		return None
 	args = argv[1:]
-	while args and args[0] in {"-u", "-B"}:
-		args = args[1:]
+	while args:
+		option = args[0]
+		if option == "-W":
+			args = args[2:]
+		elif option in {"-u", "-B"} or option.startswith("-W"):
+			args = args[1:]
+		else:
+			break
 	return (args[1:], shell_command) if args and PurePosixPath(args[0]) == _SCRIPT else None
 
 

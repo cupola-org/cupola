@@ -306,11 +306,15 @@ uv run cupola task verify-execution asplos24_morphqpv \
   --stdout /path/to/artifact-workspace/figure12.log
 ```
 
-The trace can be saved Codex JSONL or the Cupola command monitor's `commands.jsonl`. The check recognizes
-direct Python invocations of `examples/fig12-confidence.py`, with broker-captured stdout or a
-shell wrapper that redirects the command's stdout to the supplied log. The JSON verdict is
-separate from the numeric oracle score. Exit status 0 means the evidence agrees, 1 means the
-check could not establish execution, and 2 means the inputs could not be read.
+The trace can be saved Codex JSONL or the Cupola command monitor's `commands.jsonl`. The check
+recognizes direct Python invocations of `examples/fig12-confidence.py`, including invocations
+with Python warning filters such as `-W ignore`. It accepts broker-captured stdout or a shell
+wrapper that redirects the script's stdout to the supplied log. For a shell wrapper, the recorded
+exit code applies to the wrapper. Relative redirects are resolved under the supplied workspace.
+For an absolute redirect, make the saved log available at the path recorded in the trace.
+
+The JSON verdict is separate from the numeric oracle score. Exit status 0 means the evidence
+agrees, 1 means the check could not establish execution, and 2 means the inputs could not be read.
 
 ## 7. Unavailable runner commands
 

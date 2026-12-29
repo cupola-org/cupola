@@ -44,12 +44,20 @@ def _codex_record(command: str, *, exit_code: int = 0) -> dict[str, object]:
 	}
 
 
+@pytest.mark.parametrize(
+	"command",
+	[
+		"MPLBACKEND=Agg .venv/bin/python -u examples/fig12-confidence.py > attempt.log 2>&1",
+		".venv/bin/python -W ignore examples/fig12-confidence.py > attempt.log 2>&1; "
+		"tail -30 attempt.log; wc -l examples/fig12-confidence/distribution_samples64.csv",
+		"python3 -Wignore::DeprecationWarning -B examples/fig12-confidence.py > attempt.log",
+	],
+)
 def test_cli_checks_completed_codex_execution(
-	evidence: tuple[Path, Path, Path], capsys: pytest.CaptureFixture[str]
+	evidence: tuple[Path, Path, Path], capsys: pytest.CaptureFixture[str], command: str
 ) -> None:
 	workspace, trace, stdout = evidence
-	command = "/bin/bash -lc 'MPLBACKEND=Agg .venv/bin/python -u examples/fig12-confidence.py > attempt.log 2>&1'"
-	trace.write_text(json.dumps(_codex_record(command)), encoding="utf-8")
+	trace.write_text(json.dumps(_codex_record(f"/bin/bash -lc '{command}'")), encoding="utf-8")
 	code = cli_main(
 		[
 			"task",
@@ -79,6 +87,8 @@ def test_cli_checks_completed_codex_execution(
 		("/bin/bash -lc 'python examples/fig12-confidence.py > different.log'", 0),
 		("/bin/bash -lc 'python examples/fig12-confidence.py > attempt.log'", 1),
 		("/bin/bash -lc 'python examples/fig12-confidence.py 2> attempt.log'", 0),
+		("/bin/bash -lc 'python -W examples/fig12-confidence.py > attempt.log'", 0),
+		("/bin/bash -lc 'python -W ignore -c pass examples/fig12-confidence.py > attempt.log'", 0),
 	],
 )
 def test_valid_csvs_without_matching_execution_fail(
