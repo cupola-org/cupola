@@ -16,7 +16,7 @@ from typing import TypeVar
 from models import CommandMonitorInfo, FinalContentInfo, SystemFilesCheck, TrackedFilesCheck
 
 from ...backend import BenchRuntime
-from ...workspace_capture import (
+from ...changes import (
 	capture_final_workspace,
 	check_system_files,
 	check_tracked_files,

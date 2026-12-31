@@ -90,6 +90,9 @@
     },
     "asplos25_unizk": {
       "path": "aebench/asplos25_unizk"
+    },
+    "sosp26_sash": {
+      "path": "aebench/sosp26_sash"
     }
   }
 }

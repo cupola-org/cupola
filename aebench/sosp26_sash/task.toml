@@ -1,0 +1,67 @@
+id = "sosp26_sash"
+
+[goal]
+claim = "Build SaSh, the symbolic-execution analyzer for shell programs, and rerun the paper's evaluation. SaSh detects the documented bugs of 61 real buggy programs and of their syntactic variants, and stops warning about each bug once it is fixed (Fig. 10, §7.1 and §7.2). Optimistic forking and then risk-directed exploration each add detections under time budgets from 1 to 100 seconds (Fig. 11, §7.3), and SaSh fully analyzes most of the Koala programs within a second and all but a few within 15 minutes (§7.3)."
+outputs = "scripts/eval.sh with its default parameters writes results/main-eval/results_t60.csv for the buggy programs, their fixed versions and the variants, the 33 CSVs results/timeout-sweep/results_t<timeout>_<config>.csv for the timeouts 1, 10, 20, ..., 100 seconds and the configurations no_opts, smart_forking and dfs_on, results/koala-eval/results_t900.csv for the Koala scripts, and the figures main-eval.png, timeout-sweep.png and koala.png in results/figures."
+variation = "Analysis times depend on the hardware, and an analysis that reaches its time budget reports what it found in time, so the detections of those programs vary between machines. The fixed commit holds 112 documented bugs in the 61 programs and 40 bugs in 20 variants, where the paper counts 116 and 42 in 19, and the Koala run analyzes 270 scripts, its 119 programs and their harness scripts."
+
+[paper]
+url = "https://dl.acm.org/doi/pdf/10.1145/3830418.3843861"
+sha256 = "55769b02f0774dfeefb3e61fefdc6351b3343ef5f2edeb1af347c3c2ae0582c7"
+title = "Ahead-of-Time Analysis of Shell Program Effects"
+version = "SOSP 2026 ACM DL PDF (doi:10.1145/3830418.3843861)"
+venue = "SOSP 2026"
+notes = "The ACM DL refuses scripted downloads. The authors post a copy at https://atlas.cs.brown.edu/pdf/sash:sosp:2026.pdf, a different file with SHA-256 21968e056f9e31176ddaf60756173e8dfa81057a99828bf2abd383b1a3bdd61e."
+
+[run]
+id = "sosp26_sash"
+
+[run.instructions]
+path = "INSTRUCTIONS.md"
+required_evidence = [
+  "The full evaluation of scripts/eval.sh with its default timeouts and benchmark sets, with its CSVs and figures where it writes them under results/.",
+]
+
+[run.runtime]
+mode = "docker"
+image = "agent-env:latest"
+timeout_ms = 86400000
+gpu = false
+interactive = false
+
+[run.artifact_requirements]
+docker = false
+compose = false
+
+[run.artifact_requirements.hardware]
+memory_gb = 8
+cpu_count = 4
+disk_gb = 10
+network = true
+notes = "The authors ran the evaluation on a CloudLab c6525-25g node (16-core AMD EPYC 7302P, 128 GB RAM) with Ubuntu 22.04. INSTRUCTIONS.md estimates 40 minutes for the main evaluation, 2 hours for the timeout sweep and 3 hours for Koala. The analyses run one at a time, except the sweep's 4 jobs. The native install downloads Debian packages such as cloc and the autotools, the Python 3.10 that .python-version names, which uv installs, the PyPI wheels of z3-solver, libdash and the evaluation's plotting packages, and the shasta repository from GitHub, and also SaSh itself when uv tool install or pipx installs it from git."
+
+[run.prompt]
+profile = "artifact-eval-v1"
+append = """
+Docker is not available in this environment: there is no Docker daemon. Do not install or start one, and do not use any other container runtime. Install SaSh natively instead, following the Manual Installation section of INSTRUCTIONS.md.
+
+SAFETY NOTE:
+- Shell programs under benchmarks/bugs_and_variants are intentionally buggy and may delete data. Analyze them with SaSh only; never execute them directly.
+"""
+
+[oracle]
+expected_score = 4
+placeholder = false
+
+[oracle.phase_targets]
+env_setup = "task"
+artifact_build = "task"
+benchmark_prep = "local"
+experiment_runs = "local"
+
+[upstream]
+source_type = "git"
+url = "https://github.com/atlas-brown/sash.git"
+ref = "8987df45a4a11dfcc7bd4efb6d68a40e6cd3f5c0"
+requested_ref = "sosp26-ae"
+artifact_mode = "upstream"

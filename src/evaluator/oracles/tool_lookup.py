@@ -255,7 +255,7 @@ def tool_search_dirs(
 ) -> list[PurePosixPath]:
 	"""Returns the directories searched after the default PATH, in search order.
 
-	check_system_files in runtime.workspace_capture runs the same search on the paths docker diff
+	check_system_files in runtime.changes runs the same search on the paths docker diff
 	lists, so the programs it records come from these directories too.
 	"""
 	root = _resolve(executor, workspace) if workspace is not None else None

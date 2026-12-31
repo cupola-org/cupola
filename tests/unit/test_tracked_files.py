@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from runtime.workspace_capture import (
+from runtime.changes import (
 	TRACKED_FILES_BASENAME,
 	TRACKED_FILES_DIFF_BASENAME,
 	check_tracked_files,
