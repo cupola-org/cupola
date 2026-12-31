@@ -10,7 +10,7 @@ import pathlib
 from collections.abc import Callable, Sequence
 from typing import Protocol, runtime_checkable
 
-from .oracle_checks_runtime import RuntimeCheckExecutor
+from .oracle_checks_runtime import RuntimeCheckExecutor, UnusableImageError
 
 
 class CheckOutcome(enum.Enum):
@@ -202,6 +202,9 @@ def run_checks(
 			else:
 				outcome = CheckOutcome.WARNING if check.optional else CheckOutcome.FAILED
 				message = result.message or "failed"
+		except UnusableImageError as exc:
+			outcome = CheckOutcome.WARNING if check.optional else CheckOutcome.FAILED
+			message = str(exc)
 		except Exception as exc:
 			# Keep the phase going, and record a coding error as a failure of the check that raised
 			# it.

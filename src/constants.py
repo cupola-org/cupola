@@ -45,6 +45,9 @@ REPORT_BASENAME_TEMPLATE = "run_report_{safe_id}.md"
 RUN_METADATA_BASENAME = "run_metadata.json"
 # What a run left on the host Docker daemon, written after the oracle for a task that uses Docker.
 HOST_DOCKER_LEFTOVERS_BASENAME = "host_docker_leftovers.json"
+# The images on the host Docker daemon before the agent started, for the oracle of a task that uses
+# Docker.
+HOST_DOCKER_BEFORE_BASENAME = "host_docker_before.json"
 TRANSCRIPT_BASENAME = "agent_transcript.jsonl"
 RENDERED_LOG_BASENAME = "agent_rendered.log"
 RUNNER_LOG_BASENAME = "runner_output.log"

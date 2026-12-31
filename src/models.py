@@ -503,6 +503,16 @@ class HostDockerLeftovers(_Model):
 	images: list[HostDockerImage] = Field(default_factory=list)
 
 
+class HostDockerBefore(_Model):
+	"""What host_docker_before.json holds, the host daemon's images before the agent started."""
+
+	listed_at: datetime
+	# Why docker ps or docker images failed, in which case image_ids is empty.
+	error: str | None = None
+	# The full ID of each image.
+	image_ids: list[str] = Field(default_factory=list)
+
+
 class HostDockerInfo(_Model):
 	"""The counts of host_docker_leftovers.json that RunResult keeps."""
 

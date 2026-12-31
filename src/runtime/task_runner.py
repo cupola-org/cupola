@@ -18,7 +18,11 @@ from pathlib import Path
 from typing import cast
 
 from config import AppState
-from constants import HOST_DOCKER_LEFTOVERS_BASENAME, RUN_METADATA_BASENAME
+from constants import (
+	HOST_DOCKER_BEFORE_BASENAME,
+	HOST_DOCKER_LEFTOVERS_BASENAME,
+	RUN_METADATA_BASENAME,
+)
 from evaluator import artifact_dir_for, has_local_artifact
 from evaluator.loader import load_task_spec
 from evaluator.oracles.discovery import discover_oracle_classes
@@ -59,7 +63,7 @@ from .agent_runner import (
 )
 from .agents import AgentConfigError, AgentDefinition, load_agent, resolve_secrets
 from .backend import BenchRuntime, DockerRuntime, get_runtime
-from .host_docker import DaemonListing, list_daemon, record_leftovers
+from .host_docker import DaemonListing, list_daemon, record_leftovers, write_images_before
 from .monitors.base import AgentSetup, Monitor
 from .monitors.cush.monitor import ShellMonitor
 from .monitors.cush.recorder import WorkdirSnapshotTarget
@@ -375,6 +379,9 @@ class _TaskRunner:
 		try:
 			if self.run_config.artifact_requirements.docker:
 				self.host_docker_before = list_daemon()
+				write_images_before(
+					self.host_docker_before, self.output_dir / HOST_DOCKER_BEFORE_BASENAME
+				)
 			self.agent_started = datetime.now(timezone.utc)
 			try:
 				self.agent_result = run_agent(
