@@ -3,6 +3,7 @@ description = "Codex CLI with a ChatGPT subscription (~/.codex/auth.json)"
 requires = ["codex"]
 reasoning_effort = "high"
 trace_format = "codex"
+tool_hooks = "codex"
 
 [[files]]
 target = ".codex/auth.json"

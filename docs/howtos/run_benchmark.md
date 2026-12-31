@@ -244,8 +244,8 @@ The command comes with the following requirements and caveats.
 ### Workdir snapshots
 
 `--workdir-snapshots` also takes a btrfs snapshot of the whole
-workspace before every tool call the agent makes (only for the Claude Code
-agents, i.e., `claude` and `claude_non_api`). Set up a btrfs filesystem once, as root:
+workspace before each tool call reported by Claude Code, Codex, DSH or ZCode.
+Set up a btrfs filesystem once, as root:
 
 ```bash
 sudo apt install btrfs-progs
@@ -271,9 +271,10 @@ Workdir snapshots: 214 taken (212 before tool calls, 0 failed, final ok) in /mnt
 - Snapshot `000000` is the workspace before the agent starts, each tool call
   gets one before it runs, and the last is taken after the agent exits. Each
   line of `workdir_snapshots.jsonl` maps a snapshot number to the
-  `tool_use_id` and tool name it preceded, matching the Claude transcript.
-- A snapshot that cannot be taken stops the agent, so no tool runs without a
-  snapshot, and the run ends in an error.
+  `tool_use_id` and tool name it preceded. Codex `exec --json` uses different
+  IDs, so its transcript cannot be joined to the snapshots by ID.
+- If a snapshot request fails, the hook blocks the tool. Claude Code stops
+  the session; other agents may try another tool.
 - The workspace and its snapshots are kept after the run, even with
   `--cleanup-workspace`, and since `rm -r` cannot remove read-only snapshots,
   remove them with `sudo btrfs subvolume delete <snapshots>/* <workspace>`.

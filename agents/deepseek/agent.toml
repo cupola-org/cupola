@@ -2,6 +2,7 @@ description = "DeepSeek Flash with the official DSH CLI"
 requires = ["dsh"]
 reasoning_effort = "high"
 trace_format = "dsh"
+tool_hooks = "claude_code"
 
 [[secrets]]
 name = "DEEPSEEK_API_KEY"

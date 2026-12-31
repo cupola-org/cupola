@@ -2,6 +2,7 @@ description = "GLM-5.4 with ZCode and a Z.AI Coding Plan"
 requires = ["zcode", "node"]
 reasoning_effort = "high"
 trace_format = "zcode"
+tool_hooks = "zcode"
 
 [[secrets]]
 name = "ZAI_CODING_PLAN_KEY"

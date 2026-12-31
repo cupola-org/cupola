@@ -148,10 +148,11 @@ def install_workdir_snapshot_hook(
 	The caller mounts that directory read-only at runtime_hooks_dir. Returns the settings file's
 	path in the runtime, for run_agent(tool_hook_settings=...).
 	"""
-	if agent.config.tool_hooks != ToolHookFormat.CLAUDE_CODE:
+	kind = agent.config.tool_hooks
+	if kind is None:
 		raise ValueError(
 			f"agent {agent.name!r} declares no supported tool_hooks in agent.toml, so it "
-			"cannot take workdir snapshots (supported: claude_code)"
+			"cannot take workdir snapshots"
 		)
 	host_hooks_dir.mkdir(mode=_PRIVATE_DIRECTORY_MODE)
 	_write_private(
@@ -166,7 +167,27 @@ def install_workdir_snapshot_hook(
 			str(_HOOK_CLIENT_TIMEOUT_SECONDS),
 		]
 	)
-	settings = {
+	filename = "hooks.json" if kind == ToolHookFormat.CODEX else TOOL_HOOK_SETTINGS
+	settings = _snapshot_settings(kind, hook)
+	_write_private(host_hooks_dir / filename, json.dumps(settings, indent=1))
+	return f"{runtime_hooks_dir}/{filename}"
+
+
+def _snapshot_settings(kind: ToolHookFormat, hook: str) -> dict[str, object]:
+	if kind == ToolHookFormat.CODEX:
+		hook += " --exit-code-2"
+		command = {"type": "command", "command": hook, "timeout": _HOOK_TIMEOUT_SECONDS}
+		return {"hooks": {"PreToolUse": [{"hooks": [command]}]}}
+	if kind == ToolHookFormat.ZCODE:
+		command = {
+			"type": "command",
+			"command": hook,
+			"timeoutMs": _HOOK_TIMEOUT_SECONDS * 1000,
+			"onError": "deny",
+		}
+		events = {"PreToolUse": [{"hooks": [command]}]}
+		return {"hooks": {"enabled": True, "events": events}}
+	return {
 		# --settings outranks the user settings the agent can write in $CLAUDE_CONFIG_DIR.
 		"disableAllHooks": False,
 		"hooks": {
@@ -188,8 +209,6 @@ def install_workdir_snapshot_hook(
 			]
 		},
 	}
-	_write_private(host_hooks_dir / TOOL_HOOK_SETTINGS, json.dumps(settings, indent=1))
-	return f"{runtime_hooks_dir}/{TOOL_HOOK_SETTINGS}"
 
 
 def prepare_agent_support_dir(

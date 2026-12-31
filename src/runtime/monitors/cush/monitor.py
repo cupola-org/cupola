@@ -13,7 +13,7 @@ from typing import cast
 from models import CommandMonitorInfo
 
 from ...agent_runner import RUNTIME_TOOL_HOOKS_DIR, install_workdir_snapshot_hook
-from ...agents import AgentDefinition
+from ...agents import AgentDefinition, ToolHookFormat
 from ...backend import BenchRuntime
 from ..base import AgentSetup, Monitor
 from .recorder import (
@@ -33,15 +33,17 @@ def snapshot_hook_setup(agent: AgentDefinition, tool_hooks_dir: Path) -> AgentSe
 	"""Installs the agent's workdir snapshot hook, which talks to the broker's socket."""
 	# Written before the container starts, which mounts it read-only. Kept out of the support
 	# directory, which the container mounts writable.
+	# Codex trusts system hooks without also trusting hooks from the artifact.
+	mount = RUNTIME_TOOL_HOOKS_DIR
+	if agent.config.tool_hooks == ToolHookFormat.CODEX:
+		mount = "/etc/codex"
 	settings = install_workdir_snapshot_hook(
 		agent,
 		tool_hooks_dir,
-		RUNTIME_TOOL_HOOKS_DIR,
+		mount,
 		runtime_socket_path=f"{RUNTIME_SOCKET_DIR}/{COMMAND_SOCKET_BASENAME}",
 	)
-	return AgentSetup(
-		tool_hooks_mount=(tool_hooks_dir, RUNTIME_TOOL_HOOKS_DIR), tool_hook_settings=settings
-	)
+	return AgentSetup(tool_hooks_mount=(tool_hooks_dir, mount), tool_hook_settings=settings)
 
 
 class ShellMonitor(Monitor):

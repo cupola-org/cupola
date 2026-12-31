@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import socket
 import struct
@@ -27,7 +28,8 @@ from runtime.agent_runner import (
 	WORKDIR_SNAPSHOT_HOOK,
 	install_workdir_snapshot_hook,
 )
-from runtime.agents import AgentConfig, AgentDefinition, ToolHookFormat
+from runtime.agents import AgentConfig, AgentDefinition, ToolHookFormat, load_agent
+from runtime.monitors.cush.monitor import snapshot_hook_setup
 from runtime.monitors.cush.recorder import (
 	WORKDIR_SNAPSHOT_DONE_FRAME,
 	WORKDIR_SNAPSHOT_FRAME,
@@ -205,6 +207,23 @@ def test_the_hook_is_installed_as_a_pre_tool_use_hook_on_every_tool(tmp_path: Pa
 		f"python3 /run/agent-hooks/{WORKDIR_SNAPSHOT_HOOK} /run/cmd/command.sock "
 	)
 	assert (hooks_dir / WORKDIR_SNAPSHOT_HOOK).read_text() == HOOK.read_text()
+
+
+@pytest.mark.parametrize("name", ["codex", "codex_non_api", "deepseek", "zcode"])
+def test_snapshot_settings_for_builtin_agents(tmp_path: Path, name: str) -> None:
+	setup = snapshot_hook_setup(load_agent(name), tmp_path / "hooks")
+	assert setup.tool_hooks_mount and setup.tool_hook_settings
+	host, mount = setup.tool_hooks_mount
+	hooks = json.loads((host / Path(setup.tool_hook_settings).name).read_text())["hooks"]
+	[group] = hooks.get("events", hooks)["PreToolUse"]
+	[command] = group["hooks"]
+	assert command["command"].startswith(f"python3 {mount}/{WORKDIR_SNAPSHOT_HOOK} ")
+	if name.startswith("codex"):
+		assert setup.tool_hook_settings == "/etc/codex/hooks.json"
+		argv = shlex.split(command["command"])
+		argv[1:3] = [str(host / WORKDIR_SNAPSHOT_HOOK), str(tmp_path / "missing.sock")]
+		result = subprocess.run(argv, input="{}", capture_output=True, text=True, timeout=10)
+		assert result.returncode == 2 and "workspace snapshot failed" in result.stderr
 
 
 def test_an_agent_without_tool_hooks_cannot_install_the_hook(tmp_path: Path) -> None:

@@ -15,6 +15,10 @@ export ZCODE_PERSONAL_PROVIDER_CONFIG_FILE="$AGENT_STATE_DIR/provider.json"
 export ZCODE_MODEL_TELEMETRY_ENABLED=false
 node "$AGENT_DIR/configure.cjs"
 unset ZAI_CODING_PLAN_KEY
+if [[ -n "${AGENT_TOOL_HOOK_SETTINGS:-}" ]]; then
+    mkdir -p "$HOME/.zcode/cli"
+    ln -s "$AGENT_TOOL_HOOK_SETTINGS" "$HOME/.zcode/cli/config.json"
+fi
 
 # sudo-created benchmark outputs must remain readable by the oracle.
 umask 022

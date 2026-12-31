@@ -59,8 +59,9 @@ class TraceFormat(str, Enum):
 class ToolHookFormat(str, Enum):
 	"""How Cupola installs a hook the harness runs before every tool call."""
 
-	# Claude Code PreToolUse hooks, passed as claude --settings "$AGENT_TOOL_HOOK_SETTINGS".
 	CLAUDE_CODE = "claude_code"
+	CODEX = "codex"
+	ZCODE = "zcode"
 
 
 class _Model(BaseModel):
