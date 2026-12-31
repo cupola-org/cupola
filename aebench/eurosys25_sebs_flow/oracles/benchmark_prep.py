@@ -70,7 +70,7 @@ class OracleBenchmarkPrep(TaskOracleBenchmarkPrepBase):
 		gcp, the parallel-download storage runs at six sizes on the same platforms, and the function
 		invocation runs at seven sizes on aws and gcp. Each file must have the timing columns, plus
 		is_cold for the cold-start and trip-booking files, and at least 30 request IDs. The files
-		ship in the checkout, so the check reads them in the python3 that env_setup picks, the
+		come with the repository, so the check reads them in the python3 that env_setup picks, the
 		first one in which the analysis modules import.
 		"""
 		python = ToolFinder(
