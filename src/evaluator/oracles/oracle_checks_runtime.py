@@ -670,7 +670,7 @@ class DockerRuntimeCheckExecutor(RuntimeCheckExecutor):
 		runtime_cwd: pathlib.PurePosixPath | None = None,
 		user: str | None = None,
 		home: str | None = None,
-		docker_socket: bool = False,
+		docker_socket: str | None = None,
 		check_image: Callable[[str], str | None] | None = None,
 	) -> None:
 		"""Initializes a Docker-backed executor.
@@ -684,7 +684,7 @@ class DockerRuntimeCheckExecutor(RuntimeCheckExecutor):
 			runtime_cwd: Default working directory inside the container.
 			user: User for oracle commands. The image default applies when omitted.
 			home: HOME for oracle commands. The image default applies when omitted.
-			docker_socket: Whether to mount the host Docker socket, for a task that needs Docker.
+			docker_socket: Host path of the Docker socket to mount, for a task that needs Docker.
 			check_image: Returns why checks may not run in the image, or None when they may. It
 				runs once, before the first container starts.
 
@@ -772,7 +772,7 @@ class DockerRuntimeCheckExecutor(RuntimeCheckExecutor):
 					]
 				)
 		if self._docker_socket:
-			docker_cmd.extend(["-v", "/var/run/docker.sock:/var/run/docker.sock"])
+			docker_cmd.extend(["-v", f"{self._docker_socket}:/var/run/docker.sock"])
 
 		docker_cmd.extend(
 			[
@@ -1122,8 +1122,19 @@ def _build_task_runtime_check_executor(
 		runtime_cwd=pathlib.PurePosixPath(workspace_mount),
 		user=runtime_result.runtime.user,
 		home=runtime_result.runtime.home,
-		docker_socket=context.host_docker,
+		docker_socket=_oracle_docker_socket(context),
 	)
+
+
+def _oracle_docker_socket(context: OracleInput) -> str | None:
+	"""Returns the Docker socket the agent's container had, for the check container.
+
+	The run's own daemon is removed with the run, so a rescore gets the host's socket.
+	"""
+	if not context.needs_docker:
+		return None
+	socket_dir = getattr(context.runtime_backend, "docker_socket_dir", None)
+	return f"{socket_dir}/docker.sock" if socket_dir else "/var/run/docker.sock"
 
 
 # docker image inspect prints times in RFC 3339 with nanoseconds, which datetime cannot parse.

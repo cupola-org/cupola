@@ -197,11 +197,14 @@ class HardwareRequirements(_Model):
 class ArtifactRequirementsConfig(_Model):
 	docker: bool = False
 	compose: bool = False
+	# Mounts the host's Docker socket, for a task that the run's own Docker daemon cannot serve,
+	# such as one that measures Docker itself. The agent can then read the whole host.
+	host_docker: bool = False
 	hardware: HardwareRequirements | None = None
 
 	@model_validator(mode="after")
 	def _normalize(self) -> "ArtifactRequirementsConfig":
-		if self.compose:
+		if self.compose or self.host_docker:
 			self.docker = True
 		return self
 
@@ -828,9 +831,9 @@ class OracleInput(BaseModel):
 
 	oracle_targets: dict[str, OracleTargetConfig]
 	oracle_phase_targets: OraclePhaseTargetsConfig
-	# The task sets artifact_requirements.docker, so its check container gets the host Docker
-	# socket, as the agent's container did.
-	host_docker: bool = False
+	# The task sets artifact_requirements.docker, so its check container gets the socket of the
+	# run's own Docker daemon, or of the host's daemon for a host_docker task and for a rescore.
+	needs_docker: bool = False
 
 	runtime_result: RunResult | None = None
 	runtime_registry: object | None = None

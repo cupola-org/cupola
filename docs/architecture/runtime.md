@@ -57,12 +57,18 @@ it installs during the run are still there for the task's oracle. The commands
 that `uv tool install`, `pip install --user` and `pipx` install go to
 `/home/agent/.local/bin`, which the image puts first on `PATH`, so the agent
 runs them by name in login and non-login shells. If the
-artifact itself uses Docker (`artifact_requirements.docker = true`), Cupola also
-mounts the host Docker socket and mounts the workspace at its absolute host
-path, so Docker can resolve the bind mounts that the artifact creates. The
-oracle's check container, which starts from the run's saved image, gets the
-same socket, so the oracle can check what the agent did with the daemon. Such a
-run needs `--allow-host-docker` and, again, a disposable Chameleon instance.
+artifact itself uses Docker (`artifact_requirements.docker = true`), Cupola
+starts a Docker daemon for the run in a `docker:dind` helper container and
+mounts its socket at `/var/run/docker.sock`, so the agent cannot reach the
+host's daemon or files through it. The workspace keeps its absolute host path in both
+containers, so Docker can resolve the bind mounts that the artifact creates.
+The oracle's check container, which starts from the run's saved image, gets the
+same socket, so the oracle can check what the agent did with the daemon. The
+images that `docker_image` oracle targets name are copied to the host's daemon
+for the oracle, and the helper container is removed during cleanup. Only
+`eurosys25_wali`, which measures Docker itself, sets `host_docker = true`, and
+its runs get the host Docker socket, which needs `--allow-host-docker` and,
+again, a disposable Chameleon instance.
 
 Nothing the agent can see names the benchmark or the task, including the mounts
 (`/run/agent`, `/run/cmd`, `/run/agent-hooks`), the variables `agent.sh` reads
