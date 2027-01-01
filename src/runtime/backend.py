@@ -157,6 +157,8 @@ class DockerRuntime:
 	# The run's own Docker daemon and the host directory that holds its socket.
 	docker_helper: str | None = None
 	docker_socket_dir: str | None = None
+	# The socket that daemon had, kept for the run's record after the daemon is removed.
+	last_docker_socket: str | None = None
 
 	@property
 	def docker_socket(self) -> str | None:
@@ -229,6 +231,7 @@ class DockerRuntime:
 
 		self.resolved_image = image
 		self.last_container_id = None
+		self.last_docker_socket = None
 		self.container_removed = False
 		self.container_stopped = False
 		self.saved_image = None
@@ -571,6 +574,7 @@ class DockerRuntime:
 				)
 			self.docker_helper = None
 		if self.docker_socket_dir is not None:
+			self.last_docker_socket = self.docker_socket
 			shutil.rmtree(self.docker_socket_dir, ignore_errors=True)
 			self.docker_socket_dir = None
 
@@ -588,6 +592,7 @@ class DockerRuntime:
 			container_removed=self.container_removed,
 			snapshot_failed=self.snapshot_failed,
 			workspace_in_snapshot=self.workspace_in_snapshot,
+			docker_socket=self.docker_socket or self.last_docker_socket,
 		)
 
 

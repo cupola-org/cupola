@@ -383,6 +383,9 @@ class RuntimeInfo(_Model):
 	snapshot_failed: bool = False
 	# The snapshot image also holds a copy of the workspace taken before the oracle ran.
 	workspace_in_snapshot: bool = False
+	# The host path of the socket of the run's own Docker daemon, which the agent used. None when
+	# the agent had the host's daemon or no Docker.
+	docker_socket: str | None = None
 
 
 FILE_EVENTS_MODES = ("filtered", "all", "off")
@@ -821,9 +824,10 @@ class OracleInput(BaseModel):
 
 	oracle_targets: dict[str, OracleTargetConfig]
 	oracle_phase_targets: OraclePhaseTargetsConfig
-	# The task sets artifact_requirements.docker, so its check container gets the socket of the
-	# run's own Docker daemon, or of the host's daemon for a host_docker task and for a rescore.
+	# The task sets artifact_requirements.docker, so its check container gets a Docker socket: the
+	# host's for a host_docker task, otherwise runtime_result.runtime.docker_socket while it exists.
 	needs_docker: bool = False
+	host_docker: bool = False
 
 	runtime_result: RunResult | None = None
 	runtime_registry: object | None = None

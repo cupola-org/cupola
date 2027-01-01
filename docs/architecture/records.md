@@ -197,6 +197,7 @@ One JSON object per line, and one line for each run written to this directory.
 | `runtime.container_removed` | whether the container was deleted |
 | `runtime.snapshot_failed` | whether saving the container as an image failed |
 | `runtime.workspace_in_snapshot` | whether the saved image also holds a copy of the workspace |
+| `runtime.docker_socket` | the host path of the socket of the run's own Docker daemon, which the agent and the oracle used; null when the agent had the host's daemon or no Docker, and gone once the run ends |
 | `agent_kind` | the agent harness, e.g. `claude_non_api` |
 | `trace_format` | how `cupola trace export` reads `runner_output.log` |
 | `agent.model` | the model the agent used |

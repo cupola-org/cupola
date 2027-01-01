@@ -703,6 +703,45 @@ def test_docker_stop_preserves_container_until_cleanup(
 	assert commands[3] == ["docker", "rmi", "-f", saved_image]
 
 
+def test_docker_runtime_records_the_socket_of_its_own_daemon_after_removing_it(
+	tmp_path: Path,
+	monkeypatch: pytest.MonkeyPatch,
+) -> None:
+	def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+		return subprocess.CompletedProcess(cmd, 0, "", "")
+
+	monkeypatch.setattr(subprocess, "run", fake_run)
+	socket_dir = tmp_path / "docker-x"
+	socket_dir.mkdir()
+	runtime = DockerRuntime(
+		container_id="container-id",
+		container_name="container-name",
+		resolved_image="agent-env:latest",
+		docker_helper="container-name-docker",
+		docker_socket_dir=str(socket_dir),
+	)
+	session = SimpleNamespace(
+		task_id="test",
+		run_spec=RunConfig(
+			id="test",
+			runtime=RuntimeConfig(
+				mode="docker", keep_committed_snapshot=False, include_workspace_in_snapshot=False
+			),
+		),
+		runtime_workspace="/repo",
+		runtime_agent_user="agent",
+		runtime_agent_home="/home/agent",
+	)
+	socket = f"{socket_dir}/docker.sock"
+	assert runtime.runtime_result(session).docker_socket == socket  # type: ignore[arg-type]
+
+	runtime.cleanup(session)  # type: ignore[arg-type]
+	assert runtime.docker_socket is None
+	assert not socket_dir.exists()
+	# The record still names the daemon the agent used.
+	assert runtime.runtime_result(session).docker_socket == socket  # type: ignore[arg-type]
+
+
 def test_an_interrupt_stops_the_agent_that_timeout_runs_in_its_own_process_group(
 	tmp_path: Path,
 ) -> None:
