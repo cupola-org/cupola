@@ -252,6 +252,7 @@ def run_oracle(
 			oracle_targets=spec.oracle.targets,
 			oracle_phase_targets=spec.oracle.phase_targets,
 			needs_docker=spec.run.artifact_requirements.docker,
+			host_docker=spec.run.artifact_requirements.host_docker,
 			runtime_result=runtime_result,
 			runtime_session=runtime_session,
 			runtime_backend=runtime_backend,
