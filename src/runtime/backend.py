@@ -158,6 +158,11 @@ class DockerRuntime:
 	docker_helper: str | None = None
 	docker_socket_dir: str | None = None
 
+	@property
+	def docker_socket(self) -> str | None:
+		"""Returns the host path of the run's own daemon's socket, or None when none is running."""
+		return None if self.docker_socket_dir is None else f"{self.docker_socket_dir}/docker.sock"
+
 	def _docker_run_command(self, session: RunSession) -> list[str]:
 		"""Returns the docker run command that starts the task container.
 
@@ -205,9 +210,9 @@ class DockerRuntime:
 		if requirements.host_docker:
 			cmd.extend(["-v", "/var/run/docker.sock:/var/run/docker.sock"])
 		elif requirements.docker:
-			if self.docker_socket_dir is None:
+			if self.docker_socket is None:
 				raise RuntimeError("the run's Docker daemon was not started")
-			cmd.extend(["-v", f"{self.docker_socket_dir}/docker.sock:/var/run/docker.sock"])
+			cmd.extend(["-v", f"{self.docker_socket}:/var/run/docker.sock"])
 		if self.gpu or bool(getattr(session.run_spec.runtime, "gpu", False)):
 			cmd.extend(["--gpus", "all"])
 		cmd.extend([self.resolved_image, "sleep", "infinity"])
@@ -517,7 +522,7 @@ class DockerRuntime:
 
 	def _inner_docker(self, *args: str) -> list[str]:
 		"""Returns a docker command that talks to the run's own daemon."""
-		return ["docker", "-H", f"unix://{self.docker_socket_dir}/docker.sock", *args]
+		return ["docker", "-H", f"unix://{self.docker_socket}", *args]
 
 	def copy_docker_images(self, images: list[str]) -> None:
 		"""Copies images the agent built in the run's own daemon to the host's, for the oracle."""
