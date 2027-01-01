@@ -80,7 +80,7 @@ class ContainersCheck(BaseCheck):
 				problems.append(f"{name} {problem}")
 		if problems:
 			return CheckResult.failure(
-				"docker inspect on the host daemon found that " + ", ".join(problems),
+				"docker inspect on the run's Docker daemon found that " + ", ".join(problems),
 				stderr=stderr,
 			)
 		return CheckResult.success(

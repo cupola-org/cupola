@@ -1,7 +1,8 @@
-"""Inspects the agent's containers on the host Docker daemon.
+"""Inspects the agent's containers on the run's Docker daemon.
 
-The README's container names are fixed, so a container that an earlier run left on the host has
-the right name. Only its creation time tells it apart from one this run made.
+The README's container names are fixed, so on a daemon that an earlier run also used, such as the
+host's in a local run, a container that run left has the right name. Only its creation time tells
+it apart from one this run made.
 """
 
 from __future__ import annotations

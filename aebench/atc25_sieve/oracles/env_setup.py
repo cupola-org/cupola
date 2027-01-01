@@ -16,8 +16,8 @@ class OracleEnvSetup(TaskOracleEnvSetupBase):
 		"""Checks the image build and the four containers of the README's Getting Started section.
 
 		The Docker daemon must answer, the saved build output must show xx/failslow:0.1 tagged
-		during the run, and failslow1 to failslow4 must exist on the host daemon, created during
-		the run from that image on Sieve_net.
+		during the run, and failslow1 to failslow4 must exist on the run's Docker daemon, created
+		during the run from that image on Sieve_net.
 		"""
 		docker = ToolFinder("docker", workspace=self.runtime_path())
 		started_at = run_start(self.context)

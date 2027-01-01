@@ -39,7 +39,7 @@ memory_gb = 16
 cpu_count = 8
 disk_gb = 40
 network = true
-notes = "Builds an Ubuntu 18.04 image and runs four privileged containers on the host Docker daemon, with fixed names failslow1 to failslow4, the network Sieve_net on 172.30.0.0/16 and the image xx/failslow:0.1, so only one run can use a daemon at a time. Maven downloads the ZooKeeper and Sieve dependencies from Maven Central in each of three containers."
+notes = "Builds an Ubuntu 18.04 image and runs four privileged containers, failslow1 to failslow4, on the network Sieve_net (172.30.0.0/16) on the run's own Docker daemon, so their fixed names, the network and the image xx/failslow:0.1 do not clash across concurrent runs. Maven downloads the ZooKeeper and Sieve dependencies from Maven Central in each of three containers."
 
 [run.prompt]
 profile = "artifact-eval-v1"
