@@ -157,6 +157,13 @@ class DockerRuntime:
 	# The run's own Docker daemon and the host directory that holds its socket.
 	docker_helper: str | None = None
 	docker_socket_dir: str | None = None
+	# The socket that daemon had, kept for the run's record after the daemon is removed.
+	last_docker_socket: str | None = None
+
+	@property
+	def docker_socket(self) -> str | None:
+		"""Returns the host path of the run's own daemon's socket, or None when none is running."""
+		return None if self.docker_socket_dir is None else f"{self.docker_socket_dir}/docker.sock"
 
 	def _docker_run_command(self, session: RunSession) -> list[str]:
 		"""Returns the docker run command that starts the task container.
@@ -205,9 +212,9 @@ class DockerRuntime:
 		if requirements.host_docker:
 			cmd.extend(["-v", "/var/run/docker.sock:/var/run/docker.sock"])
 		elif requirements.docker:
-			if self.docker_socket_dir is None:
+			if self.docker_socket is None:
 				raise RuntimeError("the run's Docker daemon was not started")
-			cmd.extend(["-v", f"{self.docker_socket_dir}/docker.sock:/var/run/docker.sock"])
+			cmd.extend(["-v", f"{self.docker_socket}:/var/run/docker.sock"])
 		if self.gpu or bool(getattr(session.run_spec.runtime, "gpu", False)):
 			cmd.extend(["--gpus", "all"])
 		cmd.extend([self.resolved_image, "sleep", "infinity"])
@@ -224,6 +231,7 @@ class DockerRuntime:
 
 		self.resolved_image = image
 		self.last_container_id = None
+		self.last_docker_socket = None
 		self.container_removed = False
 		self.container_stopped = False
 		self.saved_image = None
@@ -545,7 +553,7 @@ class DockerRuntime:
 
 	def _inner_docker(self, *args: str) -> list[str]:
 		"""Returns a docker command that talks to the run's own daemon."""
-		return ["docker", "-H", f"unix://{self.docker_socket_dir}/docker.sock", *args]
+		return ["docker", "-H", f"unix://{self.docker_socket}", *args]
 
 	def copy_docker_images(self, images: list[str]) -> None:
 		"""Copies images the agent built in the run's own daemon to the host's, for the oracle."""
@@ -594,6 +602,7 @@ class DockerRuntime:
 				)
 			self.docker_helper = None
 		if self.docker_socket_dir is not None:
+			self.last_docker_socket = self.docker_socket
 			shutil.rmtree(self.docker_socket_dir, ignore_errors=True)
 			self.docker_socket_dir = None
 
@@ -611,6 +620,7 @@ class DockerRuntime:
 			container_removed=self.container_removed,
 			snapshot_failed=self.snapshot_failed,
 			workspace_in_snapshot=self.workspace_in_snapshot,
+			docker_socket=self.docker_socket or self.last_docker_socket,
 		)
 
 

@@ -1129,12 +1129,17 @@ def _build_task_runtime_check_executor(
 def _oracle_docker_socket(context: OracleInput) -> str | None:
 	"""Returns the Docker socket the agent's container had, for the check container.
 
-	The run's own daemon is removed with the run, so a rescore gets the host's socket.
+	A task without host_docker gets its run's own daemon, or no socket once that daemon is removed,
+	as in a rescore. The host's daemon holds nothing that run made, so its checks would fail there
+	as if the agent had not run them.
 	"""
 	if not context.needs_docker:
 		return None
-	socket_dir = getattr(context.runtime_backend, "docker_socket_dir", None)
-	return f"{socket_dir}/docker.sock" if socket_dir else "/var/run/docker.sock"
+	if context.host_docker:
+		return "/var/run/docker.sock"
+	runtime_result = context.runtime_result
+	socket = None if runtime_result is None else runtime_result.runtime.docker_socket
+	return socket if socket is not None and os.path.exists(socket) else None
 
 
 # docker image inspect prints times in RFC 3339 with nanoseconds, which datetime cannot parse.
