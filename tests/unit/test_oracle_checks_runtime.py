@@ -81,10 +81,12 @@ def _recorded_runtime(
 	workspace_mount: str | None = None,
 	user: str | None = None,
 	home: str | None = None,
+	docker_socket: str | None = None,
 ) -> Any:
 	return SimpleNamespace(
 		runtime=SimpleNamespace(
 			mode=mode,
+			docker_socket=docker_socket,
 			saved_image=saved_image,
 			saved_image_deleted=saved_image_deleted,
 			image=image,
@@ -102,6 +104,7 @@ def _oracle_context(
 	runtime_result: Any = None,
 	runtime_session: Any = None,
 	runtime_backend: Any = None,
+	needs_docker: bool = False,
 	host_docker: bool = False,
 ) -> Any:
 	"""Builds an oracle runtime context for executor unit tests."""
@@ -131,6 +134,7 @@ def _oracle_context(
 		output_dir=output_dir,
 		oracle_targets=oracle_config.targets,
 		oracle_phase_targets=oracle_config.phase_targets,
+		needs_docker=needs_docker,
 		host_docker=host_docker,
 		runtime_result=runtime_result,
 		runtime_session=runtime_session,
@@ -298,11 +302,25 @@ def test_recorded_docker_runtime_preserves_agent_user_and_home(
 	assert executor._home == "/home/agent"
 
 
-@pytest.mark.parametrize("host_docker", [True, False])
-def test_recorded_docker_runtime_mounts_docker_socket_only_when_task_needs_docker(
+@pytest.mark.parametrize(
+	("needs_docker", "host_docker", "recorded_socket", "socket_exists", "mounted"),
+	[
+		(False, False, None, False, None),
+		(True, True, None, False, "/var/run/docker.sock"),
+		(True, False, "own", True, "own"),
+		# A rescore: the run's own daemon is removed, and the host's holds nothing the run made.
+		(True, False, "own", False, None),
+	],
+	ids=["no-docker", "host-docker", "runs-own-daemon", "own-daemon-removed"],
+)
+def test_recorded_docker_runtime_mounts_the_docker_socket_the_agent_had(
 	tmp_path: Path,
 	monkeypatch: pytest.MonkeyPatch,
+	needs_docker: bool,
 	host_docker: bool,
+	recorded_socket: str | None,
+	socket_exists: bool,
+	mounted: str | None,
 ) -> None:
 	calls: list[list[str]] = []
 
@@ -316,13 +334,19 @@ def test_recorded_docker_runtime_mounts_docker_socket_only_when_task_needs_docke
 		return subprocess.CompletedProcess(command, 0, stdout, "")
 
 	monkeypatch.setattr(subprocess, "run", fake_run)
+	own_socket = tmp_path / "docker-x" / "docker.sock"
+	if socket_exists:
+		own_socket.parent.mkdir()
+		own_socket.touch()
 	context = _oracle_context(
 		tmp_path,
 		runtime_result=_recorded_runtime(
 			RuntimeMode.DOCKER,
 			saved_image="saved-image:latest",
 			workspace_mount="/repo",
+			docker_socket=str(own_socket) if recorded_socket == "own" else None,
 		),
+		needs_docker=needs_docker,
 		host_docker=host_docker,
 	)
 
@@ -331,8 +355,9 @@ def test_recorded_docker_runtime_mounts_docker_socket_only_when_task_needs_docke
 
 	start_command = next(command for command in calls if command[:3] == ["docker", "run", "-d"])
 	volumes = [start_command[index + 1] for index, arg in enumerate(start_command) if arg == "-v"]
-	socket_mount = "/var/run/docker.sock:/var/run/docker.sock"
-	assert (socket_mount in volumes) is host_docker
+	socket_mounts = [volume for volume in volumes if volume.endswith(":/var/run/docker.sock")]
+	expected = str(own_socket) if mounted == "own" else mounted
+	assert socket_mounts == ([] if expected is None else [f"{expected}:/var/run/docker.sock"])
 	assert f"{context.workspace_dir}:/repo" in volumes
 	assert start_command[-3:] == ["saved-image:latest", "sleep", "infinity"]
 

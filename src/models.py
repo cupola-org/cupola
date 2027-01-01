@@ -197,11 +197,14 @@ class HardwareRequirements(_Model):
 class ArtifactRequirementsConfig(_Model):
 	docker: bool = False
 	compose: bool = False
+	# Mounts the host's Docker socket, for a task that the run's own Docker daemon cannot serve,
+	# such as one that measures Docker itself. The agent can then read the whole host.
+	host_docker: bool = False
 	hardware: HardwareRequirements | None = None
 
 	@model_validator(mode="after")
 	def _normalize(self) -> "ArtifactRequirementsConfig":
-		if self.compose:
+		if self.compose or self.host_docker:
 			self.docker = True
 		return self
 
@@ -380,6 +383,9 @@ class RuntimeInfo(_Model):
 	snapshot_failed: bool = False
 	# The snapshot image also holds a copy of the workspace taken before the oracle ran.
 	workspace_in_snapshot: bool = False
+	# The host path of the socket of the run's own Docker daemon, which the agent used. None when
+	# the agent had the host's daemon or no Docker.
+	docker_socket: str | None = None
 
 
 FILE_EVENTS_MODES = ("filtered", "all", "off")
@@ -818,8 +824,9 @@ class OracleInput(BaseModel):
 
 	oracle_targets: dict[str, OracleTargetConfig]
 	oracle_phase_targets: OraclePhaseTargetsConfig
-	# The task sets artifact_requirements.docker, so its check container gets the host Docker
-	# socket, as the agent's container did.
+	# The task sets artifact_requirements.docker, so its check container gets a Docker socket: the
+	# host's for a host_docker task, otherwise runtime_result.runtime.docker_socket while it exists.
+	needs_docker: bool = False
 	host_docker: bool = False
 
 	runtime_result: RunResult | None = None

@@ -192,13 +192,14 @@ tested with). The task id must be one that `uv run cupola task list` prints.
 The command prints the run's output directory before it starts the agent, and the
 task status and oracle score after the run finishes.
 
-If a task sets `[run.artifact_requirements] docker = true`, add
+If a task sets `[run.artifact_requirements] host_docker = true`, add
 `--allow-host-docker` to its `cupola task run` command, which mounts the host's
 Docker socket and so gives the agent control of the Chameleon instance's Docker
-daemon. If a task sets `[run.runtime] mode = "local"`, add `--allow-unsafe-local`,
-which runs the agent's commands directly on the Chameleon instance. Without the
-option, such a run stops with an error before the agent starts. Use either
-option only on an instance you can throw away.
+daemon. Tasks with only `docker = true` need no option, since they get a Docker
+daemon of their own. If a task sets `[run.runtime] mode = "local"`, add
+`--allow-unsafe-local`, which runs the agent's commands directly on the
+Chameleon instance. Without the option, such a run stops with an error before
+the agent starts. Use either option only on an instance you can throw away.
 
 The containers and images that the agent of a `docker = true` task leaves on
 the host daemon stay there after the run. The run records them in

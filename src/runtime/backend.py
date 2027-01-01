@@ -10,6 +10,8 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
+import time
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -127,6 +129,12 @@ def _env_flags(env: Mapping[str, str] | None) -> list[str]:
 	return flags
 
 
+# The run's own Docker daemon runs in a container of this image, and the run waits this long
+# for it to answer.
+DOCKER_HELPER_IMAGE = "docker:27-dind"
+_DOCKER_HELPER_READY_SECONDS = 120
+
+
 @dataclass(slots=True)
 class DockerRuntime:
 	image: str | None = None
@@ -146,6 +154,16 @@ class DockerRuntime:
 	# what the agent left on the host daemon.
 	committed_images: list[str] = field(default_factory=list)
 	path_separator: str = ":"
+	# The run's own Docker daemon and the host directory that holds its socket.
+	docker_helper: str | None = None
+	docker_socket_dir: str | None = None
+	# The socket that daemon had, kept for the run's record after the daemon is removed.
+	last_docker_socket: str | None = None
+
+	@property
+	def docker_socket(self) -> str | None:
+		"""Returns the host path of the run's own daemon's socket, or None when none is running."""
+		return None if self.docker_socket_dir is None else f"{self.docker_socket_dir}/docker.sock"
 
 	def _docker_run_command(self, session: RunSession) -> list[str]:
 		"""Returns the docker run command that starts the task container.
@@ -190,8 +208,13 @@ class DockerRuntime:
 			# Read-only, so the agent cannot edit or remove its own tool hook, even with sudo. The
 			# container lacks CAP_SYS_ADMIN, so it cannot remount it.
 			cmd.extend(["-v", f"{session.host_tool_hooks_dir}:{session.runtime_tool_hooks_dir}:ro"])
-		if session.run_spec.artifact_requirements.docker:
+		requirements = session.run_spec.artifact_requirements
+		if requirements.host_docker:
 			cmd.extend(["-v", "/var/run/docker.sock:/var/run/docker.sock"])
+		elif requirements.docker:
+			if self.docker_socket is None:
+				raise RuntimeError("the run's Docker daemon was not started")
+			cmd.extend(["-v", f"{self.docker_socket}:/var/run/docker.sock"])
 		if self.gpu or bool(getattr(session.run_spec.runtime, "gpu", False)):
 			cmd.extend(["--gpus", "all"])
 		cmd.extend([self.resolved_image, "sleep", "infinity"])
@@ -208,6 +231,7 @@ class DockerRuntime:
 
 		self.resolved_image = image
 		self.last_container_id = None
+		self.last_docker_socket = None
 		self.container_removed = False
 		self.container_stopped = False
 		self.saved_image = None
@@ -216,6 +240,9 @@ class DockerRuntime:
 		# the task.
 		self.container_name = f"run-{uuid.uuid4().hex[:12]}"
 
+		requirements = session.run_spec.artifact_requirements
+		if requirements.docker and not requirements.host_docker:
+			self._start_docker_helper(session)
 		cmd = self._docker_run_command(session)
 
 		result = subprocess.run(cmd, capture_output=True, text=True, check=False)
@@ -467,6 +494,89 @@ class DockerRuntime:
 					image,
 					(result.stderr or result.stdout).strip(),
 				)
+		self._remove_docker_helper()
+
+	def _start_docker_helper(self, session: RunSession) -> None:
+		"""Starts the run's own Docker daemon, which sees the workspace at its host path."""
+		assert self.container_name is not None
+		self.docker_socket_dir = tempfile.mkdtemp(prefix="docker-")
+		self.docker_helper = f"{self.container_name}-docker"
+		workspace = str(session.host_workspace)
+		cmd = ["docker", "run", "-d", "--privileged", "--name", self.docker_helper]
+		# dind mounts an empty tmpfs over /tmp unless /tmp is a mount already, which
+		# would hide a workspace under /tmp.
+		cmd += ["--tmpfs", "/tmp", "-e", "DOCKER_TLS_CERTDIR="]
+		cmd += ["-v", f"{self.docker_socket_dir}:/run/inner", "-v", f"{workspace}:{workspace}"]
+		# The socket gets the group of the host's socket, so this process can use it, and
+		# agent_runner adds the agent's user to that group, as it does for the host's socket.
+		group = os.stat("/var/run/docker.sock").st_gid
+		cmd += [DOCKER_HELPER_IMAGE, "--host=unix:///run/inner/docker.sock", f"--group={group}"]
+		result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+		if result.returncode != 0:
+			raise RuntimeError(
+				f"failed to start the run's Docker daemon: {(result.stderr or result.stdout).strip()}"
+			)
+		deadline = time.monotonic() + _DOCKER_HELPER_READY_SECONDS
+		version = self._inner_docker("version")
+		while subprocess.run(version, capture_output=True, check=False).returncode != 0:
+			if time.monotonic() > deadline:
+				raise RuntimeError("the run's Docker daemon did not start")
+			time.sleep(1)
+
+	def _inner_docker(self, *args: str) -> list[str]:
+		"""Returns a docker command that talks to the run's own daemon."""
+		return ["docker", "-H", f"unix://{self.docker_socket}", *args]
+
+	def copy_docker_images(self, images: list[str]) -> None:
+		"""Copies images the agent built in the run's own daemon to the host's, for the oracle."""
+		if self.docker_helper is None:
+			return
+		for image in images:
+			size = subprocess.run(
+				self._inner_docker("image", "inspect", "--format", "{{.Size}}", image),
+				capture_output=True,
+				text=True,
+				check=False,
+			)
+			if size.returncode != 0:
+				logger.warning("the run's Docker daemon has no image %s for the oracle", image)
+				continue
+			started = time.monotonic()
+			save = subprocess.Popen(self._inner_docker("save", image), stdout=subprocess.PIPE)
+			assert save.stdout is not None
+			load = subprocess.run(
+				["docker", "load", "-q"], stdin=save.stdout, capture_output=True, check=False
+			)
+			save.stdout.close()
+			if save.wait() != 0 or load.returncode != 0:
+				raise RuntimeError(f"failed to copy image {image} from the run's Docker daemon")
+			# Copying stays cheap while images are a few GB, and this line logs the size and time
+			# of each copy to track that.
+			logger.info(
+				"copied image %s (%s bytes) from the run's Docker daemon in %.0f s",
+				image,
+				size.stdout.strip(),
+				time.monotonic() - started,
+			)
+
+	def _remove_docker_helper(self) -> None:
+		if self.docker_helper is not None:
+			result = subprocess.run(
+				["docker", "rm", "-fv", self.docker_helper],
+				capture_output=True,
+				text=True,
+				check=False,
+			)
+			if result.returncode != 0:
+				raise RuntimeError(
+					f"failed to remove the run's Docker daemon {self.docker_helper}: "
+					f"{(result.stderr or result.stdout).strip()}"
+				)
+			self.docker_helper = None
+		if self.docker_socket_dir is not None:
+			self.last_docker_socket = self.docker_socket
+			shutil.rmtree(self.docker_socket_dir, ignore_errors=True)
+			self.docker_socket_dir = None
 
 	def runtime_result(self, session: RunSession) -> RuntimeInfo:
 		return RuntimeInfo(
@@ -482,6 +592,7 @@ class DockerRuntime:
 			container_removed=self.container_removed,
 			snapshot_failed=self.snapshot_failed,
 			workspace_in_snapshot=self.workspace_in_snapshot,
+			docker_socket=self.docker_socket or self.last_docker_socket,
 		)
 
 

@@ -667,7 +667,7 @@ class DockerRuntimeCheckExecutor(RuntimeCheckExecutor):
 		runtime_cwd: pathlib.PurePosixPath | None = None,
 		user: str | None = None,
 		home: str | None = None,
-		docker_socket: bool = False,
+		docker_socket: str | None = None,
 	) -> None:
 		"""Initializes a Docker-backed executor.
 
@@ -680,7 +680,7 @@ class DockerRuntimeCheckExecutor(RuntimeCheckExecutor):
 			runtime_cwd: Default working directory inside the container.
 			user: User for oracle commands. The image default applies when omitted.
 			home: HOME for oracle commands. The image default applies when omitted.
-			docker_socket: Whether to mount the host Docker socket, for a task that needs Docker.
+			docker_socket: Host path of the Docker socket to mount, for a task that needs Docker.
 
 		Raises:
 			ValueError: If runtime_cwd is relative.
@@ -757,7 +757,7 @@ class DockerRuntimeCheckExecutor(RuntimeCheckExecutor):
 					]
 				)
 		if self._docker_socket:
-			docker_cmd.extend(["-v", "/var/run/docker.sock:/var/run/docker.sock"])
+			docker_cmd.extend(["-v", f"{self._docker_socket}:/var/run/docker.sock"])
 
 		docker_cmd.extend(
 			[
@@ -1107,8 +1107,24 @@ def _build_task_runtime_check_executor(
 		runtime_cwd=pathlib.PurePosixPath(workspace_mount),
 		user=runtime_result.runtime.user,
 		home=runtime_result.runtime.home,
-		docker_socket=context.host_docker,
+		docker_socket=_oracle_docker_socket(context),
 	)
+
+
+def _oracle_docker_socket(context: OracleInput) -> str | None:
+	"""Returns the Docker socket the agent's container had, for the check container.
+
+	A task without host_docker gets its run's own daemon, or no socket once that daemon is removed,
+	as in a rescore. The host's daemon holds nothing that run made, so its checks would fail there
+	as if the agent had not run them.
+	"""
+	if not context.needs_docker:
+		return None
+	if context.host_docker:
+		return "/var/run/docker.sock"
+	runtime_result = context.runtime_result
+	socket = None if runtime_result is None else runtime_result.runtime.docker_socket
+	return socket if socket is not None and os.path.exists(socket) else None
 
 
 class OracleRuntimeRegistry:

@@ -508,7 +508,12 @@ def test_docker_artifact_workspace_mount_preserves_host_path(tmp_path: Path) -> 
 	)
 	support_dir = tmp_path / "agent-support"
 	support_dir.mkdir()
-	runtime = DockerRuntime(container_name="test-container", resolved_image="agent-env:latest")
+	# start() starts the run's own Docker daemon before it builds this command.
+	runtime = DockerRuntime(
+		container_name="test-container",
+		resolved_image="agent-env:latest",
+		docker_socket_dir="/tmp/docker-x",
+	)
 	session = SimpleNamespace(
 		run_spec=task,
 		host_workspace=tmp_path,
@@ -529,7 +534,8 @@ def test_docker_artifact_workspace_mount_preserves_host_path(tmp_path: Path) -> 
 	assert f"{support_dir}:/run/agent" in command
 	assert f"{support_dir}:/home/agent" not in command
 	assert command[command.index("-w") + 1] == str(tmp_path)
-	assert "/var/run/docker.sock:/var/run/docker.sock" in command
+	assert "/tmp/docker-x/docker.sock:/var/run/docker.sock" in command
+	assert "/var/run/docker.sock:/var/run/docker.sock" not in command
 
 
 def test_docker_run_mounts_the_command_socket_read_only(tmp_path: Path) -> None:
@@ -695,6 +701,45 @@ def test_docker_stop_preserves_container_until_cleanup(
 	assert runtime.container_removed is True
 	assert commands[2] == ["docker", "rm", "-f", "container-id"]
 	assert commands[3] == ["docker", "rmi", "-f", saved_image]
+
+
+def test_docker_runtime_records_the_socket_of_its_own_daemon_after_removing_it(
+	tmp_path: Path,
+	monkeypatch: pytest.MonkeyPatch,
+) -> None:
+	def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+		return subprocess.CompletedProcess(cmd, 0, "", "")
+
+	monkeypatch.setattr(subprocess, "run", fake_run)
+	socket_dir = tmp_path / "docker-x"
+	socket_dir.mkdir()
+	runtime = DockerRuntime(
+		container_id="container-id",
+		container_name="container-name",
+		resolved_image="agent-env:latest",
+		docker_helper="container-name-docker",
+		docker_socket_dir=str(socket_dir),
+	)
+	session = SimpleNamespace(
+		task_id="test",
+		run_spec=RunConfig(
+			id="test",
+			runtime=RuntimeConfig(
+				mode="docker", keep_committed_snapshot=False, include_workspace_in_snapshot=False
+			),
+		),
+		runtime_workspace="/repo",
+		runtime_agent_user="agent",
+		runtime_agent_home="/home/agent",
+	)
+	socket = f"{socket_dir}/docker.sock"
+	assert runtime.runtime_result(session).docker_socket == socket  # type: ignore[arg-type]
+
+	runtime.cleanup(session)  # type: ignore[arg-type]
+	assert runtime.docker_socket is None
+	assert not socket_dir.exists()
+	# The record still names the daemon the agent used.
+	assert runtime.runtime_result(session).docker_socket == socket  # type: ignore[arg-type]
 
 
 def test_an_interrupt_stops_the_agent_that_timeout_runs_in_its_own_process_group(
