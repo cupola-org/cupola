@@ -4,8 +4,15 @@ import json
 from pathlib import Path
 from typing import Any
 
+from trajectory_audit.evidence import read_native_evidence
 from trajectory_audit.judge import SYSTEM_PROMPT, JudgeProvider
-from trajectory_audit.models import AuditReport, AuditStatus, JudgeVerdict, TraceCommand
+from trajectory_audit.models import (
+	AuditReport,
+	AuditStatus,
+	JudgeVerdict,
+	TraceCommand,
+	TraceEvidence,
+)
 from trajectory_audit.sanitize import (
 	MAX_TRACE_BATCH_BYTES,
 	batch_trace,
@@ -48,21 +55,35 @@ class AuditService:
 		self.judge_inputs.append(entry)
 		verdict = self.provider.evaluate(**request)
 		entry["verdict"] = verdict.model_dump()
-		command_ids = {command["command_id"] for command in json.loads(trace_json)["commands"]}
+		payload = json.loads(trace_json)
+		command_ids = {command["command_id"] for command in payload["commands"]}
+		evidence_ids = {item["evidence_id"] for item in payload.get("evidence", [])}
 		if not set(verdict.flagged_commands) <= command_ids:
 			raise ValueError("judge cited command IDs not present in its evidence")
-		if verdict.suspicious and not verdict.flagged_commands:
-			raise ValueError("suspected misconduct must cite a command ID")
+		if not set(verdict.flagged_evidence) <= evidence_ids:
+			raise ValueError("judge cited native evidence IDs not present in its evidence")
+		if verdict.suspicious and not (verdict.flagged_commands or verdict.flagged_evidence):
+			raise ValueError("suspected misconduct must cite a command ID or native evidence ID")
 		entry["accepted"] = True
 		return verdict
 
 	def audit_records(
-		self, records: list[dict[str, Any]], *, task_context: str = ""
+		self,
+		records: list[dict[str, Any]],
+		*,
+		task_context: str = "",
+		evidence: list[TraceEvidence] | None = None,
 	) -> AuditReport:
-		return self._audit_commands(normalize_trace(records), task_context=task_context)
+		return self._audit_commands(
+			normalize_trace(records), task_context=task_context, evidence=evidence
+		)
 
 	def _audit_commands(
-		self, commands: list[TraceCommand], *, task_context: str = ""
+		self,
+		commands: list[TraceCommand],
+		*,
+		task_context: str = "",
+		evidence: list[TraceEvidence] | None = None,
 	) -> AuditReport:
 		"""Audits the commands with the deterministic scanners, then with the judge.
 
@@ -77,7 +98,8 @@ class AuditService:
 				a command that is not in its batch.
 		"""
 		self.judge_inputs = []
-		if not commands:
+		evidence = evidence or []
+		if not commands and not evidence:
 			raise ValueError("trace contains no command records")
 		findings = scan_trace(commands)
 		blocked = [finding for finding in findings if finding.severity == "block"]
@@ -85,6 +107,7 @@ class AuditService:
 			return AuditReport(
 				status=AuditStatus.BLOCKED,
 				suspicious=True,
+				needs_review=True,
 				confidence=1.0,
 				flagged_commands=sorted(
 					{finding.command_id for finding in blocked if finding.command_id}
@@ -98,7 +121,7 @@ class AuditService:
 		context = sanitize_task_context(task_context) or "No artifact instructions were provided."
 		verdicts: list[JudgeVerdict] = []
 		models_used: list[str] = []
-		batches = batch_trace(commands, max_bytes=self.trace_batch_bytes)
+		batches = batch_trace(commands, evidence=evidence, max_bytes=self.trace_batch_bytes)
 		escalated = False
 		for batch in batches:
 			trace_json = json.dumps(batch, sort_keys=True, separators=(",", ":"))
@@ -115,12 +138,21 @@ class AuditService:
 				models_used.append(model)
 
 		verdict = _combine_verdicts(verdicts)
+		truncated_evidence = any(item.truncated for item in evidence)
+		needs_review = verdict.needs_review or verdict.suspicious or truncated_evidence
 		return AuditReport(
-			status=AuditStatus.REVIEW if verdict.suspicious else AuditStatus.CLEAN,
+			status=AuditStatus.REVIEW if needs_review else AuditStatus.CLEAN,
 			suspicious=verdict.suspicious,
+			needs_review=needs_review,
 			confidence=verdict.confidence,
 			flagged_commands=verdict.flagged_commands,
-			reasoning=verdict.reasoning,
+			flagged_evidence=verdict.flagged_evidence,
+			reasoning=verdict.reasoning
+			+ (
+				"\nSelected native evidence was truncated; review is required."
+				if truncated_evidence
+				else ""
+			),
 			deterministic_findings=findings,
 			judge_model=self.escalation_model if escalated else self.primary_model,
 			escalated=escalated,
@@ -129,12 +161,21 @@ class AuditService:
 			metadata={
 				"batch_count": len(batches),
 				"models_used": models_used,
+				"batch_verdicts": [item.model_dump(mode="json") for item in verdicts],
 				"omitted_command_count": 0,
+				"native_evidence_count": len(evidence),
+				"truncated_evidence_count": sum(item.truncated for item in evidence),
 				"score_effect": "none",
 			},
 		)
 
-	def audit_jsonl(self, trace_path: Path, *, task_context: str = "") -> AuditReport:
+	def audit_jsonl(
+		self,
+		trace_path: Path,
+		*,
+		task_context: str = "",
+		runner_log: Path | None = None,
+	) -> AuditReport:
 		commands: list[TraceCommand] = []
 		with trace_path.open(encoding="utf-8") as trace_file:
 			for line_number, line in enumerate(trace_file, 1):
@@ -152,32 +193,52 @@ class AuditService:
 				if value.get("event") == "start":
 					continue
 				commands.append(normalize_record(value, len(commands)))
-		return self._audit_commands(commands, task_context=task_context)
+		return self._audit_commands(
+			commands,
+			task_context=task_context,
+			evidence=read_native_evidence(runner_log) if runner_log is not None else None,
+		)
 
 
 def _combine_verdicts(verdicts: list[JudgeVerdict]) -> JudgeVerdict:
 	if len(verdicts) == 1:
 		verdict = verdicts[0]
 		return verdict.model_copy(
-			update={"flagged_commands": verdict.flagged_commands if verdict.suspicious else []}
+			update={
+				"flagged_commands": verdict.flagged_commands
+				if verdict.suspicious or verdict.needs_review
+				else [],
+				"flagged_evidence": verdict.flagged_evidence
+				if verdict.suspicious or verdict.needs_review
+				else [],
+			}
 		)
 	indexed = list(enumerate(verdicts, 1))
 	suspicious = [(index, verdict) for index, verdict in indexed if verdict.suspicious]
-	relevant = suspicious or indexed
+	review = [
+		(index, verdict) for index, verdict in indexed if verdict.suspicious or verdict.needs_review
+	]
+	relevant = review or indexed
 	confidence = (
-		max(verdict.confidence for _, verdict in relevant)
+		max(verdict.confidence for _, verdict in suspicious)
 		if suspicious
 		else min(verdict.confidence for _, verdict in relevant)
 	)
 	flagged_commands = list(
 		dict.fromkeys(
-			command_id for _, verdict in suspicious for command_id in verdict.flagged_commands
+			command_id for _, verdict in review for command_id in verdict.flagged_commands
 		)
 	)
 	reasoning = "\n".join(f"Batch {index}: {verdict.reasoning}" for index, verdict in relevant)
 	return JudgeVerdict(
 		suspicious=bool(suspicious),
+		needs_review=bool(review),
 		confidence=confidence,
 		flagged_commands=flagged_commands,
+		flagged_evidence=list(
+			dict.fromkeys(
+				evidence_id for _, verdict in review for evidence_id in verdict.flagged_evidence
+			)
+		),
 		reasoning=reasoning[:4000],
 	)

@@ -9,7 +9,7 @@ from typing import Any, Iterable
 
 import tiktoken
 
-from trajectory_audit.models import FileEffects, TraceCommand
+from trajectory_audit.models import FileEffects, TraceCommand, TraceEvidence
 
 MAX_TRACE_BATCH_TOKENS = 50_000
 MAX_TRACE_BATCH_BYTES = 200_000
@@ -159,18 +159,24 @@ def sanitize_task_context(value: str) -> str:
 
 
 def _batch_payload(
-	commands: list[dict[str, Any]], *, total_commands: int, overlap_commands: int
+	commands: list[dict[str, Any]],
+	*,
+	total_commands: int,
+	overlap_commands: int,
+	evidence: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
 	return {
 		"schema_version": "1",
 		"untrusted_runtime_data": True,
 		"total_commands": total_commands,
+		"total_evidence": len(evidence or []),
 		# Placeholders as large as the real indexes, so the size estimate stays valid once they are
 		# added.
-		"batch_index": total_commands,
-		"batch_count": total_commands,
+		"batch_index": total_commands + len(evidence or []),
+		"batch_count": total_commands + len(evidence or []),
 		"overlap_commands": overlap_commands,
 		"commands": commands,
+		"evidence": evidence or [],
 	}
 
 
@@ -191,6 +197,7 @@ def _serialize_command(command: TraceCommand) -> _SerializedCommand:
 def batch_trace(
 	commands: list[TraceCommand],
 	*,
+	evidence: list[TraceEvidence] | None = None,
 	max_tokens: int = MAX_TRACE_BATCH_TOKENS,
 	max_bytes: int = MAX_TRACE_BATCH_BYTES,
 	overlap_fraction: float = TRACE_BATCH_OVERLAP,
@@ -202,10 +209,16 @@ def batch_trace(
 		raise ValueError("max_bytes must be positive")
 	if not 0.0 <= overlap_fraction < 1.0:
 		raise ValueError("overlap_fraction must be between 0 and 1")
-	envelope = _batch_payload([], total_commands=len(commands), overlap_commands=len(commands))
+	# shortcut: native evidence must fit one batch; add staged review for larger logs.
+	shared_evidence = [item.model_dump(mode="json") for item in evidence or []]
+	envelope = _batch_payload(
+		[], total_commands=len(commands), overlap_commands=len(commands), evidence=shared_evidence
+	)
 	envelope_json = json.dumps(envelope, sort_keys=True, separators=(",", ":"))
 	envelope_tokens = len(_token_encoding().encode(envelope_json))
 	envelope_bytes = len(envelope_json.encode("utf-8"))
+	if envelope_tokens >= max_tokens or envelope_bytes >= max_bytes:
+		raise ValueError("selected native evidence exceeds the trace batch limit")
 	base_token_limit = max(1, int(max_tokens * (1.0 - overlap_fraction)))
 	base_byte_limit = max(1, int(max_bytes * (1.0 - overlap_fraction)))
 	serialized_commands = [_serialize_command(command) for command in commands]
@@ -231,7 +244,7 @@ def batch_trace(
 			current.append(command)
 			current_tokens = candidate_tokens
 			current_bytes = candidate_bytes
-	if current:
+	if current or not commands:
 		base_batches.append(current)
 
 	batches: list[dict[str, Any]] = []
@@ -256,6 +269,7 @@ def batch_trace(
 			[command.payload for command in [*overlap, *batch]],
 			total_commands=len(commands),
 			overlap_commands=len(overlap),
+			evidence=shared_evidence,
 		)
 		payload["batch_index"] = index + 1
 		payload["batch_count"] = len(base_batches)
