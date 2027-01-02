@@ -6,6 +6,41 @@ tool calls, command output, run details and the oracle's results.
 
 ![Cupola agent trace viewer](https://github.com/user-attachments/assets/35b2583d-3df7-4c36-876f-0fe81918009b)
 
+## Redact files before sharing
+
+Create a separate copy of completed run and monitor files for sharing. Cupola
+keeps these directories separately. To apply the same redactions to both,
+assemble the files you intend to share under a common private directory with
+`run/` and `monitor/` subdirectories. For monitor directories containing a
+workspace archive or `final.diff`, select the UTF-8 trace files such as
+`commands.jsonl`, `file_events.raw.tsv`, and any captured stream logs.
+
+```bash
+uv run cupola trace redact /path/to/private-trial --output-dir /path/to/shared-trial
+uv run cupola trace export /path/to/shared-trial/run --output-dir /tmp/cupola-traces
+```
+
+You can also redact a run or monitor directory on its own. The command reads
+the selected tree, leaves the original files intact, and requires a new
+output directory outside the input tree. It accepts supported UTF-8 trace
+files and rejects symlinks, special files, unreadable files, unsupported file
+types, NUL bytes, and duplicate JSON keys before publishing the copy.
+
+The command discovers credentials in saved environment output, JSON, common
+provider token formats, authorization headers, and PEM private keys. It also
+uses credential values from the current environment. A value discovered in
+one file is redacted across the entire copy, including captured stdout and
+stderr. For additional values, supply a private UTF-8 file with one value per
+line.
+
+```bash
+uv run cupola trace redact /path/to/private-trial --output-dir /path/to/shared-trial \
+  --secret-file /path/to/private-secret-values.txt
+```
+
+Review the copy before publication. Automatic detection covers supported
+credential patterns. Check filenames and any other sensitive data separately.
+
 ## Export a run
 
 When `cupola task run` or `cupola task monitor` starts, it prints the directory
