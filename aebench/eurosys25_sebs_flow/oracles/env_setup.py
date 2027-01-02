@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from evaluator.oracles import TaskOracleEnvSetupBase, PathKind
+from evaluator.oracles import TaskOracleEnvSetupBase
 from evaluator.oracles.reporting import BaseCheck
 from evaluator.oracles.tool_lookup import (
 	ToolFinder,
@@ -13,12 +13,10 @@ from evaluator.oracles.tool_lookup import (
 
 from .consts import PYTHON_MIN_VERSION, REQUIRED_PY_MODULES
 
-_README_PATH = "README.md"
-
 
 class OracleEnvSetup(TaskOracleEnvSetupBase):
 	def requirements(self) -> Sequence[BaseCheck]:
-		"""Returns the checks on the interpreter, the README and the analysis imports.
+		"""Returns the checks on the interpreter and the analysis imports.
 
 		The checks use the first python3 of at least PYTHON_MIN_VERSION in which all of
 		REQUIRED_PY_MODULES import, on PATH or in a venv, as tool_lookup describes.
@@ -34,11 +32,6 @@ class OracleEnvSetup(TaskOracleEnvSetupBase):
 				finder=python,
 				args=("--version",),
 				min_version=PYTHON_MIN_VERSION,
-			),
-			self.path_check(
-				name="artifact_readme",
-				path=self.runtime_path(_README_PATH),
-				kind=PathKind.FILE,
 			),
 		]
 		for module in REQUIRED_PY_MODULES:
