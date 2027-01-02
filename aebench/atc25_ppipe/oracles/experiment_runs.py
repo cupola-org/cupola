@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,7 +20,11 @@ from evaluator.oracles.reporting import BaseCheck, CheckResult
 
 _PLAN_XPUT_SIMILARITY = 0.95
 
-_REQUIRED_WORKLOADS = ("maf19", "maf21", "ablation")
+_WORKLOAD_WEIGHTS = {
+	"maf19": (0.30, 0.33, 0.37),
+	"maf21": (0.39, 0.26, 0.35),
+	"ablation": (1.0,),
+}
 
 _LOGS_CSV_REQUIRED_COLUMNS = {
 	"dnn",
@@ -37,76 +42,42 @@ _LOGS_CSV_REQUIRED_COLUMNS = {
 }
 
 
+def _plan_throughput(path: Path, weights: tuple[float, ...], executor: RuntimeCheckExecutor) -> float:
+	"""Match get_norm_xput in PPipe's milp_solver/run_ilp_v4_in_batch.py."""
+	plans = json.loads(executor.read_file_text(RuntimePath.from_parts(path.as_posix())))
+	if not isinstance(plans, list) or len(plans) != len(weights):
+		raise ValueError(f"{path.name}: expected {len(weights)} model(s)")
 
-def _extract_plan_xputs(
-	plan_dir: Path, *, executor: RuntimeCheckExecutor
-) -> list[tuple[str, float]]:
-	"""Extract (filename[index], xput) pairs from plan JSON files in a directory."""
-	if not executor.path_is_dir(plan_dir):
-		raise OSError(f"plan directory missing: {plan_dir}")
-
-	results: list[tuple[str, float]] = []
-	errors: list[str] = []
-
-	for json_path in sorted(executor.glob(plan_dir, "*.json")):
-		try:
-			plans = json.loads(
-				executor.read_file_text(RuntimePath.from_parts(json_path.as_posix()))
-			)
-		except (OSError, json.JSONDecodeError) as exc:
-			errors.append(f"{json_path.name}: {exc}")
-			continue
-
-		if not isinstance(plans, list):
-			errors.append(f"{json_path.name}: expected top-level list")
-			continue
-
-		for index, plan in enumerate(plans):
-			if isinstance(plan, dict) and isinstance(plan.get("xput"), int | float):
-				results.append((f"{json_path.name}[{index}]", float(plan["xput"])))
-
-	if errors:
-		raise ValueError("; ".join(errors[:5]))
-
-	return results
-
+	normalized = []
+	for index, (plan, weight) in enumerate(zip(plans, weights, strict=True)):
+		xput = plan.get("xput") if isinstance(plan, dict) else None
+		if type(xput) not in (int, float) or not math.isfinite(xput) or xput <= 0:
+			raise ValueError(f"{path.name}[{index}]: expected positive finite xput")
+		normalized.append(xput / weight)
+	return min(normalized)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class PlanThroughputCorrelationCheck(BaseCheck):
-	"""Pearson similarity of MILP plan throughputs against the reference."""
+	"""Compare the bottleneck throughput of each plan, not each DNN's spare capacity."""
 
 	output_dir: Path
 	reference_dir: Path
 	threshold: float
+	weights: tuple[float, ...]
 
 	def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
-		try:
-			output_xputs = _extract_plan_xputs(self.output_dir, executor=executor)
-			ref_xputs = _extract_plan_xputs(self.reference_dir, executor=executor)
-		except (OSError, ValueError) as exc:
-			return CheckResult.failure(f"cannot read plan directories: {exc}")
-
-		if not ref_xputs:
-			return CheckResult.failure(f"no reference plans found in {self.reference_dir}")
-		if not output_xputs:
-			return CheckResult.failure(f"no output plans found in {self.output_dir}")
-
-		ref_by_key = dict(ref_xputs)
-
 		observed: list[float] = []
 		reference: list[float] = []
+		try:
+			for ref in sorted(executor.glob(self.reference_dir, "*.json")):
+				reference.append(_plan_throughput(ref, self.weights, executor))
+				observed.append(_plan_throughput(self.output_dir / ref.name, self.weights, executor))
+		except (OSError, ValueError, OverflowError) as exc:
+			return CheckResult.failure(f"cannot read plans: {exc}")
 
-		for key, xput in output_xputs:
-			if key in ref_by_key:
-				observed.append(xput)
-				reference.append(ref_by_key[key])
-
-		if len(observed) < 2:
-			return CheckResult.failure(
-				f"only {len(observed)} matching plan(s) between output and reference "
-				f"(output: {len(output_xputs)}, reference: {len(ref_xputs)})"
-			)
+		if len(reference) < 2:
+			return CheckResult.failure(f"too few reference plans in {self.reference_dir}")
 
 		delegated = ListSimilarityCheck(
 			name=self.name,
@@ -164,7 +135,7 @@ class OracleExperimentRuns(TaskOracleExperimentRunsBase):
 		"""Returns the checks on the agent's outputs directory for the maf19, maf21 and ablation
 		workloads.
 
-		For each workload, the MILP plan throughputs in outputs/plans must have a Pearson similarity
+		For each workload, the minimum normalized throughputs in outputs/plans must have a Pearson similarity
 		of at least 0.95 with the plans in refs/plans, and its logs.csv under outputs/cluster-logs
 		must have the required columns and at least 10 rows. outputs/prepartition_mappings must hold
 		at least one CSV. For each of fig6, fig7, fig8 and fig10, outputs must hold an entry whose
@@ -200,7 +171,7 @@ class OracleExperimentRuns(TaskOracleExperimentRunsBase):
 
 		]
 
-		for workload in _REQUIRED_WORKLOADS:
+		for workload, weights in _WORKLOAD_WEIGHTS.items():
 			output_plan_dir = outputs / "plans" / workload
 			ref_plan_dir = refs_plans / workload
 
@@ -221,6 +192,7 @@ class OracleExperimentRuns(TaskOracleExperimentRunsBase):
 						output_dir=output_plan_dir,
 						reference_dir=ref_plan_dir,
 						threshold=_PLAN_XPUT_SIMILARITY,
+						weights=weights,
 					),
 				)
 			)
