@@ -79,6 +79,9 @@
     "osdi25_basilisk": {
       "path": "aebench/osdi25_basilisk"
     },
+    "osdi25_paralegal": {
+      "path": "aebench/osdi25_paralegal"
+    },
     "osdi25_verified_storage": {
       "path": "aebench/osdi25_verified_storage"
     },

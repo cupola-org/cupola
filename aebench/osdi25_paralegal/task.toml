@@ -1,0 +1,64 @@
+id = "osdi25_paralegal"
+
+[goal]
+claim = "Reproduce Paralegal's CodeQL policy comparison and run its bounded atomic-data smoke benchmark."
+outputs = "The ten CodeQL intermediate result tables and the atomic-data benchmark's policy outcomes, measurements, and logs."
+variation = "Checkout-root prefixes and table spacing can differ. Performance measurements depend on the host."
+
+[paper]
+url = "https://cs.brown.edu/people/malte/pub/papers/2025-osdi-paralegal.pdf"
+sha256 = "420d5a290f350408642bc9dad2172d0fb5976d33163adf3223bf4ba4a821b258"
+title = "Paralegal: Practical Static Analysis for Privacy Bugs"
+version = "OSDI 2025 artifact-linked preprint"
+venue = "OSDI 2025"
+notes = "The wrapper repository and Zenodo record do not currently declare a root artifact license. This case bundles only newly authored configuration and factual metadata."
+
+[run]
+id = "osdi25_paralegal"
+
+[run.instructions]
+path = "AEBENCH.md"
+required_evidence = [
+  "Keep the complete CodeQL comparison output under codeql-experimentation/results/<timestamp>/, including stdout.log, stderr.log, and all ten tmp result tables.",
+  "Keep the atomic-data smoke output under paralegal-bench/results/ as matching <timestamp>-run, <timestamp>-logs, and <timestamp>-pp directories. The run directory must include results.csv, controllers.csv, bench-config.toml, and sys.toml; the logs directory must include compile.stdout.txt, compile.stderr.txt, and policy.out.txt.",
+]
+
+[run.runtime]
+mode = "local"
+timeout_ms = 14400000
+gpu = false
+interactive = false
+
+[run.artifact_requirements]
+docker = false
+compose = false
+
+[run.artifact_requirements.hardware]
+memory_gb = 64
+cpu_count = 8
+disk_gb = 100
+network = true
+notes = "Linux x86_64 is required for the published container. Source reproduction is expected to work on Linux without CloudLab-specific services; 32 GB RAM may work, while 64 GB and 100 GB disk are recommended for cold Rust and CodeQL builds."
+
+[run.prompt]
+profile = "artifact-eval-v1"
+
+[oracle]
+expected_score = 4
+placeholder = false
+notes = "Bounded first slice only: CodeQL comparison plus one atomic-data CI-style smoke benchmark. This does not reproduce the full approximately 90-minute benchmark corpus or paper plots."
+
+[oracle.phase_targets]
+env_setup = "local"
+artifact_build = "local"
+benchmark_prep = "local"
+experiment_runs = "local"
+
+[upstream]
+source_type = "git"
+url = "https://github.com/brownsys/paralegal-osdi-2025-artifact.git"
+ref = "d26799fb0f4b0d2bc2cf7b6ad0e1b6afc732b9b4"
+requested_ref = "final"
+resolved_at = "2026-07-28T00:00:00+00:00"
+artifact_mode = "overlay"
+notes = "Initialize recursive submodules after applying a repository-local SSH-to-HTTPS URL rewrite. Exact submodule commits are recorded in refs/submodules.ref.json."
