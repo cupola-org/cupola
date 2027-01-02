@@ -15,6 +15,7 @@ import pytest
 from evaluator.oracles.oracle_checks_runtime import DockerRuntimeCheckExecutor
 from models import (
 	AgentResult,
+	HostDockerBefore,
 	HostDockerContainer,
 	HostDockerImage,
 	HostDockerInfo,
@@ -36,6 +37,7 @@ from runtime.host_docker import (
 	leftovers_warning,
 	list_daemon,
 	record_leftovers,
+	write_images_before,
 )
 from runtime.monitors.ebpf.recorder import image_tag, recorder_name
 from runtime.reporting import write_run_report
@@ -117,6 +119,20 @@ def _record(
 		docker=docker,
 	)
 	return info, HostDockerLeftovers.model_validate_json(path.read_text(encoding="utf-8"))
+
+
+def test_the_images_before_the_agent_are_saved_for_the_oracle(tmp_path: Path) -> None:
+	docker = FakeDocker()
+	path = tmp_path / "host_docker_before.json"
+
+	write_images_before(list_daemon(docker), path)
+	docker.failing.add("images")
+	write_images_before(list_daemon(docker), tmp_path / "failed.json")
+
+	before = HostDockerBefore.model_validate_json(path.read_text(encoding="utf-8"))
+	assert before.image_ids == list(docker.images) and before.error is None
+	failed = HostDockerBefore.model_validate_json((tmp_path / "failed.json").read_text())
+	assert failed.image_ids == [] and failed.error is not None
 
 
 def test_new_containers_and_images_are_recorded_without_cupolas_own(tmp_path: Path) -> None:
@@ -305,6 +321,7 @@ def test_every_host_docker_field_is_documented() -> None:
 	sections = {part.split("\n", 1)[0]: part for part in records.split("\n### ")}
 	result = sections["7. `result.jsonl`"]
 	record = sections["26. `host_docker_leftovers.json`"]
+	before = sections["27. `host_docker_before.json`"]
 	fields = [f"`host_docker.{name}`" for name in HostDockerInfo.model_fields]
 	record_fields = [f"`{name}`" for name in HostDockerLeftovers.model_fields]
 	record_fields += [f"`containers[].{name}`" for name in HostDockerContainer.model_fields]
@@ -312,3 +329,4 @@ def test_every_host_docker_field_is_documented() -> None:
 
 	assert [field for field in fields if field not in result] == []
 	assert [field for field in record_fields if field not in record] == []
+	assert [name for name in HostDockerBefore.model_fields if f"`{name}`" not in before] == []
