@@ -13,6 +13,9 @@
     "asplos25_golf": {
       "path": "aebench/asplos25_golf"
     },
+    "asplos24_loupe": {
+      "path": "aebench/asplos24_loupe"
+    },
     "asplos24_morphqpv": {
       "path": "aebench/asplos24_morphqpv"
     },

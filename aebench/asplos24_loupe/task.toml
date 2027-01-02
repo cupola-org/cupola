@@ -1,0 +1,66 @@
+id = "asplos24_loupe"
+
+[goal]
+claim = "Reproduce the Nginx/wrk benchmark's dynamic syscall result from Loupe Figure 4 using the artifact evaluation recipe in Appendix A.6.1."
+outputs = "Generate dynamic and static syscall tables, two replica logs, and a usage query for the Nginx/wrk benchmark."
+variation = "The static binary analysis can vary with the build environment. Dynamic syscall usage depends on the workload and runtime."
+
+[paper]
+url = "https://owl.eu.com/papers/loupe-asplos24.pdf"
+sha256 = "7e6139f17e3d21d046816386e3001706e1727d2151b57d8213ffdedaeaa912e8"
+title = "Loupe: Driving the Development of OS Compatibility Layers"
+version = "ASPLOS 2024 proceedings with artifact appendix"
+venue = "ASPLOS 2024"
+
+[run]
+id = "asplos24_loupe"
+
+[run.instructions]
+path = "README.md"
+required_evidence = [
+  "Use the supplied examples/E1/Dockerfile.nginx and examples/E1/dockerfile_data/nginx-test.sh for Appendix A.6.1. From examples/E1, run Loupe with application aebench-nginx and benchmark wrk. Use ../.. paths for the Loupe executable and database when running from that directory.",
+  "Clone the authors' loupedb into loupedb/ at commit a076cf972d7d7bacc73693455d979a9522ed2c5a. Generate a new aebench-nginx entry. The existing nginx entry is the paper data.",
+  "Keep the Python environment in .venv and the compiled src/seccomp-run helper. The loupe-base:latest image needs LIEF with EXE_FORMATS and Capstone 4.0.2. The earlier reproduction used LIEF 0.13.2. Keep the tracked upstream build recipes intact.",
+  "Keep the generated database under loupedb/aebench-nginx/benchmark-wrk/<dockerfile-hash>/, including data/dyn.csv, data/static_binary.csv, cmd.txt, and explore.logs.",
+  "Save the full generate command output to aebench-results/experiment.log.",
+  "Save the post-run loupe search --show-usage output for aebench-nginx with workload bench to aebench-results/search.log. Use --allow-dirty-db when querying the generated entry.",
+]
+
+[run.runtime]
+mode = "docker"
+image = "agent-env:latest"
+timeout_ms = 14400000
+gpu = false
+interactive = false
+
+[run.artifact_requirements]
+docker = true
+compose = false
+
+[run.artifact_requirements.hardware]
+memory_gb = 16
+cpu_count = 4
+disk_gb = 30
+network = true
+notes = "Linux x86_64 with a Docker daemon capable of privileged containers is required. More than 8 CPUs is recommended by upstream for stable performance, but this bounded case does not score performance."
+
+[run.prompt]
+profile = "artifact-eval-v1"
+
+[oracle]
+expected_score = 4
+placeholder = false
+notes = "Figure 4 Nginx benchmark row and Appendix A.6.1. The author dataset provides the dynamic syscall reference. Static output is checked for structure."
+
+[oracle.phase_targets]
+env_setup = "task"
+artifact_build = "local"
+benchmark_prep = "local"
+experiment_runs = "local"
+
+[upstream]
+source_type = "git"
+url = "https://github.com/unikraft/loupe.git"
+ref = "07ca3d25e32ebb2205c38735255084bfb8dab798"
+requested_ref = "asplos24-ae-v1"
+resolved_at = "2023-09-28T10:13:44+00:00"
