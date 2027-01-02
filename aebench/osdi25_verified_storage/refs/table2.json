@@ -1,0 +1,21 @@
+{
+  "capybarakv": {
+    "verified": 707,
+    "rows": {
+      "PoWER framework": [1698, 1079, 138],
+      "Journal": [0, 2234, 611],
+      "Concurrency layer": [1142, 473, 620],
+      "Sharding layer": [395, 265, 332],
+      "KV store": [1045, 10204, 3830]
+    },
+    "proof_to_code_ratio": 2.6
+  },
+  "capybarans": {
+    "rows": {
+      "Framework": [266, 118, 4],
+      "Notary": [148, 555, 274],
+      "Total": [414, 673, 278]
+    },
+    "proof_to_code_ratio": 2.4
+  }
+}

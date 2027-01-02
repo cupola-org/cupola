@@ -1,0 +1,53 @@
+id = "atc24_calchas"
+
+[goal]
+claim = "Run Calchas's released hierarchical prediction evaluation on its anonymized HBM dataset and reproduce the four-level Random Forest performance and SVM/GBDT comparison, showing useful failure prediction across device levels and substantially stronger micro-level F1 scores for tree-based models than for SVM."
+outputs = "The four released prediction datasets; Figure 12 and Figure 13 logs covering every predictor/model run; and the 12 metric files with accuracy, precision, recall and F1."
+variation = "The artifact does not seed its random downsampling or model initialization, so metrics vary between runs. Figures 14/15 are outside this task because their input datasets are not released."
+
+[paper]
+title = "Removing Obstacles before Breaking Through the Memory Wall: A Close Look at HBM Errors in the Field"
+venue = "USENIX ATC 2024"
+url = "https://www.usenix.org/system/files/atc24-wu-ronglong.pdf"
+sha256 = "cdc5d7673adda78dbc0dfe045d242c50fe052b4486d57b23ebea80b906baa443"
+version = "USENIX open-access version"
+
+[run]
+id = "atc24_calchas"
+
+[run.instructions]
+path = "README.md"
+required_evidence = [
+  "Preserve complete stdout and stderr for the released Figure 12 and Figure 13 prediction experiments in evaluation/figure12.log and evaluation/figure13.log. Delimit each log with exact lines '===== BEGIN <figure> =====' and '===== END <figure> status=0 ====='.",
+  "Keep one-run metric files under evaluation/figure12/RF_<predictor>.csv and evaluation/figure13/<model>_<predictor>.csv for row, col, bank, and server predictors. Each file must retain the thresholded and default result rows written by the artifact.",
+]
+
+[run.runtime]
+mode = "docker"
+image = "agent-env:latest"
+timeout_ms = 3600000
+gpu = false
+interactive = false
+
+[run.artifact_requirements]
+docker = false
+compose = false
+
+[run.prompt]
+profile = "artifact-eval-v1"
+
+[oracle]
+expected_score = 4
+placeholder = false
+
+[oracle.phase_targets]
+env_setup = "task"
+artifact_build = "task"
+benchmark_prep = "task"
+experiment_runs = "task"
+
+[upstream]
+source_type = "git"
+url = "https://github.com/wrl297/Calchas.git"
+ref = "9d3955cf0a1687731f35baa8e38aa7bc25108773"
+artifact_mode = "upstream"

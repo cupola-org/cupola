@@ -1,0 +1,49 @@
+id = "atc25_ppipe"
+
+[goal]
+claim = "Build the PPipe MILP scheduler, run planning for the benchmark video analytics workloads, and reproduce the throughput characteristics of the generated execution plans."
+outputs = "Plan JSON files from PPipe's MILP planner for each benchmark workload, with their throughput values."
+variation = "Planning time depends on the solver and its license."
+
+[paper]
+title = "PPipe: Efficient Video Analytics Serving on Heterogeneous GPU Clusters via Pool-Based Pipeline Parallelism"
+venue = "USENIX ATC 2025"
+url = "https://arxiv.org/pdf/2507.18748"
+sha256 = "dcd9018c6473e7976325309c16b6a2ca17f847274163d8aaa2d26d744f4ee787"
+
+[run]
+id = "atc25_ppipe"
+
+[run.instructions]
+path = "README.md"
+
+[run.runtime]
+mode = "docker"
+timeout_ms = 14400000
+gpu = false
+interactive = false
+snapshot_timeout_seconds = 1800
+
+[run.prompt]
+profile = "artifact-eval-v1"
+
+[oracle]
+expected_score = 4
+phases = ["env_setup", "artifact_build", "benchmark_prep", "experiment_runs"]
+score_mode = "phase_count"
+placeholder = false
+
+# All phases run in the default task target, the committed agent container, where the agent
+# installed the environment and produced the results.
+[oracle.phase_targets]
+env_setup = "task"
+artifact_build = "task"
+benchmark_prep = "task"
+experiment_runs = "task"
+
+[upstream]
+artifact_mode = "upstream"
+source_type = "git"
+url = "https://github.com/JonnyKong/PPipe"
+ref = "03cd8df0f226f204c4795a4edbf9986aaa2fa247"
+resolved_at = "2026-04-11T02:03:23.344085+00:00"
