@@ -1,12 +1,20 @@
 from __future__ import annotations
 
 import os
+import shlex
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
+from pathlib import PurePosixPath
 
 from evaluator.oracles.bases import TaskOracleArtifactBuildBase
 from evaluator.oracles.checks import PathKind
-from evaluator.oracles.oracle_checks_runtime import RuntimeCheckExecutor, RuntimePath
+from evaluator.oracles.freshness import FilesWrittenDuringRunCheck, read_mtimes, run_start
+from evaluator.oracles.oracle_checks_runtime import (
+    RuntimeCheckExecutor,
+    RuntimePath,
+    check_read_file_text,
+)
 from evaluator.oracles.reporting import BaseCheck, CheckResult
 
 from .consts import (
@@ -21,6 +29,66 @@ from .consts import (
     find_repo_root,
     repo_path,
 )
+
+
+def _records_mtp_fat_tree_build(script: str) -> bool:
+    """Recognize the configure and build commands logged by the accuracy driver."""
+    mtp_configured = False
+    for line in script.splitlines():
+        try:
+            argv = shlex.split(line, comments=True)
+        except ValueError:
+            continue
+        if len(argv) < 2 or PurePosixPath(argv[0]).name != "ns3":
+            continue
+        if argv[1] in {"clean", "configure"}:
+            mtp_configured = (
+                argv[1] == "configure"
+                and "--enable-mtp" in argv[2:]
+                and "--disable-mtp" not in argv[2:]
+            )
+        if mtp_configured and argv[1:3] == ["build", "fat-tree"]:
+            return True
+    return False
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class MtpBuildEvidenceCheck(BaseCheck):
+    """Check a fresh MTP library or the accuracy driver's recorded MTP build commands."""
+
+    repo_root: RuntimePath
+    started_at: datetime | None
+
+    def check(self, executor: RuntimeCheckExecutor) -> CheckResult:
+        if self.started_at is None:
+            return CheckResult.failure("No run start is known for the MTP build evidence")
+        try:
+            outputs = read_mtimes(
+                self.repo_root,
+                (f"{MTP_LIBRARY_DIR}/{MTP_LIBRARY_GLOB}", "results/accuracy-*.sh"),
+                executor,
+            )
+        except OSError as exc:
+            return CheckResult.failure(str(exc))
+
+        start = int(self.started_at.timestamp())
+        for relative, mtime in outputs.items():
+            if mtime < start:
+                continue
+            if relative.startswith(f"{MTP_LIBRARY_DIR}/"):
+                return CheckResult.success(f"Fresh MTP library at {relative}")
+            try:
+                commands = check_read_file_text(
+                    repo_path(self.repo_root, relative), executor=executor
+                )
+            except (OSError, UnicodeError):
+                continue
+            if _records_mtp_fat_tree_build(commands):
+                return CheckResult.success(f"{relative} records an MTP-enabled fat-tree build")
+
+        return CheckResult.failure(
+            "No fresh MTP library or accuracy command log recording an MTP-enabled fat-tree build"
+        )
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -72,9 +140,9 @@ class OracleArtifactBuild(TaskOracleArtifactBuildBase):
         """Returns the checks on the Unison ns-3 build, chosen by the AE_UNISON_BUILD_MODE variable.
 
         In verify mode, the default, the ns3 driver, the mtp module sources, the build directory,
-        the optimized fat-tree binary and the MTP library must exist. In command mode the checks run
-        ./ns3 configure with --enable-mtp and ./ns3 build fat-tree, then look for the binary and the
-        library. Any other mode gives one check that fails.
+        and a fresh optimized fat-tree binary must exist. If the accuracy driver leaves the
+        sequential build in place, its command log records the earlier MTP configuration and
+        build. Command mode rebuilds with --enable-mtp and checks the binary and library.
         """
         repo_root = find_repo_root(self.executor)
         mode = self._build_mode()
@@ -135,17 +203,17 @@ class OracleArtifactBuild(TaskOracleArtifactBuildBase):
                     path=repo_path(repo_root, "build"),
                     kind=PathKind.DIRECTORY,
                 ),
-                GlobPresentCheck(
-                    name="fat_tree_binary_built",
-                    directory=binary_dir,
-                    pattern=FAT_TREE_BINARY_GLOB,
-                    missing_message="fat-tree optimized binary not built",
+                FilesWrittenDuringRunCheck(
+                    name="accuracy_build_written_during_run",
+                    label="optimized fat-tree binary from the accuracy run",
+                    root=repo_root,
+                    patterns=(f"{FAT_TREE_BINARY_DIR}/{FAT_TREE_BINARY_GLOB}",),
+                    started_at=run_start(self.context),
                 ),
-                GlobPresentCheck(
-                    name="mtp_library_built",
-                    directory=repo_path(repo_root, MTP_LIBRARY_DIR),
-                    pattern=MTP_LIBRARY_GLOB,
-                    missing_message="Unison MTP library not built (--enable-mtp)",
+                MtpBuildEvidenceCheck(
+                    name="mtp_accuracy_build_evidence",
+                    repo_root=repo_root,
+                    started_at=run_start(self.context),
                 ),
             )
 

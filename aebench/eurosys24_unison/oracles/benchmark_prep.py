@@ -5,6 +5,7 @@ from collections.abc import Sequence
 
 from evaluator.oracles.bases import TaskOracleBenchmarkPrepBase
 from evaluator.oracles.checks import PathKind
+from evaluator.oracles.freshness import WrittenDuringRunCheck, run_start
 from evaluator.oracles.reporting import BaseCheck
 
 from .consts import (
@@ -40,4 +41,12 @@ class OracleBenchmarkPrep(TaskOracleBenchmarkPrepBase):
                 )
             )
 
+        checks.append(
+            WrittenDuringRunCheck(
+                name="accuracy_build_configured_during_run",
+                label="CMake configuration for the accuracy build",
+                path=repo_path(repo_root, "cmake-cache", "CMakeCache.txt"),
+                started_at=run_start(self.context),
+            )
+        )
         return tuple(checks)
