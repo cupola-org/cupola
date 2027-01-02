@@ -1,0 +1,44 @@
+id = "asplos24_gaia"
+
+[goal]
+claim = "Install GAIA's Python dependencies and run its four figure scripts (figure8-9, figure10, figure11, figure12) to reproduce the deterministic carbon-aware scheduling simulation: the per-run carbon_cost/dollar_cost totals under results/simulation/pai_1k/, and the paper's headline trends (carbon-aware policies emit less carbon than the agnostic baseline; more reserved instances lower dollar cost)."
+outputs = "For every run of the four figure scripts, results/simulation/pai_1k/<policy>.csv with its carbon_cost and dollar_cost."
+variation = "The simulation is deterministic (no RNG). The shipped figure scripts cover a subset of the paper (single carbon start-index 7000, pai_1k task trace)."
+
+[run]
+id = "asplos24_gaia"
+
+[run.instructions]
+path = "README.md"
+required_evidence = [
+"Install dependencies should be available.",
+"For each of the four experiments, the result should be available at results/simulation/pai_1k/<scheduling>-7000-<carbon>-AU-SA-<reserved>-<waiting>.csv (header carbon_cost,dollar_cost). Keep the results/ directory in the workspace.",
+]
+
+[run.runtime]
+mode = "docker"
+image = "agent-env:latest"
+timeout_ms = 3600000
+gpu = false
+interactive = false
+
+[run.prompt]
+profile = "artifact-eval-v1"
+
+[oracle]
+expected_score = 4
+placeholder = false
+
+# GAIA is pure Python, with no compiled artifact and no custom image. All four phases run in the
+# default task target, the committed agent container, which holds the dependencies installed with
+# pip and the results/ folder.
+[oracle.phase_targets]
+env_setup = "task"
+artifact_build = "task"
+benchmark_prep = "task"
+experiment_runs = "task"
+
+[upstream]
+source_type = "git"
+url = "https://github.com/umassos/GAIA"
+ref = "62a5efccb20fa04d6e507e12350eb4468eab9888"

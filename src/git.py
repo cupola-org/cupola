@@ -18,10 +18,10 @@ from project_config import GitCacheConfig, ProjectState, load_project_config
 from utils import safe_name
 
 if TYPE_CHECKING:
-	from models import CaseConfig
+	from models import TaskManifest
 
-_METADATA_FILE = ".aebench-git-cache.json"
-_LOCK_FILE = ".aebench-git-cache.lock"
+_METADATA_FILE = ".cupola-git-cache.json"
+_LOCK_FILE = ".cupola-git-cache.lock"
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,23 +103,23 @@ def ensure_git_checkout(
 
 
 def resolve_git_bundle_artifact(
-	case_dir: Path,
-	case: CaseConfig,
+	task_dir: Path,
+	task: TaskManifest,
 	*,
 	project_state: ProjectState | None = None,
 	protected_paths: set[Path] | None = None,
 ) -> ResolvedGitCheckout:
-	if case.upstream.source_type != UpstreamSourceType.GIT or not case.upstream.url:
-		raise RuntimeError(f"case {case.id} is not git-backed")
+	if task.upstream.source_type != UpstreamSourceType.GIT or not task.upstream.url:
+		raise RuntimeError(f"task {task.id} is not git-backed")
 	context = _cache_context(project_state)
 	checkout = ensure_git_checkout(
-		case.upstream.url,
-		case.upstream.ref,
+		task.upstream.url,
+		task.upstream.ref,
 		project_state=context.state,
 		protected_paths=protected_paths,
 	)
 	ensure_bundle_artifact_link(
-		case_dir, checkout.checkout_path, symlink_artifact=context.config.symlink_artifact
+		task_dir, checkout.checkout_path, symlink_artifact=context.config.symlink_artifact
 	)
 	return checkout
 
@@ -180,8 +180,8 @@ def prune_git_cache(
 def protected_git_checkout_paths(project_state: ProjectState | None = None) -> set[Path]:
 	context = _cache_context(project_state)
 	protected: set[Path] = set()
-	for case_dir in _known_case_dirs(context.state):
-		artifact_dir = case_dir / "artifact"
+	for task_dir in _known_task_dirs(context.state):
+		artifact_dir = task_dir / "artifact"
 		if artifact_dir.is_symlink():
 			target = artifact_dir.resolve(strict=False)
 			if _is_relative_to(target, context.root):
@@ -354,20 +354,18 @@ def _remove_entry(entry: GitCacheEntryStatus) -> None:
 	_run_git(["git", "-C", str(entry.repo_store), "worktree", "prune"], timeout=60)
 
 
-def _known_case_dirs(state: ProjectState) -> set[Path]:
+def _known_task_dirs(state: ProjectState) -> set[Path]:
 	out: set[Path] = set()
-	for entry in state.registry.cases.values():
-		path = Path(entry.path)
-		if not path.is_absolute():
-			path = state.root / path
+	for entry in state.registry.tasks.values():
+		path = entry.resolve(state.root)
 		if path.is_dir():
-			out.add(path.resolve())
+			out.add(path)
 	bundles_dir = state.config.resolve_bundles_dir(state.root)
 	if bundles_dir.exists():
 		out.update(
 			path.resolve()
 			for path in bundles_dir.rglob("*")
-			if path.is_dir() and (path / "case.toml").is_file()
+			if path.is_dir() and (path / "task.toml").is_file()
 		)
 	return out
 

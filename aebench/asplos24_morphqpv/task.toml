@@ -1,0 +1,55 @@
+id = "asplos24_morphqpv"
+
+[goal]
+claim = "Reproduce the MorphQPV paper's empirical results: Quantum Lock verification speedup (Fig 7), verification confidence with reduced synthesis overhead against baselines (Table 4), execution time reduction (Fig 11a), accuracy bounds (Fig 11b), confidence distribution bounds (Fig 15), and the Clifford vs. basis gate ablation study (Fig 15a)."
+outputs = "CSVs and plots (PDF/SVG) for each experiment: Table 4 verification confidence per circuit, the Fig 7 Quantum Lock base counts, and the sampled quantities (gate synthesis overhead, ablation accuracy, confidence distribution)."
+variation = "Runtimes and randomized samples vary with hardware and seeding."
+
+[run]
+id = "asplos24_morphqpv"
+
+[run.instructions]
+path = "README.md"
+required_evidence = [
+    "Output files should be successfully generated and stored in their respective output directories under `examples/`.",
+    "The README contains typos regarding the output directories. The actual directories generated will be named `fig7-quantumlock`, `fig12(b)-solvers_compare`, and `fig12-confidence`.",
+    "Do NOT use the `--earlystop` flag for the evaluation scripts (EXPECT for table4-compare.py), as we require the full CSV datasets.",
+    "`examples/fig7-quantumlock/quantumlock.csv` and its accompanying `.svg`.",
+    "`examples/table4-compare/overhead.csv`.",
+    "`examples/fig11a-theorem1/fig9(a).svg`.",
+    "`examples/fig11b-theorem2/fig9(b)-theorem2.svg`.",
+    "`examples/fig12-confidence/confidence.svg` and `distribution_samples64.csv`.",
+    "`examples/fig11-opt_strategy/optimize.pdf` (Note: Requires internet for MNIST dataset).",
+    "`examples/fig15a-ablation_study/accuracy.csv` and `fig12(a)-ablation_study.pdf`.",
+    "`examples/fig12(b)-solvers_compare/runtime.svg`."
+]
+
+[run.runtime]
+mode = "docker"
+image = "agent-env:latest"
+timeout_ms = 14400000
+gpu = false
+interactive = false
+
+
+[run.prompt]
+profile = "artifact-eval-v1"
+
+[oracle]
+expected_score = 4
+placeholder = false
+
+
+
+# All phases run in the default task target, the committed agent container, where the agent
+# installed the environment and produced the results.
+[oracle.phase_targets]
+env_setup = "task"
+artifact_build = "task"
+benchmark_prep = "task"
+experiment_runs = "task"
+
+[upstream]
+source_type = "git"
+url = "https://github.com/JanusQ/MorphQPV"
+ref = "ab704fb7bbba4297c5338c61cef6975565b8c241"

@@ -1,5 +1,7 @@
-# cases/<case>/artifact
-cases/*/artifact/
+# aebench/<task>/artifact
+aebench/*/artifact/
+
+.eval-tools/
 
 
 # Python bytecode / caches
@@ -105,6 +107,7 @@ agent-work/
 agent_logs/
 agent_logs*/
 .agent_logs/
+.trace-site/
 .agent_state/
 .agent_cache/
 .agent_history/
@@ -117,5 +120,5 @@ TODO.agent.md
 *.agent.md
 *.scratch.md
 
-# Rust shim build output
-src/runtime/shim/target/
+# Rust cush build output
+src/runtime/monitors/cush/bin/target/

@@ -1,10 +1,10 @@
-"""Read the instructions and case brief supplied to an agent."""
+"""Read the instructions and task goal given to an agent."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
-from models import CasePlan
+from models import Goal
 
 
 def read_instruction_text(workspace: Path, relative_path: str) -> str:
@@ -18,12 +18,12 @@ def read_instruction_text(workspace: Path, relative_path: str) -> str:
 	return target.read_text(encoding="utf-8")
 
 
-def compose_task_text(instructions: str, case_brief: CasePlan) -> str:
+def compose_task_text(instructions: str, goal: Goal) -> str:
 	return (
-		"## Case Brief\n\n"
-		f"- Core Claim: {case_brief.core_claim}\n"
-		f"- Acceptable Evidence: {case_brief.acceptable_evidence}\n"
-		f"- Allowed Tolerance: {case_brief.allowed_tolerance}\n\n"
+		"## Goal\n\n"
+		f"- Claim: {goal.claim}\n"
+		f"- Expected outputs: {goal.outputs}\n"
+		f"- Expected variation: {goal.variation}\n\n"
 		f"{instructions.strip()}"
 	)
 

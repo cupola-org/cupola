@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from cases.osdi25_paralegal.oracles import artifact_build as artifact_build_module
-from cases.osdi25_paralegal.oracles.artifact_build import OracleArtifactBuild
-from cases.osdi25_paralegal.oracles.common import (
+from aebench.osdi25_paralegal.oracles import artifact_build as artifact_build_module
+from aebench.osdi25_paralegal.oracles.artifact_build import OracleArtifactBuild
+from aebench.osdi25_paralegal.oracles.common import (
 	ProcessOutput,
 	parse_codeql_table,
 	parse_smoke_results,
@@ -207,10 +207,10 @@ def test_source_build_probes_flow_from_paralegal_checkout(
 
 
 def test_agent_smoke_config_matches_oracle_reference() -> None:
-	case_root = Path(__file__).parents[2] / "cases" / "osdi25_paralegal"
+	task_root = Path(__file__).parents[2] / "aebench" / "osdi25_paralegal"
 
-	assert (case_root / "artifact" / "aebench-smoke-config.toml").read_bytes() == (
-		case_root / "refs" / "smoke_bench_config.toml"
+	assert (task_root / "artifact" / "aebench-smoke-config.toml").read_bytes() == (
+		task_root / "refs" / "smoke_bench_config.toml"
 	).read_bytes()
 
 
@@ -218,12 +218,12 @@ def test_empty_workspace_fails_without_callback_errors(
 	tmp_path: Path,
 	caplog: pytest.LogCaptureFixture,
 ) -> None:
-	case_root = Path(__file__).parents[2] / "cases" / "osdi25_paralegal"
+	task_root = Path(__file__).parents[2] / "aebench" / "osdi25_paralegal"
 	workspace = tmp_path / "workspace"
 	workspace.mkdir()
 
 	result = run_oracle(
-		case_root,
+		task_root,
 		runtime_result=None,
 		output_dir=tmp_path / "oracle-output",
 		workspace_dir=workspace,

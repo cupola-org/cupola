@@ -1,45 +1,47 @@
 # Glossary
 
-Quick reference for the main types and functions. Not everything is listed here: just the ones you are most likely to encounter when working with AEBench or writing oracle code.
+This glossary lists the types and functions you are most likely to meet when you work on Cupola or write oracle code, and leaves out the others.
 
 ## Models (in `models.py`)
 
-- **CaseConfig**: the full case definition loaded from `case.toml`. Contains the case ID, case brief, run config, oracle config, and upstream source info.
-- **TaskConfig**: a single task's run parameters: source, instructions path, runtime settings, prompt profile. Nested inside `CaseConfig` as `case.run`.
-- **OracleConfig**: oracle settings: expected score, phase list, failure mode, score mode.
-- **RuntimeConfig**: runtime mode (docker/local), image, timeout, GPU flag.
-- **OracleInput**: context passed to oracle phase classes: case_dir, artifact_dir, workspace_dir, output_dir, runtime_result.
-- **PromptArgs**: inputs for the Jinja2 prompt renderer: task text, workspace path, runtime mode, timeout, etc.
-- **RunResult**: outcome of one agent task run: status, timings, workspace path, agent output.
-- **OracleResult**: outcome of oracle evaluation: status, score, per-phase results.
-- **CaseRunResult**: combined runtime + oracle result for one case.
-- **AgentResult**: agent model, exit code, output, and message count.
+- **TaskManifest**: the full task definition loaded from `task.toml`. It holds the task ID, the goal, the run config, the oracle config, the upstream source and the paper.
+- **RunConfig**: a single task's run parameters (source, instructions path, runtime settings, prompt profile). Nested inside `TaskManifest` as `task.run`.
+- **OracleConfig**: oracle settings, i.e., the expected score, the targets the checks can run on (`local`, `task` or a Docker image) and which target each phase uses (`phase_targets`).
+- **RuntimeConfig**: runtime mode (docker/local), image, timeout, GPU flag, and whether the container is saved as an image before the oracle runs.
+- **OracleInput**: context passed to oracle phase classes (task_dir, artifact_dir, workspace_dir, output_dir, runtime_result and the oracle targets).
+- **PromptArgs**: inputs for the Jinja2 prompt renderer (task text, workspace path, runtime mode, timeout, etc.).
+- **RunResult**: outcome of one agent task run (status, timings, workspace path, runtime, agent result, monitor summary), one line of `result.jsonl`.
+- **OracleResult**: outcome of oracle evaluation (status, score, per-phase results).
+- **TaskRunResult**: the combined run and oracle result for one task, saved as `task_result.json`.
+- **AgentResult**: the agent's model, exit code, reasoning effort, output and message count.
 
 ## Config loading (in `project_config.py` and `config.py`)
 
-- **ProjectConfig**: top-level project config loaded from `aebench.toml`.
-- **Config**: the fully resolved runtime config (merges project config + user config + env vars).
-- **AppState**: holds `ProjectState` + `Config`. Created once per CLI command.
+- **ProjectConfig**: top-level project config loaded from `cupola.toml`.
+- **Config**: the resolved runtime settings, from the `CUPOLA_` environment variables, the project config and the defaults in `constants.py`.
+- **AppState**: holds the `ProjectState` (the workspace root, its config and its task registry) and the `Config`, and is created once per CLI command.
 
 ## Runtime (in `runtime/`)
 
-- **run_case()**: prepares one case, runs the selected shell harness, and runs the oracle.
-- **run_agent()**: runs one Codex or Claude Code shell harness.
-- **RunSession**: frozen dataclass with per-task state shared between runtime backend and agent.
+- **run_task()**: prepares one task, runs the selected agent harness and the oracle (and with `--trajectory-audit` the trajectory audit), and returns a `TaskRunResult`.
+- **run_agent()**: runs an agent's entry script in the runtime and writes its timestamped output to `runner_output.log`.
+- **RunSession**: frozen dataclass with per-task state shared between the runtime backend and the agent.
 - **BenchRuntime** (Protocol): interface for Docker/local runtime backends.
 - **get_runtime()**: factory that returns the right backend for a given runtime mode.
 
 ## Oracle (in `evaluator/oracles/`)
 
-- **BaseCheck**: abstract base for all oracle checks. Subclass this and implement `check(executor)`; the phase runner supplies its configured runtime executor.
+- **BaseCheck**: abstract base of all oracle checks, whose subclasses implement `check(executor)` with the runtime executor that the phase runner passes in.
 - **CheckResult**: pass/fail outcome of one check, with message, stdout/stderr, exit code.
-- **CheckEntry**: one row in an oracle report: name, outcome (passed/failed/warning), message.
-- **CheckOutcome**: enum: PASSED, FAILED, WARNING.
+- **CheckEntry**: one row in an oracle report, with the check's name, outcome (passed/failed/warning), message, and whether the check is optional.
+- **CheckOutcome**: enum with the values PASSED, FAILED and WARNING.
 - **OracleReport**: collects CheckEntry objects from a phase and exposes pass/fail counts.
-- **CaseOracleEnvSetupBase**, **CaseOracleArtifactBuildBase**, **CaseOracleBenchmarkPrepBase**, **CaseOracleExperimentRunsBase**: base classes for case oracle phases. Inherit from these.
-- **run_phases()**: runs discovered oracle phases and returns an `OracleResult`.
-- **discover_oracle_phases()**: finds oracle classes in a case's `oracles/` directory.
+- **TaskOracleEnvSetupBase**, **TaskOracleArtifactBuildBase**, **TaskOracleBenchmarkPrepBase**, **TaskOracleExperimentRunsBase**: the base classes in `bases.py` that a task's oracle phases inherit from.
+- **run_oracle()**: loads and runs all oracle phases of a task and returns an `OracleResult`.
+- **run_oracle_classes()**: runs discovered oracle phases in order and returns an `OracleResult`.
+- **discover_oracle_classes()**: finds and validates the oracle classes in a task's `oracles/` directory.
 
 ## Enums (in `settings.py`)
 
 - **LogLevel**: `debug`, `info`, `warning`, `error`
+- **LogRenderer**: `console`, `json`

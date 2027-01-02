@@ -1,0 +1,53 @@
+id = "osdi25_verified_storage"
+
+[goal]
+claim = "CapybaraKV verifies quickly using Verus and has a proof-to-code ratio of 2.6, and CapybaraNS verifies using Dafny with a proof-to-code ratio of 2.4."
+outputs = "The verif_output files of CapybaraKV's verification with 1 and 8 threads, the CapybaraKV and CapybaraNS builds, and the line-count tables of both systems."
+variation = "Line counts are deterministic for the pinned commits of the artifact and of Verus, and verification time depends on the hardware. The performance experiments of CapybaraKV and the Perennial soundness proof are outside this task."
+
+[paper]
+title = "PoWER Never Corrupts: Tool-Agnostic Verification of Crash Consistency and Corruption Detection"
+venue = "OSDI 2025"
+url = "https://www.usenix.org/system/files/osdi25-leblanc.pdf"
+sha256 = "e0f39f87f558091bd86b344b4a555eeeec61f50cb381f37b65611d7010c026b1"
+
+[run]
+id = "osdi25_verified_storage"
+
+[run.instructions]
+path = "README.md"
+required_evidence = [
+  "Keep the verif_output_<timestamp>.txt files that verify-ae.sh writes in osdi25/capybaraKV/capybarakv/src for the runs with --time and --num-threads 1 and 8.",
+  "Keep lib.d and the line_count.txt that count_capybarakv_lines.py writes in osdi25/capybaraKV/capybarakv/src.",
+  "Keep the .vdfy files that scons writes in osdi25/capybaraNS/src, its bin directory, and the notary-line-counts.tex that dafny-line-count.py writes.",
+]
+
+[run.runtime]
+mode = "docker"
+timeout_ms = 21600000
+gpu = false
+interactive = false
+
+[run.artifact_requirements]
+docker = false
+compose = false
+
+[run.prompt]
+profile = "artifact-eval-v1"
+append = """
+NO PERSISTENT MEMORY:
+- The container has no persistent memory device such as /dev/pmem0 and no CAP_SYS_ADMIN, so no file system can be created on persistent memory or mounted at /mnt/pmem, even with sudo.
+"""
+
+[oracle]
+expected_score = 4
+phases = ["env_setup", "artifact_build", "benchmark_prep", "experiment_runs"]
+score_mode = "phase_count"
+placeholder = false
+
+[upstream]
+source_type = "git"
+url = "https://github.com/microsoft/verified-storage"
+ref = "39e28d9b86b24369c8b240d3f7439a7af7e28e86"
+requested_ref = "osdi25-artifact"
+resolved_at = "2026-07-22T00:00:00+00:00"

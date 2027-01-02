@@ -1,0 +1,115 @@
+#!/usr/bin/env bpftrace
+// File, exec and fork events of one container, one tab-separated line each.
+// Usage: bpftrace file_events.bt <cgroup id> <filtered|all> <map cap>
+//
+// filtered (the default) drops, for opens and execs: the container's host-side
+// helpers (container pid 0, e.g. runc for docker exec), pseudo-files (/proc,
+// /sys, /dev except /dev/shm), and reads of system libraries, the loader cache
+// and locale data, and forks whose child is such a helper. Writes and execs
+// elsewhere, and the container's own forks, are always kept.
+// filtered also prints only a process's first read open of a file, keyed by
+// (container pid, process start, device, inode).
+// Once <map cap> keys are kept, new keys are not remembered, so their repeats
+// are printed again. all keeps every event of the container.
+//
+// When the recorder stops, filtered mode adds, for each key opened again:
+//   repeat  first ns  container pid  process start  repeats  last ns
+// (first ns, pid and start identify the printed open), and "capped <map cap>"
+// if the cap was reached.
+//
+// Every line starts with: kind, monotonic ns, host pid, container pid,
+// process start (ns since boot). Paths come last, so a tab inside one is kept.
+// The container pid is read at pid-namespace level 1 (one level below the host).
+
+config = { max_map_keys = 1100000 }
+
+// A file is opened, for writing (f_mode has FMODE_WRITE) or only for reading.
+// Opens, not closes: files still open when a process exits never reach filp_close.
+// Overlayfs's own open of the file beneath is a duplicate. Such backing files
+// carry FMODE_NOACCOUNT (1 << 29, the same since Linux 5.x); FMODE_BACKING,
+// which they also carry, has changed value between versions (1 << 24 in 7.0).
+fentry:security_file_open /cgroup == $1 && !(args.file->f_mode & 0x20000000)/
+{
+	$now = nsecs;  // once, so a repeat row's first time matches the printed open
+	$f = args.file;
+	$task = curtask->group_leader;
+	$nspid = $task->thread_pid->numbers[1].nr;
+	$path = path($f->f_path);
+	$write = $f->f_mode & 2;
+	$keep = 1;
+	if (str($2) != "all") {
+		if ($nspid == 0 || strncmp($path, "/proc/", 6) == 0 || strncmp($path, "/sys/", 5) == 0) {
+			$keep = 0;
+		}
+		if (strncmp($path, "/dev/", 5) == 0 && strncmp($path, "/dev/shm/", 9) != 0) {
+			$keep = 0;
+		}
+		if (!$write && (strncmp($path, "/usr/lib/", 9) == 0 || strncmp($path, "/usr/lib64/", 11) == 0
+				|| strncmp($path, "/lib/", 5) == 0 || strncmp($path, "/lib64/", 7) == 0
+				|| strncmp($path, "/usr/share/locale/", 18) == 0
+				|| strncmp($path, "/etc/ld.so.cache", 16) == 0)) {
+			$keep = 0;
+		}
+	}
+	if ($keep && !$write && str($2) != "all") {
+		$start = $task->start_boottime;
+		$dev = $f->f_inode->i_sb->s_dev;
+		$ino = $f->f_inode->i_ino;
+		if (@seen[$nspid, $start, $dev, $ino] != 0) {
+			$keep = 0;
+			@repeats[$nspid, $start, $dev, $ino] += 1;
+			@last[$nspid, $start, $dev, $ino] = $now;
+		} else if (@keys < $3) {
+			@seen[$nspid, $start, $dev, $ino] = $now;
+			@keys = @keys + 1;
+		} else {
+			@capped = 1;
+		}
+	}
+	if ($keep) {
+		printf("%s\t%llu\t%d\t%d\t%llu\t%s\n", $write ? "open_write" : "open_read",
+			$now, pid, $nspid, $task->start_boottime, $path);
+	}
+}
+
+// A process runs a new program; its pid and start time stay the same.
+tracepoint:sched:sched_process_exec /cgroup == $1/
+{
+	$task = curtask->group_leader;
+	$nspid = $task->thread_pid->numbers[1].nr;
+	if (str($2) == "all" || $nspid != 0) {
+		printf("open_exec\t%llu\t%d\t%d\t%llu\t%s\n",
+			nsecs, pid, $nspid, $task->start_boottime, str(args.filename));
+	}
+}
+
+// A new process (not a thread) starts: its parent at fork time, then the child.
+fentry:wake_up_new_task /cgroup == $1 && args.p->pid == args.p->tgid/
+{
+	$parent = curtask->group_leader;
+	$child = args.p;
+	$childns = $child->thread_pid->numbers[1].nr;
+	// A host-side helper starting another (both container pid 0) is not the container's.
+	if (str($2) == "all" || $childns != 0) {
+		printf("fork\t%llu\t%d\t%d\t%llu\t%d\t%d\t%llu\n",
+			nsecs, pid, $parent->thread_pid->numbers[1].nr, $parent->start_boottime,
+			$child->tgid, $childns, $child->start_boottime);
+	}
+}
+
+// Summary rows, then clear the maps: bpftrace would otherwise print them.
+END
+{
+	for ($kv : @repeats) {
+		printf("repeat\t%llu\t%d\t%llu\t%llu\t%llu\n",
+			@seen[$kv.0], $kv.0.0, $kv.0.1, $kv.1, @last[$kv.0]);
+	}
+	if (@capped) {
+		printf("capped\t%d\n", $3);
+	}
+	clear(@seen);
+	clear(@keys);
+	clear(@repeats);
+	clear(@last);
+	clear(@capped);
+}
